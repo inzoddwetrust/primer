@@ -24,7 +24,14 @@ from pridem.cli import run
 from pridem.events import Secrets
 from pridem.report.catalog import ENGLISH, Catalog
 from pridem.report.schema import Verdict
-from pridem.runner import CommandNotStarted, FakeCall, FakeRunner, OnLine, Result
+from pridem.runner import (
+    CommandNotStarted,
+    FakeCall,
+    FakeRunner,
+    OnLine,
+    Result,
+    Stream,
+)
 from pridem.state import Box, JournalHeader, JournalSink, Recovery
 from pridem.steps.identity import Answer, PanelUnreachable
 from pridem.steps.passport import PASSPORT_COPY
@@ -144,14 +151,40 @@ def test_the_probe_covers_the_verbs_with_a_verdict() -> None:
     }
 
 
+STATE_PARTS = (
+    FakeCall(
+        ("systemctl", "show", "-p", "ActiveState", "--value", "pridem-agent.service"),
+        lines=((Stream.STDOUT, "inactive"),),
+    ),
+    *(
+        FakeCall(
+            (
+                "systemctl",
+                "show",
+                "-p",
+                "ActiveState,NextElapseUSecRealtime",
+                "--timestamp=utc",
+                unit,
+            ),
+            lines=((Stream.STDOUT, "ActiveState=inactive"),),
+        )
+        for unit in ("pridem-gc.timer", "pridem-ssl-renew.timer")
+    ),
+)
+"""The parts of the machine the full heartbeat measures (DM-231, DM-237): the
+agent and the timers, ``inactive``."""
+
 STATE_ON_AN_EMPTY_BOX = (
     FakeCall(
         ("docker", "ps", "-a", "-q", "--no-trunc", "--filter", "label=pridem.stack")
     ),
     FakeCall(("docker", "system", "df", "--format", "json")),
+    *STATE_PARTS,
 )
 """What the state of a box without stacks asks docker (DM-136): no container,
-and ``system df`` saying nothing -- the images are not measured."""
+and ``system df`` saying nothing -- the images are not measured. Changed by
+DM-231 and DM-237: the full heartbeat measures the parts of the machine and
+the database of each entry -- the agent and the timers, ``inactive``."""
 
 
 @pytest.mark.parametrize("name", WITH_VERDICT)

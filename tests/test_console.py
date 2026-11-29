@@ -17,6 +17,7 @@ from pathlib import Path
 from data_support import blank_box
 from history_support import deploy_verdict, sha
 from pydantic import SecretStr
+from test_probe_DM_54_recover import STATE_PARTS
 from test_verbs_admin import LOGS, _out
 from test_verbs_project import _box
 
@@ -262,7 +263,14 @@ def test_status_says_each_stack_running_or_not() -> None:
             tuple(services.argv("config", "--services")),
             lines=((Stream.STDOUT, "app"), (Stream.STDOUT, "frontend")),
         ),
+        # Changed by DM-231 and DM-237: the full heartbeat measures the parts
+        # of the machine and the database of each entry
+        FakeCall(
+            tuple(services.argv("config", "--format", "json")),
+            lines=((Stream.STDOUT, '{"services": {"app": {}}}'),),
+        ),
         FakeCall(df),
+        *STATE_PARTS,
     ]
     with FakeRunner(*calls) as runner:
         code, out, _ = _out(root, ["status"], runner)

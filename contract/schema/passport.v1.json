@@ -83,7 +83,13 @@
     },
     "Package": {
       "additionalProperties": false,
+      "description": "A package of the instance (rule 9): exactly one of ``version`` -- the tag\n``v<version>`` -- and ``branch`` -- the newest commit of the branch, on roles\ntest and preview alone (TZ 0.7.47 R, DM-237: the brand of a test server is\nthe last commit of its branch).",
       "properties": {
+        "branch": {
+          "minLength": 1,
+          "title": "Branch",
+          "type": "string"
+        },
         "repo": {
           "minLength": 1,
           "title": "Repo",
@@ -100,8 +106,7 @@
         }
       },
       "required": [
-        "repo",
-        "version"
+        "repo"
       ],
       "title": "Package",
       "type": "object"
@@ -288,6 +293,11 @@
     "edition": {
       "minLength": 1,
       "title": "Edition",
+      "type": "string"
+    },
+    "instance": {
+      "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+      "title": "Instance",
       "type": "string"
     },
     "languages": {

@@ -262,7 +262,7 @@ class Up(Step):
         """The image ``service`` must run on: the one built for this commit and,
         when a package is built into it, its key."""
         passport = None if self.fetched is None else self.fetched.passport
-        key = image_key(self.compose.stack, service, passport)
+        key = image_key(self.compose.stack, service, passport, self.compose.root)
         found = image_of(ctx, self.compose, service, key)
         return found[0] if len(found) == 1 else None
 

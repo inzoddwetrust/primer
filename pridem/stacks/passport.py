@@ -30,7 +30,7 @@ import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
 from pydantic import (
     AfterValidator,
@@ -39,6 +39,7 @@ from pydantic import (
     SecretStr,
     TypeAdapter,
     ValidationError,
+    model_validator,
 )
 from pydantic_core import PydanticCustomError
 
@@ -78,6 +79,11 @@ RULES = {
     "R4.ref-tag": (4, "on roles prod and preview product.ref is a release tag vX.Y.Z"),
     "R5.tls": (5, "policies.tls is present exactly when policies.ssl is provided"),
     "R9.package-version": (9, "a package is pinned to an exact version X.Y.Z"),
+    "R9.package-branch": (
+        9,
+        "a package follows a branch only on roles test and preview: on prod it is "
+        "pinned to a tag",
+    ),
     "R10.expires": (
         10,
         "server.expires_at is required on role preview and forbidden on other roles",
@@ -92,6 +98,10 @@ RULES = {
         "the name of a repository is ^[a-z0-9][a-z0-9_-]{0,62}$: it names /opt/<stack>",
     ),
     "R17.option-duplicate": (17, "an option of the instance is named once"),
+    "R19.instance-role": (
+        19,
+        "instance names the instance a test server stands as: on role test alone",
+    ),
     "R12.secret-length": (
         12,
         f"a secret of the passport (asked, policies.tls) is at least "
@@ -317,10 +327,32 @@ class Policies(Strict):
     host: HostPolicy | None = None
 
 
+def _package_branch(value: str) -> str:
+    if not _is_branch(value):
+        raise PydanticCustomError(
+            "R9.package-branch",
+            "{message}",
+            {"message": rule_message("R9.package-branch", f"{value!r} is no branch")},
+        )
+    return value
+
+
 class Package(Strict):
+    """A package of the instance (rule 9): exactly one of ``version`` -- the tag
+    ``v<version>`` -- and ``branch`` -- the newest commit of the branch, on roles
+    test and preview alone (TZ 0.7.47 R, DM-237: the brand of a test server is
+    the last commit of its branch)."""
+
     repo: RepoAddress
-    version: ExactVersion
+    version: ExactVersion | None = None
+    branch: Annotated[Name, AfterValidator(_package_branch)] | None = None
     subpath: RepoPath | None = None
+
+    @model_validator(mode="after")
+    def _one_ref(self) -> Self:
+        if (self.version is None) == (self.branch is None):
+            raise ValueError("a package has exactly one of version and branch")
+        return self
 
 
 class Cloud(Strict):
@@ -345,6 +377,10 @@ class Passport(Strict):
     policies: Policies
     packages: dict[Name, Package]
     cloud: Cloud
+    instance: Annotated[str, Field(pattern=SERVER_NAME)] | None = None
+    """The instance a test server stands as (rule 19, DM-237): the bot of the
+    Panel copies its brand and edition here and names it; the verdict and the
+    heartbeat say it. Role test alone."""
 
 
 PASSPORT: TypeAdapter[Passport] = TypeAdapter(Passport)
@@ -439,10 +475,38 @@ def _r10_expires(passport: Passport) -> list[Problem]:
     return [problem_at(("server", "expires_at"), "R10.expires", detail)]
 
 
+def _r9_branch(passport: Passport) -> list[Problem]:
+    if passport.server.role in ("test", "preview"):
+        return []
+    return [
+        problem_at(
+            ("packages", slot, "branch"),
+            "R9.package-branch",
+            f"role {passport.server.role} with branch {package.branch!r}",
+        )
+        for slot, package in sorted(passport.packages.items())
+        if package.branch is not None
+    ]
+
+
+def _r19_instance(passport: Passport) -> list[Problem]:
+    if passport.instance is None or passport.server.role == "test":
+        return []
+    return [
+        problem_at(
+            ("instance",),
+            "R19.instance-role",
+            f"role {passport.server.role} with instance {passport.instance!r}",
+        )
+    ]
+
+
 RULE_CHECKS: tuple[Callable[[Passport], list[Problem]], ...] = (
     _r4_ref,
     _r5_tls,
+    _r9_branch,
     _r10_expires,
+    _r19_instance,
 )
 
 

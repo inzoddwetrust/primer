@@ -59,6 +59,7 @@ from typing import ClassVar
 
 from pridem.events import Json
 from pridem.files import PathOutside, private_dir, resolve_inside
+from pridem.stacks.env import own_entry
 from pridem.stacks.passport import Package, Passport
 from pridem.stacks.schema import Product, Service
 from pridem.steps.base import (
@@ -84,7 +85,13 @@ from pridem.steps.compose import (
     stale,
 )
 from pridem.steps.passport import NO_PASSPORT, Fetched
-from pridem.steps.sources import package_dir, package_release
+from pridem.steps.sources import (
+    NEXT,
+    package_dir,
+    package_link,
+    package_release,
+    switch_link,
+)
 
 ALL_MODES: frozenset[Mode] = frozenset({"install", "deploy", "reinstall"})
 VALIDATE_TIMEOUT_S = 600
@@ -193,14 +200,21 @@ def build_places(
             if place.service in services:
                 out_.append(
                     PackagePlace(
-                        slot, package_release(given), place.service, base, place.path
+                        slot,
+                        package_release(given, root, stack),
+                        place.service,
+                        base,
+                        place.path,
                     )
                 )
     return out_
 
 
 def image_key(
-    stack: Product | Service, service: str, passport: Passport | None
+    stack: Product | Service,
+    service: str,
+    passport: Passport | None,
+    root: Path = Path("/"),
 ) -> dict[str, str]:
     """The labels that tell the image of ``service`` beyond its commit: for a
     service a package of ``apply: build`` goes into, ``pridem.edition`` (when
@@ -232,7 +246,7 @@ def image_key(
     for slot in slots:
         given = given_of[slot]
         key[f"pridem.package.{slot}"] = (
-            ABSENT if given is None else package_release(given)
+            ABSENT if given is None else package_release(given, root, stack.name)
         )
     return key
 
@@ -297,7 +311,7 @@ def package_mounts(
         given = passport.packages.get(slot)
         if given is None:  # a slot of apply: build has no mount (rule 10)
             continue
-        release = package_release(given)
+        release = package_release(given, root, stack)
         base = package_base(root, stack, given, slot)
         for element in declared.mount:
             if element.service is None or element.path is None:
@@ -333,6 +347,8 @@ class Packages(Step):
         **NO_PASSPORT,
         **KEY_CODES,
         "validate": "validate the packages {slots}",
+        "switch": "switch the packages {slots} to the commits fetched of their "
+        "branches",
         "path-outside": "{slot}: mount from {from} leaves the package",
         "missing-release": "{slot}: {path} is not on the box",
         "no-image": "{slot}: no image of {service} at {commit}",
@@ -385,6 +401,7 @@ class Packages(Step):
         packages there is nothing to validate and ``doctor`` stays empty.
         The configuration is the deploy's: its override and environment."""
         mounts, _ = self._mounts(ctx)
+        waiting = self._waiting()
         if mounts:
             behind = stale(ctx, self.compose)
             if any(mount.service in behind for mount in mounts):
@@ -392,7 +409,32 @@ class Packages(Step):
                 slots: list[Json] = list[Json](sorted({m.slot for m in mounts}))
                 code = local_code("validate", {"slots": slots})
                 return CheckResult(True, code, {"validate": True})
+        if waiting and self._last_entry():
+            code = local_code("switch", {"slots": list[Json](sorted(waiting))})
+            return CheckResult(True, code)
         return CheckResult(False)
+
+    def _last_entry(self) -> bool:
+        """The product's last entry: its ``packages`` runs after every other
+        entry's ``validate`` was green -- a red one stops the plan before it
+        (DM-237) -- so the links of branches move here, once, and only then."""
+        first = own_entry(self.product)  # the plan's order: its own entry first
+        rest = [name for name in self.product.stacks if name != first]
+        return self.compose.entry == (rest[-1] if rest else first)
+
+    def _waiting(self) -> dict[str, str]:
+        """The packages by branch whose fetched commit waits under
+        ``<link>.next`` (DM-237), by slot: the link's name."""
+        passport = self.fetched.passport
+        if passport is None:
+            return {}
+        releases = self.root / "opt" / self.compose.stack.name / "releases"
+        return {
+            slot: package_link(given)
+            for slot, given in sorted(passport.packages.items())
+            if given.branch is not None
+            and (releases / f"{package_link(given)}{NEXT}").is_symlink()
+        }
 
     def _image(
         self, ctx: StepContext, mount: PackageMount, known: dict[str, Json]
@@ -401,7 +443,7 @@ class Packages(Step):
         key (built or found): only such an image runs with ``--pull never``;
         a registry image of a service with no ``build`` is still pulled by
         ``docker run`` itself -- no step of the machine pulls it before."""
-        key = image_key(self.product, mount.service, self.fetched.passport)
+        key = image_key(self.product, mount.service, self.fetched.passport, self.root)
         found = image_of(ctx, self.compose, mount.service, key)
         if len(found) == 1:
             return found[0], True
@@ -420,8 +462,26 @@ class Packages(Step):
         )
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:
+        releases = self.root / "opt" / self.compose.stack.name / "releases"
         if check.data.get("validate") is True:
-            self._validate(ctx)
+            try:
+                self._validate(ctx)
+            except StepFailed:
+                # a red validate of any entry: the links stay on the commits
+                # the box runs, and the waiting ones go -- a run that fetches
+                # no package (restart, doctor) never takes them for the box's
+                # (DM-237); the next update fetches the branch again
+                for link in self._waiting().values():
+                    (releases / f"{link}{NEXT}").unlink()
+                raise
+        if not self._last_entry():
+            return
+        # every entry's validate green: a branch's fetched commit is the link's
+        # now -- a new link beside it, renamed over it, one switch (DM-237)
+        for link in self._waiting().values():
+            waiting = releases / f"{link}{NEXT}"
+            switch_link(releases, link, waiting.readlink().name)
+            waiting.unlink()
 
     def _validate(self, ctx: StepContext) -> None:
         mounts, known = self._mounts(ctx)

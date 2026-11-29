@@ -25,6 +25,9 @@ from pridem.contract import SCHEMA_DIR, ContractSchema, Strict, schema_text
 
 BOX_STATE_SCHEMA = "box-state.v1.json"
 
+TAGS = 20
+"""The release tags of a repository the form carries, newest first."""
+
 Moment = Annotated[str, Field(pattern=r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")]
 """A moment in UTC to the second: ``2026-11-24T10:42:07Z``."""
 
@@ -42,6 +45,8 @@ UnmeasuredCode = Literal[
     "no-certificate",
     "certificate-unreadable",
     "renewed-by-passport",
+    "remote-unreachable",
+    "no-key",
 ]
 
 
@@ -79,6 +84,19 @@ class ServiceState(Strict):
     health: Health
 
 
+class JobLast(Strict):
+    """The last time a job ended well (its record, contract 3 rule 75); a job
+    that never did has none -- a failure leaves no record."""
+
+    result: Literal["ok"]
+    at: Moment
+
+
+class JobPart(Strict):
+    job: str
+    last: JobLast | None = Field(default=None, exclude_if=lambda v: v is None)
+
+
 class EntryPart(Strict):
     """An entry of a stack (``stacks.<entry>`` of its ``primer.yaml``): every
     service of the compose of its current release, by its container."""
@@ -86,6 +104,13 @@ class EntryPart(Strict):
     entry: str
     persistent: bool
     services: list[ServiceState] | Unmeasured
+    database: bool | Unmeasured | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    """DM-231: the entry has a database -- its app names ``DATABASE_URL``,
+    the condition of ``db dump`` and of the dump before ``migrate``."""
+    jobs: list[JobPart] | None = Field(default=None, exclude_if=lambda v: v is None)
+    """DM-231: the entry's one-shot jobs and when each last ended well."""
 
 
 class StackPart(Strict):
@@ -163,6 +188,76 @@ class SslPart(Strict):
     domains: list[DomainPart]
 
 
+class RemoteHead(Strict):
+    commit: str
+    committed_at: Moment
+
+
+class RemoteTag(Strict):
+    tag: str
+    commit: str
+    tagged_at: Moment
+
+
+class Remote(Strict):
+    """What the box sees of a repository in its own mirror (fetched with its
+    own key): the head of the passport's branch, and the release tags,
+    newest first, at most ``TAGS``. A mirror the box cannot read --
+    ``remote-unreachable``; none at all (never fetched) -- ``no-key``."""
+
+    head: RemoteHead | None = Field(default=None, exclude_if=lambda v: v is None)
+    tags: list[RemoteTag]
+
+
+class ProductComponent(Strict):
+    stack: str
+    release: str | Unmeasured
+    ref: str
+    kind: Literal["branch", "tag"]
+    instance: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    remote: Remote | Unmeasured
+
+
+class BrandComponent(Strict):
+    slot: str
+    repo: str
+    ref: str
+    kind: Literal["branch", "tag"]
+    release: str | Unmeasured
+    remote: Remote | Unmeasured
+
+
+class ServiceComponent(Strict):
+    stack: str
+    release: str | Unmeasured
+    locked: str | Unmeasured
+    """The release the product's ``primer.lock`` pins."""
+    tried: bool
+    """The release is not the lock's: a version tried on a test box."""
+
+
+class Components(Strict):
+    """The components of the server (DM-231, DM-237; TZ 0.7.47 Q): the
+    machine, the product, its brand (every package slot), its services --
+    each as the box runs it, the product and the brand with what the box's
+    mirror holds of their repository."""
+
+    machine: Machine
+    product: ProductComponent | Unmeasured
+    brand: list[BrandComponent]
+    services: list[ServiceComponent] | Unmeasured
+
+
+class MachinePart(Strict):
+    """A part of the machine on the box (DM-231): ``agent`` -- its unit;
+    ``edge``, ``egress`` -- their containers; ``timer:gc``,
+    ``timer:ssl_renew`` -- their timers, with the next run."""
+
+    part: Literal["agent", "edge", "egress", "timer:gc", "timer:ssl_renew"]
+    state: str
+    next_at: Moment | None = Field(default=None, exclude_if=lambda v: v is None)
+
+
 class BoxSnapshot(Strict):
     """The state of a box, measured at ``measured_at``.
 
@@ -189,6 +284,13 @@ class BoxSnapshot(Strict):
     machine_stacks: list[MachineStackPart] | Unmeasured
     resources: Resources
     ssl: SslPart | Unmeasured
+    components: Components | None = Field(default=None, exclude_if=lambda v: v is None)
+    """DM-231, DM-237: what stands on the server, by component; new in the
+    form -- a Panel pinned on an older machine refuses it (release, then the
+    Panel's pin, then the boxes)."""
+    machine_parts: list[MachinePart] | Unmeasured | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
 
 
 def rendered_schema() -> str:

@@ -395,7 +395,7 @@ class Tests(Step):
         given = str(build.get("dockerfile") or "Dockerfile")
         dockerfile = context / given
         passport = None if self.fetched is None else self.fetched.passport
-        key = image_key(self.compose.stack, self.app, passport)
+        key = image_key(self.compose.stack, self.app, passport, self.compose.root)
         edition: list[str] = []
         if key:  # a package is built into app: the context build wrote, as build
             built = context_dir(

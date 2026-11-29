@@ -128,6 +128,7 @@ from pridem.steps.sources import (
     FetchPackages,
     FetchRoot,
     FetchServices,
+    Hold,
     Resolved,
     source_steps,
 )
@@ -234,6 +235,8 @@ class Wanted:
     ``rollback_check`` measures the migrations before any step acts (DM-24)."""
     restore: Path | None = None
     """``install --restore``: the directory of the stacks' dumps (DM-87)."""
+    hold: Hold | None = None
+    """``update <component>`` (DM-237): what stays as the box runs it."""
     ask: Ask | None = None
     """Who the steps ask what the passport lacks (contract 1 rule 3): the
     person at the terminal; ``None`` -- nobody (the Panel, ``doctor``)."""
@@ -305,6 +308,7 @@ def deploy_plan(
             tries=wanted.tries,
             chosen=chosen,
             fresh=known.fresh,
+            hold=wanted.hold,
         )
         known.resolved = resolved
         known.fetch_root = next(s for s in steps if isinstance(s, FetchRoot))

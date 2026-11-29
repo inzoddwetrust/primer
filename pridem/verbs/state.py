@@ -20,26 +20,40 @@ part docker or a file does not give is ``{"unmeasured": <code>}``.
 
 import json
 import os
+import re
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 
 from pridem import __version__
 from pridem.contract import Strict
 from pridem.events import said
 from pridem.hostinfo import meminfo
 from pridem.report.box_snapshot import (
+    TAGS,
     BoxSnapshot,
+    BrandComponent,
+    Components,
     ContainerState,
     Disk,
     DomainPart,
     EntryPart,
     Health,
     Images,
+    JobLast,
+    JobPart,
+    Machine,
+    MachinePart,
     MachineStackPart,
     Memory,
     PassportPart,
+    ProductComponent,
+    Remote,
+    RemoteHead,
+    RemoteTag,
     Resources,
+    ServiceComponent,
     ServiceState,
     Space,
     SslPart,
@@ -51,14 +65,19 @@ from pridem.report.catalog import ENGLISH, say
 from pridem.runner import RunnerError, Stream
 from pridem.stacks import names as machine
 from pridem.stacks.loader import ContractError
+from pridem.stacks.lock import load_primer_lock
 from pridem.stacks.passport import Passport
-from pridem.stacks.schema import load_primer_yaml
+from pridem.stacks.schema import Product, Service, load_primer_yaml
 from pridem.state import HISTORY, JOURNAL, LOCK, holders
+from pridem.steps.agent_service import UNIT as AGENT_UNIT
 from pridem.steps.compose import ComposeStack
 from pridem.steps.destroy import machine_stacks
 from pridem.steps.edge import certs_dir
 from pridem.steps.gc import UnreadableOutput, docker_size, reclaimable_size
+from pridem.steps.git import repo
+from pridem.steps.sources import package_link
 from pridem.steps.ssl import CERT_ARGS, RENEW_BEFORE, read_cert, signs_itself
+from pridem.steps.up import JOBS_DIR
 from pridem.verbs.base import Context, NoArgs, Verb
 from pridem.verbs.run import read_copy
 
@@ -89,6 +108,9 @@ _HEALTHS: dict[str, Health] = {
     "unhealthy": "unhealthy",
     "starting": "starting",
 }
+
+
+_RELEASE = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 
 
 class DockerGone(Exception):
@@ -238,9 +260,285 @@ def _entries(
             except DockerGone:
                 services = Unmeasured(unmeasured="compose-unread")
         entries.append(
-            EntryPart(entry=entry, persistent=stage.persistent, services=services)
+            EntryPart(
+                entry=entry,
+                persistent=stage.persistent,
+                services=services,
+                database=_database(ctx, made, entry, release, containers),
+                jobs=_jobs(ctx.fs_root, stack, entry, sorted(stage.jobs or {})),
+            )
         )
     return entries
+
+
+def _database(
+    ctx: Context,
+    made: Product | Service,
+    entry: str,
+    release: Path,
+    containers: list[Container] | None,
+) -> bool | Unmeasured:
+    """DM-231: the entry's app names ``DATABASE_URL`` in compose's config --
+    the condition of ``db dump`` and of the dump before ``migrate``."""
+    if containers is None:
+        return Unmeasured(unmeasured="docker-unreachable")
+    stage = made.stacks[entry]
+    app = stage.app.service if stage.app is not None else None
+    if app is None:
+        return False
+    compose = ComposeStack(
+        made,
+        entry,
+        release,
+        release.name,
+        release.name,
+        ctx.fs_root,
+    )
+    try:
+        found = json.loads(
+            "".join(_lines(ctx, compose.argv("config", "--format", "json")))
+        )
+    except (DockerGone, ValueError):
+        return Unmeasured(unmeasured="compose-unread")
+    services = found.get("services") if isinstance(found, dict) else None
+    body = services.get(app) if isinstance(services, dict) else None
+    environment = body.get("environment") if isinstance(body, dict) else None
+    return isinstance(environment, dict) and "DATABASE_URL" in environment
+
+
+def _jobs(root: Path, stack: str, entry: str, jobs: list[str]) -> list[JobPart]:
+    """DM-231: the entry's jobs and when each last ended well -- the record
+    ``/opt/<stack>/jobs/<entry>/<job>`` (contract 3 rule 75)."""
+    out: list[JobPart] = []
+    for job in jobs:
+        record = root / "opt" / stack / JOBS_DIR / entry / job
+        last = None
+        if record.is_file():
+            at = datetime.fromtimestamp(record.stat().st_mtime, UTC)
+            last = JobLast(result="ok", at=at.strftime(STAMP))
+        out.append(JobPart.model_validate(_given(job=job, last=last)))
+    return out
+
+
+# --- components -------------------------------------------------------------------
+
+
+def _remote(ctx: Context, bare: Path, branch: str | None) -> Remote | Unmeasured:
+    """What the box's mirror holds of a repository: the head of ``branch``
+    and the release tags, newest first (DM-231)."""
+    if not (bare / "HEAD").is_file():
+        return Unmeasured(unmeasured="no-key")
+    git = ["git", "--git-dir", str(bare)]
+    try:
+        head = None
+        if branch is not None:
+            found = _lines(
+                ctx,
+                [*git, "log", "-1", "--format=%H %cI", f"refs/heads/{branch}", "--"],
+            )
+            if found and found[0].strip():
+                commit, _, at = found[0].strip().partition(" ")
+                head = RemoteHead(commit=commit, committed_at=_utc(at))
+        lines = _lines(
+            ctx,
+            [
+                *git,
+                "for-each-ref",
+                "--sort=-v:refname",
+                f"--count={TAGS * 4}",
+                "--format=%(refname:short) %(*objectname)%(objectname) "
+                "%(*committerdate:iso-strict)%(committerdate:iso-strict)",
+                "refs/tags/v*",
+            ],
+        )
+    except DockerGone:
+        return Unmeasured(unmeasured="remote-unreachable")
+    tags: list[RemoteTag] = []
+    for line in lines:
+        parts = line.split()
+        if len(parts) != 3 or not _RELEASE.fullmatch(parts[0]):
+            continue
+        # an annotated tag prints the peeled commit before the tag object
+        tags.append(
+            RemoteTag(tag=parts[0], commit=parts[1][:40], tagged_at=_utc(parts[2][:25]))
+        )
+        if len(tags) == TAGS:
+            break
+    return Remote.model_validate(_given(head=head, tags=tags))
+
+
+def _given(**fields: object) -> dict[str, object]:
+    """The fields of a part of the form without the absent ones: a field the
+    form leaves out is omitted, never null (contract 4)."""
+    return {key: value for key, value in fields.items() if value is not None}
+
+
+def _utc(text: str) -> str:
+    return datetime.fromisoformat(text).astimezone(UTC).strftime(STAMP)
+
+
+def _current_of(root: Path, stack: str) -> str | Unmeasured:
+    link = root / "opt" / stack / "current"
+    if not link.is_symlink():
+        return Unmeasured(unmeasured="no-current")
+    return Path(os.readlink(link)).name
+
+
+def _components(ctx: Context, passport: Passport | None) -> Components:
+    """DM-231, DM-237: the components of the server as the box runs them."""
+    machine_part = Machine(version=__version__)
+    if passport is None:
+        none = Unmeasured(unmeasured="no-passport")
+        return Components(machine=machine_part, product=none, brand=[], services=none)
+    root = ctx.fs_root
+    name = repo(passport.product.repo).name
+    branch = passport.server.role == "test"
+    product = ProductComponent.model_validate(
+        _given(
+            stack=name,
+            release=_current_of(root, name),
+            ref=passport.product.ref,
+            kind="branch" if branch else "tag",
+            instance=passport.instance,
+            remote=_remote(
+                ctx,
+                root / "opt" / name / "git",
+                passport.product.ref if branch else None,
+            ),
+        )
+    )
+    brand: list[BrandComponent] = []
+    releases = root / "opt" / name / "releases"
+    for slot, given in sorted(passport.packages.items()):
+        found = repo(given.repo)
+        if given.branch is not None:
+            link = releases / package_link(given)
+            release: str | Unmeasured = (
+                Path(os.readlink(link)).name
+                if link.is_symlink()
+                else Unmeasured(unmeasured="no-current")
+            )
+        else:
+            here = releases / f"{found.name}@{given.version}"
+            release = (
+                here.name if here.is_dir() else Unmeasured(unmeasured="no-current")
+            )
+        brand.append(
+            BrandComponent(
+                slot=slot,
+                repo=found.name,
+                ref=given.branch or str(given.version),
+                kind="branch" if given.branch is not None else "tag",
+                release=release,
+                remote=_remote(
+                    ctx,
+                    root / "opt" / name / "packages" / f"{found.alias}.git",
+                    given.branch,
+                ),
+            )
+        )
+    return Components(
+        machine=machine_part,
+        product=product,
+        brand=brand,
+        services=_service_components(root, name, product.release),
+    )
+
+
+def _service_components(
+    root: Path, product: str, release: str | Unmeasured
+) -> list[ServiceComponent] | Unmeasured:
+    if isinstance(release, Unmeasured):
+        return release
+    try:
+        lock = load_primer_lock(
+            root / "opt" / product / "releases" / release / "primer.lock"
+        )
+    except (ContractError, OSError):
+        lock = None
+    out: list[ServiceComponent] = []
+    for home in machine_stacks(root):
+        if home.name == product or home.name in machine.MACHINE_STACKS:
+            continue
+        running = _current_of(root, home.name)
+        entry = lock.dependencies.get(home.name) if lock is not None else None
+        locked: str | Unmeasured = (
+            entry.tag if entry is not None else Unmeasured(unmeasured="no-current")
+        )
+        out.append(
+            ServiceComponent(
+                stack=home.name,
+                release=running,
+                locked=locked,
+                tried=isinstance(running, str)
+                and isinstance(locked, str)
+                and running != locked,
+            )
+        )
+    return out
+
+
+Part = Literal["agent", "edge", "egress", "timer:gc", "timer:ssl_renew"]
+_PARTS: tuple[tuple[Part, str], ...] = (
+    ("timer:gc", "pridem-gc.timer"),
+    ("timer:ssl_renew", "pridem-ssl-renew.timer"),
+)
+
+
+def _machine_parts(
+    ctx: Context, containers: list[Container] | None
+) -> list[MachinePart] | Unmeasured:
+    """DM-231: the parts of the machine -- the agent's unit, the edge's and
+    the proxy's containers, the timers with their next run."""
+    parts: list[MachinePart] = []
+    try:
+        agent = _lines(
+            ctx, ["systemctl", "show", "-p", "ActiveState", "--value", AGENT_UNIT]
+        )
+        parts.append(MachinePart(part="agent", state=(agent or ["unknown"])[0].strip()))
+        for part, unit in _PARTS:
+            found = _lines(
+                ctx,
+                [
+                    "systemctl",
+                    "show",
+                    "-p",
+                    "ActiveState,NextElapseUSecRealtime",
+                    "--timestamp=utc",
+                    unit,
+                ],
+            )
+            values = dict(line.strip().partition("=")[::2] for line in found)
+            state = values.get("ActiveState", "unknown")
+            nxt = values.get("NextElapseUSecRealtime", "").strip()
+            parts.append(
+                MachinePart.model_validate(
+                    _given(part=part, state=state, next_at=_systemd_utc(nxt))
+                )
+            )
+    except DockerGone:
+        return Unmeasured(unmeasured="docker-unreachable")
+    for label in (machine.EDGE_LABEL, machine.EGRESS_LABEL):
+        if containers is None:
+            state = "unknown"
+        else:
+            states = sorted({c[2] for c in containers if c[0] == label})
+            state = ",".join(states) if states else "absent"
+        named: Part = "edge" if label == machine.EDGE_LABEL else "egress"
+        parts.append(MachinePart(part=named, state=state))
+    return parts
+
+
+def _systemd_utc(text: str) -> str | None:
+    """``Sun 2026-11-30 02:00:00 UTC`` -> ``2026-11-30T02:00:00Z``; none -> ``None``."""
+    words = text.split()
+    if len(words) < 3:
+        return None
+    try:
+        at = datetime.strptime(f"{words[1]} {words[2]}", "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+    return at.replace(tzinfo=UTC).strftime(STAMP)
 
 
 # --- resources --------------------------------------------------------------------
@@ -404,6 +702,8 @@ def snapshot(ctx: Context, now: Callable[[], datetime] | None = None) -> BoxSnap
                 and passport_part.unmeasured == "passport-unreadable"
                 else _ssl(ctx, passport)
             ),
+            "components": _components(ctx, passport),
+            "machine_parts": _machine_parts(ctx, containers),
         },
         strict=False,
     )

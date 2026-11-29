@@ -142,8 +142,58 @@ def _openssl(root: Path, *names: str) -> FakeCall:
     )
 
 
+def _database(root: Path, stack: str, entry: str, app: str) -> FakeCall:
+    """The entry's config, as the database of the full heartbeat reads it:
+    its app names ``DATABASE_URL``. Changed by DM-231 and DM-237: the full
+    heartbeat measures the parts of the machine and the database of each
+    entry."""
+    document = {"services": {app: {"environment": {"DATABASE_URL": "postgres://x"}}}}
+    return FakeCall(
+        tuple(_compose(root, stack, entry).argv("config", "--format", "json")),
+        lines=out(json.dumps(document)),
+    )
+
+
+def _parts() -> list[FakeCall]:
+    """The parts of the machine, none of them up: the agent and the two
+    timers ``inactive``. Changed by DM-231 and DM-237: the full heartbeat
+    measures the parts of the machine and the database of each entry."""
+    calls = [
+        FakeCall(
+            (
+                "systemctl",
+                "show",
+                "-p",
+                "ActiveState",
+                "--value",
+                "pridem-agent.service",
+            ),
+            lines=out("inactive"),
+        )
+    ]
+    for unit in ("pridem-gc.timer", "pridem-ssl-renew.timer"):
+        calls.append(
+            FakeCall(
+                (
+                    "systemctl",
+                    "show",
+                    "-p",
+                    "ActiveState,NextElapseUSecRealtime",
+                    "--timestamp=utc",
+                    unit,
+                ),
+                lines=out("ActiveState=inactive", "NextElapseUSecRealtime="),
+            )
+        )
+    return calls
+
+
 def _script(root: Path, *, certificate: Sequence[str] | None = None) -> list[FakeCall]:
-    """Every command of the state of ``_box``, in the order it asks them."""
+    """Every command of the state of ``_box``, in the order it asks them.
+    Changed by DM-231 and DM-237: the full heartbeat measures the parts of
+    the machine and the database of each entry -- a config of each entry
+    with an app, the units at the end; the box has no mirror (``no-key``,
+    no git)."""
     calls = [
         FakeCall(PS, lines=out(*(str(c["Id"]) for c in CONTAINERS))),
         FakeCall(
@@ -154,6 +204,7 @@ def _script(root: Path, *, certificate: Sequence[str] | None = None) -> list[Fak
             tuple(_compose(root, STACK, STACK).argv("config", "--services")),
             lines=out("app", "frontend", "postgres", "redis"),
         ),
+        _database(root, STACK, STACK, "app"),
         FakeCall(
             tuple(_compose(root, STACK, FILES).argv("config", "--services")),
             lines=out("files"),
@@ -162,11 +213,12 @@ def _script(root: Path, *, certificate: Sequence[str] | None = None) -> list[Fak
             tuple(_compose(root, SERVICE, SERVICE).argv("config", "--services")),
             lines=out("comms-app"),
         ),
+        _database(root, SERVICE, SERVICE, "comms-app"),
         FakeCall(DF, lines=DF_LINES),
     ]
     names = DOMAINS if certificate is None else certificate
     calls.append(_openssl(root, *names))
-    return calls
+    return calls + _parts()
 
 
 def _cli(root: Path, argv: list[str], runner: Runner) -> tuple[int, str, str]:
@@ -396,6 +448,7 @@ def test_what_is_not_measured_says_why(tmp_path: Path) -> None:
         FakeCall(PS, lines=out("c1")),
         FakeCall(("docker", "inspect", "--", "c1"), lines=out(json.dumps(odd))),
         FakeCall(DF, lines=out("not json")),
+        *_parts(),  # Changed by DM-231 and DM-237: the parts of the machine
     ]
     with FakeRunner(*calls) as runner:
         code, printed, _ = _cli(tmp_path, ["--json", "state"], runner)
@@ -417,7 +470,8 @@ def test_what_is_not_measured_says_why(tmp_path: Path) -> None:
 def test_a_fresh_box_has_no_stacks_and_no_passport(tmp_path: Path) -> None:
     """Twin EMPTINESS: the machine and nothing else -- no stack, no passport;
     docker answers with nothing."""
-    with FakeRunner(FakeCall(PS), FakeCall(DF, lines=DF_LINES)) as runner:
+    # Changed by DM-231 and DM-237: the parts of the machine are measured too
+    with FakeRunner(FakeCall(PS), FakeCall(DF, lines=DF_LINES), *_parts()) as runner:
         code, printed, _ = _cli(tmp_path, ["--json", "state"], runner)
     assert code == 0
     found = json.loads(printed)
@@ -437,7 +491,9 @@ def test_a_stack_after_destroy_has_no_current(tmp_path: Path) -> None:
     calls = [
         call
         for call in _script(tmp_path)
-        if "--services" not in call.argv or SERVICE in str(call.argv)
+        # Changed by DM-231 and DM-237: every compose call of the stack goes
+        # with its current -- --services and the config of the database
+        if tuple(call.argv[:2]) != ("docker", "compose") or SERVICE in str(call.argv)
     ]
     (tmp_path / "opt" / STACK / "current").unlink()
     with FakeRunner(*calls) as runner:

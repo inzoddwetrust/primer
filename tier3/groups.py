@@ -140,6 +140,8 @@ GROUPS: tuple[tuple[str, str], ...] = (
     # project's verbs, logs and a session; last a command plan that prints no
     # secret of the box (DM-183)
     ("test_probe_DM_58_skin_version_switch_needs_no_rebuild", "g"),
+    # DM-237: the brand by a branch, update brand alone, the instance named
+    ("test_probe_DM_237_brand_by_branch_and_update_brand_alone", "g"),
     ("test_tier3_a_job_runs_before_its_dependent_on_every_deploy", "g"),
     ("test_tier3_a_project_verb_runs_in_its_service", "g"),
     ("test_tier3_logs_restart_stop_start_and_a_read_only_session", "g"),

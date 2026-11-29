@@ -309,7 +309,7 @@ class Build(Step):
             target = context_dir(
                 compose.root, compose.stack.name, compose.entry, service
             )
-            key = image_key(compose.stack, service, self._passport())
+            key = image_key(compose.stack, service, self._passport(), compose.root)
             given = str(build.get("dockerfile") or "Dockerfile")
             extra: dict[str, Json] = {
                 "context": str(target),
@@ -349,7 +349,9 @@ class Build(Step):
         return Rendered(built_services(document), text, contexts, chosen, document)
 
     def _key(self, service: str) -> dict[str, str]:
-        return image_key(self.compose.stack, service, self._passport())
+        return image_key(
+            self.compose.stack, service, self._passport(), self.compose.root
+        )
 
     def check(self, ctx: StepContext) -> CheckResult:
         stack = self.compose.stack

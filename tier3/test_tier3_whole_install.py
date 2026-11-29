@@ -1479,6 +1479,73 @@ def test_probe_DM_58_skin_version_switch_needs_no_rebuild(
     assert _texts() == TEXTS
 
 
+def test_probe_DM_237_brand_by_branch_and_update_brand_alone(
+    tmp_path: Path, mirror: Path, published: dict[str, Path]
+) -> None:
+    """DM-237 on the box DM-58 left: the skin by a branch with a slash
+    (``dm237/brand``) -- its commit's release, the link
+    ``<repo>@dm237%2Fbrand`` to it; the branch moves on, ``update brand``
+    takes the new commit and leaves the product as it runs (its ``current``,
+    its frontend's image); the passport names the instance the test server
+    stands as, and the heartbeat says it. The pair: the product's ``current``
+    before and after the brand's update is one."""
+    assert (OPT / "current").is_symlink(), "the whole install runs first"
+    _run(
+        ["git", "--git-dir", str(mirror), "update-ref", "refs/heads/main", BLANK_COMMIT]
+    )
+    skin, texts = published["primer-blank-skin"], published["primer-blank-texts"]
+    branch = "dm237/brand"
+    [green] = _git("--git-dir", str(skin), "rev-parse", "v1.1.0^{commit}")
+    [blue] = _git("--git-dir", str(skin), "rev-parse", "v1.0.0^{commit}")
+    _run(["git", "--git-dir", str(skin), "update-ref", f"refs/heads/{branch}", green])
+    try:
+        data = yaml.safe_load(
+            _passport(
+                tmp_path,
+                version=30,
+                packages={
+                    "skin": {"repo": f"file://{skin}", "branch": branch},
+                    "texts": {"repo": f"file://{texts}", "version": "1.0.0"},
+                },
+            ).read_text()
+        )
+        data["instance"] = "tier3-instance"
+        file = tmp_path / "passport-dm237.yaml"
+        file.write_text(yaml.safe_dump(data, sort_keys=False))
+        first, printed = _install(file, "update")
+        assert first.result == "green", printed
+        releases = OPT / "releases"
+        link = releases / "primer-blank-skin@dm237%2Fbrand"
+        assert os.readlink(link) == f"primer-blank-skin@{green[:12]}", printed
+        assert _packages_fact(first)["skin"] == f"primer-blank-skin@{green[:12]}"  # type: ignore[index]
+        assert GREEN in _body("/skin.css", FRONTEND)
+        product = os.readlink(OPT / "current")
+        image = _service_image("frontend")
+        # the branch moves on; the brand alone is updated
+        _run(
+            ["git", "--git-dir", str(skin), "update-ref", f"refs/heads/{branch}", blue]
+        )
+        second, printed = _verdict_of("update", "brand", "--passport", str(file))
+        assert second.result == "green", printed
+        assert os.readlink(link) == f"primer-blank-skin@{blue[:12]}", printed
+        assert BLUE in _body("/skin.css", FRONTEND)
+        assert os.readlink(OPT / "current") == product  # the pair
+        assert _service_image("frontend") == image
+        # the heartbeat names the instance and the brand by its branch
+        code, out, err = _pridem("--json", "state")
+        assert code == 0, err
+        state = json.loads("\n".join(out))
+        print("DM-237 measure: components", json.dumps(state["components"])[:2000])
+        assert state["components"]["product"]["instance"] == "tier3-instance"
+        brand = {b["slot"]: b for b in state["components"]["brand"]}
+        assert brand["skin"]["kind"] == "branch"
+        assert brand["skin"]["release"] == f"primer-blank-skin@{blue[:12]}"
+    finally:
+        _run(
+            ["git", "--git-dir", str(skin), "update-ref", "-d", f"refs/heads/{branch}"]
+        )
+
+
 def test_tier3_both_slots_from_one_brand_package_by_subpath(
     tmp_path: Path, mirror: Path, published: dict[str, Path]
 ) -> None:

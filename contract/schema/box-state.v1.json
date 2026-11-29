@@ -1,5 +1,111 @@
 {
   "$defs": {
+    "BrandComponent": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "branch",
+            "tag"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "ref": {
+          "title": "Ref",
+          "type": "string"
+        },
+        "release": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Unmeasured"
+            }
+          ],
+          "title": "Release"
+        },
+        "remote": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Remote"
+            },
+            {
+              "$ref": "#/$defs/Unmeasured"
+            }
+          ],
+          "title": "Remote"
+        },
+        "repo": {
+          "title": "Repo",
+          "type": "string"
+        },
+        "slot": {
+          "title": "Slot",
+          "type": "string"
+        }
+      },
+      "required": [
+        "slot",
+        "repo",
+        "ref",
+        "kind",
+        "release",
+        "remote"
+      ],
+      "title": "BrandComponent",
+      "type": "object"
+    },
+    "Components": {
+      "additionalProperties": false,
+      "description": "The components of the server (DM-231, DM-237; TZ 0.7.47 Q): the\nmachine, the product, its brand (every package slot), its services --\neach as the box runs it, the product and the brand with what the box's\nmirror holds of their repository.",
+      "properties": {
+        "brand": {
+          "items": {
+            "$ref": "#/$defs/BrandComponent"
+          },
+          "title": "Brand",
+          "type": "array"
+        },
+        "machine": {
+          "$ref": "#/$defs/Machine"
+        },
+        "product": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProductComponent"
+            },
+            {
+              "$ref": "#/$defs/Unmeasured"
+            }
+          ],
+          "title": "Product"
+        },
+        "services": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/ServiceComponent"
+              },
+              "type": "array"
+            },
+            {
+              "$ref": "#/$defs/Unmeasured"
+            }
+          ],
+          "title": "Services"
+        }
+      },
+      "required": [
+        "machine",
+        "product",
+        "brand",
+        "services"
+      ],
+      "title": "Components",
+      "type": "object"
+    },
     "Disk": {
       "additionalProperties": false,
       "properties": {
@@ -50,9 +156,27 @@
       "additionalProperties": false,
       "description": "An entry of a stack (``stacks.<entry>`` of its ``primer.yaml``): every\nservice of the compose of its current release, by its container.",
       "properties": {
+        "database": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/Unmeasured"
+            }
+          ],
+          "title": "Database"
+        },
         "entry": {
           "title": "Entry",
           "type": "string"
+        },
+        "jobs": {
+          "items": {
+            "$ref": "#/$defs/JobPart"
+          },
+          "title": "Jobs",
+          "type": "array"
         },
         "persistent": {
           "title": "Persistent",
@@ -109,6 +233,45 @@
       "title": "Images",
       "type": "object"
     },
+    "JobLast": {
+      "additionalProperties": false,
+      "description": "The last time a job ended well (its record, contract 3 rule 75); a job\nthat never did has none -- a failure leaves no record.",
+      "properties": {
+        "at": {
+          "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ$",
+          "title": "At",
+          "type": "string"
+        },
+        "result": {
+          "const": "ok",
+          "title": "Result",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result",
+        "at"
+      ],
+      "title": "JobLast",
+      "type": "object"
+    },
+    "JobPart": {
+      "additionalProperties": false,
+      "properties": {
+        "job": {
+          "title": "Job",
+          "type": "string"
+        },
+        "last": {
+          "$ref": "#/$defs/JobLast"
+        }
+      },
+      "required": [
+        "job"
+      ],
+      "title": "JobPart",
+      "type": "object"
+    },
     "Machine": {
       "additionalProperties": false,
       "properties": {
@@ -121,6 +284,38 @@
         "version"
       ],
       "title": "Machine",
+      "type": "object"
+    },
+    "MachinePart": {
+      "additionalProperties": false,
+      "description": "A part of the machine on the box (DM-231): ``agent`` -- its unit;\n``edge``, ``egress`` -- their containers; ``timer:gc``,\n``timer:ssl_renew`` -- their timers, with the next run.",
+      "properties": {
+        "next_at": {
+          "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ$",
+          "title": "Next At",
+          "type": "string"
+        },
+        "part": {
+          "enum": [
+            "agent",
+            "edge",
+            "egress",
+            "timer:gc",
+            "timer:ssl_renew"
+          ],
+          "title": "Part",
+          "type": "string"
+        },
+        "state": {
+          "title": "State",
+          "type": "string"
+        }
+      },
+      "required": [
+        "part",
+        "state"
+      ],
+      "title": "MachinePart",
       "type": "object"
     },
     "MachineStackPart": {
@@ -183,6 +378,128 @@
       "title": "PassportPart",
       "type": "object"
     },
+    "ProductComponent": {
+      "additionalProperties": false,
+      "properties": {
+        "instance": {
+          "title": "Instance",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "branch",
+            "tag"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "ref": {
+          "title": "Ref",
+          "type": "string"
+        },
+        "release": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Unmeasured"
+            }
+          ],
+          "title": "Release"
+        },
+        "remote": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Remote"
+            },
+            {
+              "$ref": "#/$defs/Unmeasured"
+            }
+          ],
+          "title": "Remote"
+        },
+        "stack": {
+          "title": "Stack",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stack",
+        "release",
+        "ref",
+        "kind",
+        "remote"
+      ],
+      "title": "ProductComponent",
+      "type": "object"
+    },
+    "Remote": {
+      "additionalProperties": false,
+      "description": "What the box sees of a repository in its own mirror (fetched with its\nown key): the head of the passport's branch, and the release tags,\nnewest first, at most ``TAGS``. A mirror the box cannot read --\n``remote-unreachable``; none at all (never fetched) -- ``no-key``.",
+      "properties": {
+        "head": {
+          "$ref": "#/$defs/RemoteHead"
+        },
+        "tags": {
+          "items": {
+            "$ref": "#/$defs/RemoteTag"
+          },
+          "title": "Tags",
+          "type": "array"
+        }
+      },
+      "required": [
+        "tags"
+      ],
+      "title": "Remote",
+      "type": "object"
+    },
+    "RemoteHead": {
+      "additionalProperties": false,
+      "properties": {
+        "commit": {
+          "title": "Commit",
+          "type": "string"
+        },
+        "committed_at": {
+          "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ$",
+          "title": "Committed At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "commit",
+        "committed_at"
+      ],
+      "title": "RemoteHead",
+      "type": "object"
+    },
+    "RemoteTag": {
+      "additionalProperties": false,
+      "properties": {
+        "commit": {
+          "title": "Commit",
+          "type": "string"
+        },
+        "tag": {
+          "title": "Tag",
+          "type": "string"
+        },
+        "tagged_at": {
+          "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ$",
+          "title": "Tagged At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tag",
+        "commit",
+        "tagged_at"
+      ],
+      "title": "RemoteTag",
+      "type": "object"
+    },
     "Resources": {
       "additionalProperties": false,
       "properties": {
@@ -234,6 +551,49 @@
         "images"
       ],
       "title": "Resources",
+      "type": "object"
+    },
+    "ServiceComponent": {
+      "additionalProperties": false,
+      "properties": {
+        "locked": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Unmeasured"
+            }
+          ],
+          "title": "Locked"
+        },
+        "release": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Unmeasured"
+            }
+          ],
+          "title": "Release"
+        },
+        "stack": {
+          "title": "Stack",
+          "type": "string"
+        },
+        "tried": {
+          "title": "Tried",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "stack",
+        "release",
+        "locked",
+        "tried"
+      ],
+      "title": "ServiceComponent",
       "type": "object"
     },
     "ServiceState": {
@@ -430,7 +790,9 @@
             "meminfo-unreadable",
             "no-certificate",
             "certificate-unreadable",
-            "renewed-by-passport"
+            "renewed-by-passport",
+            "remote-unreachable",
+            "no-key"
           ],
           "title": "Unmeasured",
           "type": "string"
@@ -447,6 +809,9 @@
   "additionalProperties": false,
   "description": "The state of a box, measured at ``measured_at``.\n\n``lock_open_by`` -- the processes that hold the file of the box's lock\nopen, read from ``/proc``: an open file of the lock, not a test of\n``flock`` (taking the lock, even for a moment, is a write). A command\nrunning, or a process it left behind -- never more.\n\n``journals_without_verdict`` -- the journals in ``journal/`` that have no\nverdict in ``history/``. A run going on now and a run that died are not\ntold apart: the lock keeps the name of a verb, not a ``run_id``. The\nnext command under the lock (``recover``) gives a dead run its verdict.",
   "properties": {
+    "components": {
+      "$ref": "#/$defs/Components"
+    },
     "journals_without_verdict": {
       "items": {
         "type": "string"
@@ -463,6 +828,20 @@
     },
     "machine": {
       "$ref": "#/$defs/Machine"
+    },
+    "machine_parts": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/MachinePart"
+          },
+          "type": "array"
+        },
+        {
+          "$ref": "#/$defs/Unmeasured"
+        }
+      ],
+      "title": "Machine Parts"
     },
     "machine_stacks": {
       "anyOf": [

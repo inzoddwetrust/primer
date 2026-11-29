@@ -214,7 +214,7 @@ class Migrate(Step):
         (0600, the docker form ``KEY=value``), there only while the command
         runs; only its path is in the argv."""
         passport = None if self.fetched is None else self.fetched.passport
-        key = image_key(self.compose.stack, self.app, passport)
+        key = image_key(self.compose.stack, self.app, passport, self.compose.root)
         images = image_of(ctx, self.compose, self.app, key)
         if len(images) != 1:
             raise StepFailed(

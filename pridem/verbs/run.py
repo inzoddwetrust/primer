@@ -73,6 +73,7 @@ from pridem.stacks.schema import load_primer_yaml
 from pridem.state import (
     Box,
     BoxBusy,
+    BoxState,
     JournalHeader,
     JournalSink,
     LockHolder,
@@ -374,7 +375,9 @@ def _verdict(
     if before is not None:
         before(box)
     state = box.read_state()
-    composed = dict(state.composition) if state else {"pridem": __version__}
+    # the machine of a composition is the one that runs (DM-231): state.json
+    # names the machine of the last deploy, not of this run
+    composed = {**(dict(state.composition) if state else {}), "pridem": __version__}
     run_id = held.run_id
     actor = held.actor.model_dump(exclude_none=True)
     fields: dict[str, object] = {
@@ -469,11 +472,7 @@ def _verdict(
                 finished=finished,
                 passport_version=shown.version if shown is not None else None,
                 composition_before=composed,
-                composition_after=(
-                    dict(after_state.composition)
-                    if after_state
-                    else {"pridem": __version__}
-                ),
+                composition_after=_after(after_state, verb),
                 secrets=secrets,
                 failures=failures,
                 junit=junit,
@@ -592,6 +591,16 @@ WRITES_COMPOSITION: frozenset[PlanMode] = frozenset(
 ``forget_state``): only they put a ``state.json`` that is no JSON in
 quarantine; ``doctor``, ``gc``, ``renew`` and the data verbs write a verdict
 and ``last_run`` but no composition -- refused, the file stays (DM-191)."""
+
+
+def _after(state: BoxState | None, verb: str) -> dict[str, str]:
+    """The composition after the run: of ``state.json``, with the machine
+    that ran (DM-231) -- but ``self-update``, which names the machine it
+    put in place."""
+    found = dict(state.composition) if state else {}
+    if verb != "self-update" or "pridem" not in found:
+        found["pridem"] = __version__
+    return found
 
 
 def run_plan_verb(

@@ -129,7 +129,7 @@ from pridem.steps.compose import out
 from pridem.steps.git import run_git
 from pridem.steps.history import previous_releases
 from pridem.steps.passport import NO_PASSPORT, PASSPORT_COPY, Fetched
-from pridem.steps.sources import marked, package_dir
+from pridem.steps.sources import marked, package_held
 
 GC_STACK = machine.BOX
 """The stack name a plan builder gives the ``gc`` step in ``finally``."""
@@ -514,7 +514,12 @@ class Gc(Step):
         directory = self._releases_dir(stack)
         packages = (self.root / "opt" / stack / "packages").resolve()
         for path in sorted(directory.iterdir()):
-            if not path.is_dir() or path.name.endswith(_TEMP) or path.name[0] == ".":
+            if (
+                path.is_symlink()  # the link of a package by branch (DM-237)
+                or not path.is_dir()
+                or path.name.endswith(_TEMP)
+                or path.name[0] == "."
+            ):
                 continue
             _, lines = run_git(
                 ctx,
@@ -567,9 +572,10 @@ class Gc(Step):
         passport = self._passport()
         policy = passport.policies.gc
         packages = {
-            package_dir(self.root, stack, package)
+            held
             for stack in self._stacks()
             for package in passport.packages.values()
+            for held in package_held(self.root, stack, package)
         }
         df = system_df(ctx)
         df[CACHE] = cache_measure(self.root)

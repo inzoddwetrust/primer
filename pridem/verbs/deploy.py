@@ -46,6 +46,7 @@ from pridem.steps.finalize import current_link
 from pridem.steps.git import repo
 from pridem.steps.history import last_deployed, previous_releases
 from pridem.steps.passport import Ask
+from pridem.steps.sources import COMMIT, Hold
 from pridem.steps.stand import ROLLBACK_CHECK
 from pridem.verbs.asker import terminal_asker
 from pridem.verbs.base import Context, Destructive, OptionKind, Refused, Verb
@@ -74,7 +75,15 @@ class InstallArgs(SourceArgs):
     ``<entry>.dump`` each -- with ``<entry>.json`` when the machine made it."""
 
 
+COMPONENT = (
+    r"^[a-z0-9][a-z0-9_-]{0,62}(=(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))?$"
+)
+"""``update <component>[=<version>]`` (DM-237): ``brand``, the product's name,
+or a service's -- with a version, or the newest in the product's range."""
+
+
 class UpdateArgs(SourceArgs):
+    component: Annotated[str, Field(pattern=COMPONENT)] | None = None
     tries: list[Annotated[str, Field(pattern=TRY)]] = []
 
 
@@ -155,6 +164,54 @@ def _tries(given: list[str]) -> dict[str, str]:
     return found
 
 
+def _current(ctx: Context, stack: str) -> str | None:
+    """What ``current`` of ``stack`` names: a commit or a tag; ``None`` -- not
+    installed."""
+    link = ctx.fs_root / "opt" / stack / "current"
+    if not link.is_symlink():
+        return None
+    return Path(os.readlink(link)).name
+
+
+def _component(
+    ctx: Context, given: str, passport: Passport | None
+) -> tuple[Hold, dict[str, str]]:
+    """``update <component>`` (DM-237, TZ 0.7.47 R): what stays and what
+    is tried. ``brand`` -- every package of the passport, on the product's
+    commit as it runs, the services as they run; the product's name -- the
+    product and the services by its lock, the brand as it runs; any other --
+    a service of the product on a test box, at its version or the newest in
+    the range, the rest as it runs. Refused before the plan when the box has
+    no passport, the product is not installed, a version is given to what
+    takes none, or a service is asked off a test box."""
+    if passport is None:
+        raise Refused(f"update {given}: the box has no passport")
+    name, _, version = given.partition("=")
+    product = repo(passport.product.repo).name
+    if name == product:
+        if version:
+            raise Refused(
+                f"update {name}: the product goes by its passport, no version"
+            )
+        return Hold(packages=True), {}
+    running = _current(ctx, product)
+    if running is None:
+        raise Refused(f"update {name}: the product {product} is not installed")
+    commit = running if COMMIT.fullmatch(running) else None
+    if name == "brand":
+        if version:
+            raise Refused("update brand: a brand goes by its passport, no version")
+        if not passport.packages:
+            raise Refused("update brand: the passport gives no package")
+        return Hold(commit=commit, services=True), {}
+    if passport.server.role != "test":
+        raise Refused(
+            f"update {name}: a service goes by the product's lock on role "
+            f"{passport.server.role}; update {product}"
+        )
+    return Hold(commit=commit, packages=True, services=True), {name: version}
+
+
 def _restore_dir(ctx: Context, given: str | None) -> Path | None:
     """The directory of ``install --restore`` -- refused before the plan when
     it is no directory or the box is not clean (``state.json`` there: a box
@@ -179,6 +236,7 @@ def _plan_verb(name: str, mode: PlanMode) -> Callable[[Strict, Context], int]:
         if not isinstance(args, SourceArgs):
             raise TypeError(f"{name} takes SourceArgs")
         tries = _tries(args.tries) if isinstance(args, UpdateArgs) else {}
+        hold: Hold | None = None
         # a new passport given: a copy the loader rejects is no obstacle --
         # this run is what replaces it (DM-190, E10)
         replacing = args.passport is not None or args.ops is not None
@@ -201,6 +259,11 @@ def _plan_verb(name: str, mode: PlanMode) -> Callable[[Strict, Context], int]:
                 copied = read_copy(ctx, replaced=replacing).passport
                 _named(name, confirm, copied or preread)
 
+        if isinstance(args, UpdateArgs) and args.component is not None:
+            hold, tried = _component(ctx, args.component, preread or copy.passport)
+            if tries and tried:
+                raise Refused("update <service> and --try are one thing: give one")
+            tries = {**tries, **tried}
         if isinstance(args, ReinstallArgs):
             new_secrets = args.new_secrets
         restore = (
@@ -214,6 +277,7 @@ def _plan_verb(name: str, mode: PlanMode) -> Callable[[Strict, Context], int]:
             new_secrets=new_secrets,
             ask=_asker(ctx, name),
             restore=restore,
+            hold=hold,
         )
 
         def make(session: Session) -> Planned:
@@ -342,6 +406,7 @@ UPDATE = Verb(
     "update",
     UpdateArgs,
     _plan_verb("update", "deploy"),
+    positionals=("component",),
     options={**SOURCE, "--try": ("tries", "list")},
     group="deploy",
 )

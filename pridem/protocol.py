@@ -141,12 +141,18 @@ the time of the signature (3), the version (11), a signature that does not
 hold, a box the Panel does not know, a run of another box (7, 8)."""
 
 CommandRefusalCode = Literal[
-    "verb-unknown", "args-refused", "confirmation-missing", "expired"
+    "verb-unknown",
+    "args-refused",
+    "confirmation-missing",
+    "expired",
+    "refused-before-run",
 ]
 """Why the agent refuses a command before any run (``PRIMER-PANEL-TZ-2`` 6):
 a verb the machine does not have, arguments the verb's schema refuses, a
 destructive command without ``confirmed_at``, a command past its
-``expires_at``."""
+``expires_at``; the machine itself refused it before a run -- its own check
+of the box or of the arguments, no journal (DM-231: the Panel waited on
+"taken" for ever)."""
 
 
 class Refusal(Strict):

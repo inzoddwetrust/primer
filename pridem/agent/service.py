@@ -22,7 +22,8 @@ Two loops, two threads:
   ...``, a process of the runner. A run refused by a busy box (a race with
   the console) is run again every ``BUSY_PAUSE_S`` until ``expires_at``,
   then refused ``expired``; another refusal of the command line before a run
-  is a line of the agent's log -- the Panel expires the command. One run at a
+  is a line of the agent's log and the refusal ``refused-before-run`` to the
+  Panel (DM-231). One run at a
   time: no command is asked for while one runs.
 
 The run's journal is the one whose header names the command, written since
@@ -367,6 +368,11 @@ class Agent:
             if any(_busy(text) for text in printed):
                 return "busy"
             self.say(f"command {command.id}: refused by the machine before a run")
+            # the Panel hears it -- no run, no verdict will ever come (DM-231)
+            self._deliver(
+                partial(self.client.refuse, command.id, "refused-before-run"),
+                "refusal",
+            )
             return "refused"
         self.finish(path, last)
         if command.verb == SELF_UPDATE and ended == [0]:

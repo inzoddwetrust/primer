@@ -766,6 +766,8 @@ class SslRenew(Step):
         self.root = root
         self.now = now
         self.port = port
+        self.renewed: bool | None = None
+        """Whether certbot renewed the pair (DM-231); ``None`` -- no renew ran."""
 
     def _now(self) -> datetime:
         return self.now if self.now is not None else datetime.now(UTC)
@@ -811,6 +813,7 @@ class SslRenew(Step):
         what = check.data.get("act")
         if what == "renew":
             copied = renew(ctx, self.root, self.secrets)
+            self.renewed = copied
             name = self._name()
             stale = name is not None and serving(self.root, name, self.port).needed
             if copied or stale:
@@ -832,6 +835,10 @@ class SslRenew(Step):
         found = status(ctx, self.root)
         judged = expiry(found, self._now())
         fact: dict[str, Json] = {"mode": mode, **found, **judged}
+        if self.renewed is not None:
+            # DM-231: certbot renewed the pair, or said it is not due yet --
+            # the certificate stands until cert_expires either way
+            fact["renewed"] = self.renewed
         name = self._name()
         if name is not None:
             fact["served"] = served_fact(ctx, self.root, name, self.port, required=True)

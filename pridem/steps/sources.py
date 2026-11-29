@@ -77,6 +77,21 @@ def _known[T](value: T | None, what: str) -> T:
     return value
 
 
+@dataclass(frozen=True)
+class Hold:
+    """What ``update <component>`` keeps as the box runs it (DM-237, TZ
+    0.7.47 R): ``commit`` -- the product at the commit of its ``current``
+    (a brand or a service updated alone); ``packages`` -- every package by
+    branch at the commit of its link (the product or a service updated);
+    ``services`` -- every service at the release of its ``current`` where it
+    is not the lock's (a version tried on a test box stays until the product
+    is updated). All decided by what is on the disk."""
+
+    commit: str | None = None
+    packages: bool = False
+    services: bool = False
+
+
 @dataclass
 class Resolved:
     """What the sources steps learn, in the order they learn it."""
@@ -94,6 +109,8 @@ class Resolved:
     fresh: FreshKeys | None = None
     """The run's keys minted now: a refusal of one of them by its repository
     is a wait again, not a red step (DM-111)."""
+    hold: Hold | None = None
+    """``update <component>`` (DM-237): what stays as the box runs it."""
 
 
 @dataclass(frozen=True)
@@ -118,6 +135,9 @@ class RepoDamaged(Exception):
         super().__init__(path)
         self.path = path
 
+
+_RELEASE = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+"""A release tag ``vX.Y.Z``, the newest of a range is chosen among."""
 
 COMMIT = re.compile(r"[0-9a-f]{40}")
 """A commit as the machine takes it from a remote: 40 lower-case hex digits."""
@@ -165,16 +185,85 @@ def remote_target(
     return Target(ref, tag, peeled)
 
 
-def package_release(package: Package) -> str:
-    """The release directory name of a package: ``<repo name>@<version>``."""
-    return f"{repo(package.repo).name}@{package.version}"
+NEXT = ".next"
+"""The suffix of the link a branch's newest fetched commit waits under, until
+``packages`` validated it and moves it over the link (DM-237)."""
+
+
+def branch_path(branch: str) -> str:
+    """A branch as one part of a path: ``%`` and ``/`` percent-encoded, so
+    ``feature/x`` is ``feature%2Fx`` -- every name ``R9.package-branch``
+    takes is a name of a file then."""
+    return branch.replace("%", "%25").replace("/", "%2F")
+
+
+def package_link(package: Package) -> str:
+    """The name of the link of a package by branch, ``<repo>@<branch>``:
+    it points at the release of its commit, ``<repo>@<commit12>`` (DM-237)."""
+    if package.branch is None:
+        raise ValueError("a package by tag has no link")
+    return f"{repo(package.repo).name}@{branch_path(package.branch)}"
+
+
+def _link_target(link: Path) -> str | None:
+    if not link.is_symlink():
+        return None
+    target = os.readlink(link)
+    return None if "/" in target else target
+
+
+def package_release(
+    package: Package, root: Path | None = None, stack: str | None = None
+) -> str:
+    """The release directory name of a package: ``<repo>@<version>`` for a
+    tag; for a branch (DM-237), the release of its commit the box has --
+    the waiting one first (``<link>.next``, a run between ``fetch_packages``
+    and ``packages``), then the link's -- ``<repo>@<commit12>``; none on the
+    box yet -- the link's own name."""
+    name = repo(package.repo).name
+    if package.branch is None:
+        return f"{name}@{package.version}"
+    if root is None or stack is None:
+        raise ValueError("a package by branch is named by its commit on the box")
+    releases = root / "opt" / stack / "releases"
+    link = package_link(package)
+    for candidate in (releases / f"{link}{NEXT}", releases / link):
+        target = _link_target(candidate)
+        if target is not None:
+            return target
+    return link
+
+
+def package_held(root: Path, stack: str, package: Package) -> set[Path]:
+    """The releases of a package that stay (``gc``): of a tag, its own; of a
+    branch, what its link and its waiting link point at."""
+    releases = root / "opt" / stack / "releases"
+    if package.branch is None:
+        return {releases / package_release(package)}
+    link = package_link(package)
+    held = {
+        releases / target
+        for candidate in (releases / link, releases / f"{link}{NEXT}")
+        if (target := _link_target(candidate)) is not None
+    }
+    return held
+
+
+def switch_link(releases: Path, link: str, target: str) -> None:
+    """``<link>`` pointing at ``target``, atomically: a new link beside it and
+    a rename over it (§0 8), as ``current``."""
+    temp = releases / f"{link}.tmp"
+    if temp.is_symlink() or temp.exists():
+        temp.unlink()
+    temp.symlink_to(target)
+    os.replace(temp, releases / link)
 
 
 def package_dir(root: Path, stack: str, package: Package) -> Path:
     """Where a package of ``stack`` is on the box: ``/opt/<stack>/releases/
     <name>@<version>``. ``fetch_packages`` puts it there, ``packages`` mounts it
     from there, ``gc`` keeps it by it -- this one function for all three."""
-    return root / "opt" / stack / "releases" / package_release(package)
+    return root / "opt" / stack / "releases" / package_release(package, root, stack)
 
 
 ADDRESS_KEY = "pridem.address"
@@ -438,6 +527,11 @@ class FetchRoot(_SourceStep):
         self.target: Target | None = None
 
     def _target(self, ctx: StepContext) -> Target | None:
+        hold = self.resolved.hold
+        if hold is not None and hold.commit is not None:
+            # the product as the box runs it (update of a brand or a service
+            # alone, DM-237): its commit, no remote asked
+            return Target(self.ref, False, hold.commit)
         kinds = (True, False) if self.tag is None else (self.tag,)
         for tag in kinds:
             found = remote_target(
@@ -535,6 +629,8 @@ class CheckLock(_SourceStep):
         "missing-tag": "{service}: tag {tag} is not on {repo}",
         "try-off-test": "--try runs on a test box only; this one is {role}",
         "try-unknown": "--try {service}: the product has no such dependency",
+        "try-none-in-range": "update {service}: no release in the product's range "
+        "{range}",
     }
 
     def check(self, ctx: StepContext) -> CheckResult:
@@ -543,7 +639,23 @@ class CheckLock(_SourceStep):
     def _tried(self, ctx: StepContext, product: Product, lock: Lock) -> Lock:
         """``lock`` with the versions of ``--try``: a tried entry's commit is
         the tag's on the remote, the lock's commit no longer binds it."""
-        tries = self.resolved.tries
+        tries = dict(self.resolved.tries)
+        hold = self.resolved.hold
+        if hold is not None and hold.services and ctx.role == "test":
+            # a version tried before stays until the product is updated
+            # (DM-237): the release of the service's current, not the lock's
+            for name, entry in lock.dependencies.items():
+                current = self.root / "opt" / name / "current"
+                running = (
+                    Path(os.readlink(current)).name if current.is_symlink() else None
+                )
+                if (
+                    name not in tries
+                    and running is not None
+                    and running != entry.tag
+                    and running.startswith("v")
+                ):
+                    tries[name] = running[1:]
         if not tries:
             return lock
         if ctx.role != "test":
@@ -553,6 +665,10 @@ class CheckLock(_SourceStep):
             dependency = product.dependencies.get(name)
             if dependency is None:
                 raise StepFailed("try-unknown", {"service": name})
+            if not version:
+                # update <service> with no version: the newest release in the
+                # product's range (TZ 0.7.47 R)
+                version = self._newest(ctx, name, dependency.repo, dependency.version)
             tag = f"v{version}"
             target = remote_target(
                 ctx, self.root, repo(dependency.repo), tag, True, self.resolved.fresh
@@ -566,6 +682,26 @@ class CheckLock(_SourceStep):
         tried = lock.model_copy(update={"dependencies": entries})
         self.resolved.lock = tried
         return tried
+
+    def _newest(self, ctx: StepContext, name: str, address: str, wanted: str) -> str:
+        """The newest release ``vX.Y.Z`` of a service in the product's range."""
+        found = repo(address)
+        argv = ["ls-remote", "--tags", found.url()]
+        _, lines = by_key(
+            ctx, self.resolved.fresh, found, lambda: run_git(ctx, self.root, argv)
+        )
+        versions: list[Version] = []
+        for line in lines:
+            ref = line.partition("\t")[2]
+            tag = ref.removeprefix("refs/tags/")
+            if ref.endswith("^{}") or not _RELEASE.fullmatch(tag):
+                continue
+            version = Version(tag[1:])
+            if SpecifierSet(wanted).contains(version):
+                versions.append(version)
+        if not versions:
+            raise StepFailed("try-none-in-range", {"service": name, "range": wanted})
+        return str(max(versions))
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:
         raise AssertionError("check_lock has no act")
@@ -788,6 +924,7 @@ class FetchPackages(_SourceStep):
         "undeclared": "the product declares no package slot {slots}",
         "missing-tag": "{slot}: tag {tag} is not on {repo}",
         "dir-clash": "{slots} would share the release directory {release}",
+        "missing-branch": "{slot}: the branch {branch} is not in {repo}",
         "repo-damaged": "{slot}: the repository cannot give {path}: a tree or a "
         "blob is missing",
         **PACKAGE_CODES,
@@ -815,8 +952,27 @@ class FetchPackages(_SourceStep):
         out = []
         for slot, package in sorted(self.packages.items()):
             found = repo(package.repo)
-            tag = f"v{package.version}"
-            release = package_release(package)
+            head: Target | None = None
+            held = self._held(ctx, package)
+            if held is not None:
+                head = held
+                release = f"{found.name}@{held.commit[:12]}"
+                tag = f"{package.branch}@{held.commit[:12]}"
+            elif package.branch is not None:
+                # the newest commit of the branch, its release by the commit
+                head = remote_target(
+                    ctx, self.root, found, package.branch, False, self.resolved.fresh
+                )
+                if head is None:
+                    raise StepFailed(
+                        "missing-branch",
+                        {"slot": slot, "branch": package.branch, "repo": package.repo},
+                    )
+                release = f"{found.name}@{head.commit[:12]}"
+                tag = f"{package.branch}@{head.commit[:12]}"
+            else:
+                tag = f"v{package.version}"
+                release = package_release(package)
             other = dirs.setdefault(release, (found.path, slot))
             if other[0] != found.path:
                 raise StepFailed(
@@ -826,14 +982,18 @@ class FetchPackages(_SourceStep):
             checkout = Checkout(
                 self.root, self.stack, found, bare=bare, fresh=self.resolved.fresh
             )
-            target = remote_target(
-                ctx, self.root, found, tag, True, self.resolved.fresh
-            )
-            if target is None:
-                raise StepFailed(
-                    "missing-tag", {"slot": slot, "tag": tag, "repo": package.repo}
+            if head is not None:
+                # named as a tag's release is, by its directory: <repo>@<commit12>
+                target = Target(release, True, head.commit)
+            else:
+                tagged = remote_target(
+                    ctx, self.root, found, tag, True, self.resolved.fresh
                 )
-            target = Target(release, True, target.commit)
+                if tagged is None:
+                    raise StepFailed(
+                        "missing-tag", {"slot": slot, "tag": tag, "repo": package.repo}
+                    )
+                target = Target(release, True, tagged.commit)
             path = (
                 f"{package.subpath}/{PACKAGE_FILE}" if package.subpath else PACKAGE_FILE
             )
@@ -850,7 +1010,11 @@ class FetchPackages(_SourceStep):
             raise StepFailed(
                 "repo-damaged", {"slot": slot, "path": error.path}
             ) from None
-        tag = f"v{target.ref.rsplit('@', 1)[1]}"
+        given = self.packages[slot]
+        if given.branch is not None:
+            tag = f"{given.branch}@{target.commit[:12]}"
+        else:
+            tag = f"v{target.ref.rsplit('@', 1)[1]}"
         return package_contract(product, slot, text, path, tag)
 
     def check(self, ctx: StepContext) -> CheckResult:
@@ -866,10 +1030,45 @@ class FetchPackages(_SourceStep):
             slot
             for slot, checkout, target, _ in self._plan(ctx)
             if checkout.drift(ctx, checkout.release_dir(target), target.commit) != []
+            or not self._linked(slot, target)
         ]
         if not stale:
             return CheckResult(False)
         return CheckResult(True, local_code("fetch", {"packages": _j(stale)}))
+
+    def _releases(self) -> Path:
+        return self.root / "opt" / self.stack / "releases"
+
+    def _held(self, ctx: StepContext, package: Package) -> Target | None:
+        """A package by branch kept at the commit of its link (DM-237: the
+        product or a service updated, the brand as it runs); ``None`` -- not
+        held, or no link yet (its first fetch takes the head)."""
+        hold = self.resolved.hold
+        if hold is None or not hold.packages or package.branch is None:
+            return None
+        target = _link_target(self._releases() / package_link(package))
+        if target is None:
+            return None
+        _, lines = run_git(
+            ctx, self.root, ["-C", str(self._releases() / target), "rev-parse", "HEAD"]
+        )
+        commit = lines[0].strip() if lines else ""
+        if COMMIT.fullmatch(commit) is None:
+            raise StepFailed(
+                "not-a-commit",
+                {"repo": package.repo, "ref": package.branch, "commit": commit[:80]},
+            )
+        return Target(package.branch, False, commit)
+
+    def _linked(self, slot: str, target: Target) -> bool:
+        """A package by branch (DM-237): its commit's release is the link's or
+        waits under ``<link>.next``. A package by tag has no link."""
+        given = self.packages[slot]
+        if given.branch is None:
+            return True
+        link = self._releases() / package_link(given)
+        waiting = self._releases() / f"{package_link(given)}{NEXT}"
+        return target.release in (_link_target(link), _link_target(waiting))
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:
         done: set[str] = set()
@@ -879,6 +1078,19 @@ class FetchPackages(_SourceStep):
             if target.release not in done:
                 checkout.materialize(ctx, target)
                 done.add(target.release)
+            given = self.packages[slot]
+            if given.branch is None:
+                continue
+            # the newest commit waits under <link>.next; packages moves it over
+            # the link after its validate (DM-237) -- or drops a stale waiting
+            # link when the link is at this commit already
+            link = package_link(given)
+            if _link_target(self._releases() / link) == target.release:
+                waiting = self._releases() / f"{link}{NEXT}"
+                if waiting.is_symlink():
+                    waiting.unlink()
+            else:
+                switch_link(self._releases(), f"{link}{NEXT}", target.release)
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         facts: list[Json] = []
@@ -902,11 +1114,12 @@ def source_steps(
     tries: Mapping[str, str] | None = None,
     chosen: Chosen | None = None,
     fresh: FreshKeys | None = None,
+    hold: Hold | None = None,
 ) -> tuple[Resolved, list[Step]]:
     """The ``sources`` ladder a plan builder puts after ``host``; ``chosen`` --
     the dependencies the box uses (``None`` -- every one); ``fresh`` -- the
     run's keys minted now (DM-111)."""
-    resolved = Resolved(tries=dict(tries or {}), fresh=fresh)
+    resolved = Resolved(tries=dict(tries or {}), fresh=fresh, hold=hold)
     steps: list[Step] = [
         FetchRoot(resolved, root, stack=stack, address=address, ref=ref, tag=tag),
         CheckLock(resolved, root, chosen),
