@@ -129,7 +129,7 @@ def test_a_full_run_of_the_new_groups_is_a_release() -> None:
     not a release either; a full run of the ten groups of before is none.
 
     Changed by DM-163: sixteen -- a run without p is not a release."""
-    assert ALL == list("abcdefghijklmnop")
+    assert ALL == list("abcdefghijklmnopq")  # DM-87: group q
     full = _run(1, 10)
     assert groups.full_run([full], {1: _jobs(*ALL)})[0] is True
     assert groups.full_run([full], {1: _jobs(*"abcdefghij")})[0] is False
@@ -264,7 +264,7 @@ def test_every_part_of_an_installed_group_installs_its_box() -> None:
     Changed by DM-208: the five groups cut out of them and of b and d (k, l,
     m, n, o) are too; b and d, and only they, start with the install of their
     first test (``FIRST``), and a has none. Changed by DM-163: p too."""
-    assert set("cefghijklmnop") == groups.NEEDS_BOX
+    assert set("cefghijklmnopq") == groups.NEEDS_BOX  # DM-87: q
     assert {"a", "b", "d"}.isdisjoint(groups.NEEDS_BOX)
     group = dict(groups.GROUPS)
     assert {group[first] for first in groups.FIRST} == {"b", "d"}

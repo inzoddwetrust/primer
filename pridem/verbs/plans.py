@@ -84,7 +84,7 @@ from pridem.stacks.seams import Pair, SeamMemory, installed, pairs
 from pridem.steps.base import Step
 from pridem.steps.build import Build
 from pridem.steps.compose import ComposeStack
-from pridem.steps.data import Seeds
+from pridem.steps.data import DataUp, DbRestore, DbSwap, Seeds, read_manifest
 from pridem.steps.destroy import STACK as DESTROY_STACK
 from pridem.steps.destroy import destroy_steps
 from pridem.steps.egress import Egress
@@ -224,6 +224,8 @@ class Wanted:
     rollback: bool = False
     """``rollback`` on prod: ``ref`` is the previous release, and
     ``rollback_check`` measures the migrations before any step acts (DM-24)."""
+    restore: Path | None = None
+    """``install --restore``: the directory of the stacks' dumps (DM-87)."""
     ask: Ask | None = None
     """Who the steps ask what the passport lacks (contract 1 rule 3): the
     person at the terminal; ``None`` -- nobody (the Panel, ``doctor``)."""
@@ -440,6 +442,29 @@ def deploy_plan(
             known.later += after
         return made
 
+    def restoring(
+        stack: Product | Service, entry: str, release: Path, ref: str, commit: str
+    ) -> list[Step]:
+        """``install --restore`` (DM-87): before ``stop_for_migrate`` of an
+        entry that migrates, its database alone (``data_up``), its dump into a
+        new database (``db_restore``, no point of no return) and in its place
+        (``db_swap``). The dump is ``<entry>.dump`` of the directory; its
+        manifest ``<entry>.json``, when the machine made it -- without one the
+        dump is the old prod's, ``foreign``. None without ``--restore``."""
+        stage = stack.stacks[entry]
+        if wanted.restore is None or stage.migrate is None or stage.app is None:
+            return []
+        compose = ComposeStack(stack, entry, release, ref, commit, root, staged=True)
+        manifest = read_manifest(wanted.restore / f"{entry}.json")
+        restore = DbRestore(
+            compose,
+            path=wanted.restore / f"{entry}.dump",
+            manifest=manifest,
+            order=9,
+            seeds_restored=any(s.when == "install" for s in stage.seeds.values()),
+        )
+        return [DataUp(compose), restore, DbSwap(restore, order=10)]
+
     def _service_stacks(
         service: Service,
         *,
@@ -495,7 +520,7 @@ def deploy_plan(
                 ),
             ]
             before.append(StackSteps(entry, steps))
-            steps = []
+            steps = restoring(service, entry, release, tag, commit)
             if stage.migrate is not None and stage.app is not None:
                 migrate = Migrate(
                     service,
@@ -530,6 +555,8 @@ def deploy_plan(
         (contract 3 rule 17, DM-86); none without them."""
         stage = stack.stacks[entry]
         if not any(seed.when == "install" for seed in stage.seeds.values()):
+            return []
+        if wanted.restore is not None:  # the dump's data, not a seed (DM-87)
             return []
         if stage.app is None:
             return []
@@ -629,7 +656,7 @@ def deploy_plan(
                     )
                 )
             made.append(StackSteps(entry, steps))
-            steps = []
+            steps = restoring(product, entry, release, ref, commit)
             if stage.migrate is not None and stage.app is not None:
                 migrate = Migrate(
                     product,

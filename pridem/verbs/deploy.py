@@ -41,7 +41,7 @@ from pridem.events import Json, PlanMode
 from pridem.report.catalog import Catalog, say
 from pridem.report.schema import Verdict
 from pridem.stacks.passport import Passport, load_passport
-from pridem.state import Box
+from pridem.state import STATE, Box
 from pridem.steps.finalize import current_link
 from pridem.steps.git import repo
 from pridem.steps.history import last_deployed, previous_releases
@@ -66,6 +66,12 @@ class SourceArgs(Strict):
     passport: str | None = None
     ops: str | None = None
     server: str | None = None
+
+
+class InstallArgs(SourceArgs):
+    restore: str | None = None
+    """``install --restore <directory>`` (DM-87): the dumps of the stacks,
+    ``<entry>.dump`` each -- with ``<entry>.json`` when the machine made it."""
 
 
 class UpdateArgs(SourceArgs):
@@ -149,6 +155,23 @@ def _tries(given: list[str]) -> dict[str, str]:
     return found
 
 
+def _restore_dir(ctx: Context, given: str | None) -> Path | None:
+    """The directory of ``install --restore`` -- refused before the plan when
+    it is no directory or the box is not clean (``state.json`` there: a box
+    with a composition is updated, never installed over, DM-87)."""
+    if given is None:
+        return None
+    directory = Path(given)
+    if not directory.is_dir():
+        raise Refused(f"install --restore: {given} is no directory of dumps")
+    if (ctx.root / STATE).exists():
+        raise Refused(
+            "install --restore: the box is not clean -- it has a composition "
+            f"({ctx.root / STATE}); restore a dump into it with pridem db restore"
+        )
+    return directory.resolve()
+
+
 def _plan_verb(name: str, mode: PlanMode) -> Callable[[Strict, Context], int]:
     """The run of a verb of the deploy plan."""
 
@@ -180,6 +203,9 @@ def _plan_verb(name: str, mode: PlanMode) -> Callable[[Strict, Context], int]:
 
         if isinstance(args, ReinstallArgs):
             new_secrets = args.new_secrets
+        restore = (
+            _restore_dir(ctx, args.restore) if isinstance(args, InstallArgs) else None
+        )
         wanted = Wanted(
             mode=name if name in ("install", "reinstall", "doctor") else "deploy",
             source=source,
@@ -187,6 +213,7 @@ def _plan_verb(name: str, mode: PlanMode) -> Callable[[Strict, Context], int]:
             tries=tries,
             new_secrets=new_secrets,
             ask=_asker(ctx, name),
+            restore=restore,
         )
 
         def make(session: Session) -> Planned:
@@ -306,9 +333,9 @@ def _destroy(args: Strict, ctx: Context) -> int:
 
 INSTALL = Verb(
     "install",
-    SourceArgs,
+    InstallArgs,
     _plan_verb("install", "install"),
-    options=SOURCE,
+    options={**SOURCE, "--restore": ("restore", "value")},
     group="deploy",
 )
 UPDATE = Verb(

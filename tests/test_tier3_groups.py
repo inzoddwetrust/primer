@@ -121,6 +121,8 @@ def test_the_table_is_whole_and_its_selftest_catches_each_defect() -> None:
     assert groups.selftest() == 0
     assert len(groups.DEFECTS) == 12
     assert (
-        set(groups.matrix()) == {g for _, g in groups.GROUPS} == set("abcdefghijklmnop")
+        set(groups.matrix())
+        == {g for _, g in groups.GROUPS}
+        == set("abcdefghijklmnopq")
     )
-    assert groups.NEEDS_BOX == set("cefghijklmnop")
+    assert groups.NEEDS_BOX == set("cefghijklmnopq")  # DM-87: q

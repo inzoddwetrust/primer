@@ -474,6 +474,7 @@ def _restore_calls(
                         "postgres",
                         "pg_restore",
                         "--no-owner",
+                        "--no-privileges",  # DM-87: a dump of another box
                         "--single-transaction",
                         "--exit-on-error",
                         "-U",

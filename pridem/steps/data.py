@@ -109,6 +109,9 @@ from pridem.steps.migrate import (
 from pridem.steps.tests import Database, database
 
 COMMAND: frozenset[Mode] = frozenset({"command"})
+RESTORING: frozenset[Mode] = frozenset({"command", "install"})
+"""The modes of the steps of a restore: ``db restore`` and ``install
+--restore`` (DM-87)."""
 BACKUPS = "backups"
 DUMP_TIMEOUT_S = 3600
 """``pg_dump`` and ``pg_restore`` of a stack's database: an hour."""
@@ -432,6 +435,47 @@ class DbDump(Step):
         return Verified(fact)
 
 
+class DataUp(Step):
+    """``install --restore`` (DM-87): the database service of an entry -- the
+    one ``DATABASE_URL`` of its ``app`` names -- up alone and healthy
+    (``--wait``), before its dump is restored; no ``app`` sees the database
+    before ``migrate`` has brought its schema to the code's head (the owner's
+    word 04.11). Redis and the rest come up with ``up``, after ``migrate``."""
+
+    name = "data_up"
+    title = "Start the database alone"
+    order = 8
+    modes: frozenset[Mode] = frozenset({"install"})
+    codes: ClassVar[dict[str, str]] = {
+        **{k: v for k, v in DbDump.codes.items() if k != "dump"},
+        "up": "start {service} of {entry} alone, to restore its dump",
+        "not-up": "{service} of {stack} is not running after its start",
+    }
+
+    def __init__(self, compose: ComposeStack) -> None:
+        self.compose = compose
+
+    def check(self, ctx: StepContext) -> CheckResult:
+        found, _, _ = _found(ctx, self.compose)
+        data: dict[str, Json] = {"service": found.service}
+        if running(ctx, self.compose, [found.service]):
+            return CheckResult(False, None, data)
+        would: dict[str, Json] = {"entry": self.compose.entry, "service": found.service}
+        return CheckResult(True, local_code("up", would), data)
+
+    def act(self, ctx: StepContext, check: CheckResult) -> None:
+        service = str(check.data["service"])
+        argv = self.compose.argv("up", "-d", "--wait", "--no-deps", operands=(service,))
+        out(ctx, argv, timeout=COMMAND_TIMEOUT_S)
+
+    def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
+        service = str(check.data["service"])
+        if not running(ctx, self.compose, [service]):
+            params: dict[str, Json] = {"stack": self.compose.entry, "service": service}
+            raise StepFailed("not-up", params)
+        return Verified({"stack": self.compose.entry, "service": service})
+
+
 class DbRestore(Step):
     """A dump of ``db_dump`` into a new database beside the live one --
     ``RESTORE_NEW``: made, restored in one transaction, its revision read back
@@ -442,10 +486,11 @@ class DbRestore(Step):
     name = "db_restore"
     title = "Restore the database beside the live one"
     order = 2
-    modes = COMMAND
+    modes = RESTORING
     codes: ClassVar[dict[str, str]] = {
         **{k: v for k, v in DbDump.codes.items() if k != "dump"},
         "restore": "restore {path} into a new database beside the one of {entry}",
+        "restore-missing": "no dump of {stack} to restore: {expected}",
         "head-mismatch": "the database of {stack} is at {current}, the dump at {head}",
         "database-name": RESET_CODES["database-name"],
     }
@@ -455,12 +500,23 @@ class DbRestore(Step):
         compose: ComposeStack,
         *,
         path: Path,
-        manifest: dict[str, Json],
+        manifest: dict[str, Json] | None,
         insurance: Path | None = None,
+        order: int = 2,
+        seeds_restored: bool = False,
     ) -> None:
         self.compose = compose
+        self.seeds_restored = seeds_restored
+        """``install --restore`` of an entry with seeds of ``when: install``:
+        they do not run -- the data is the dump's; the fact says ``seeds:
+        restored`` (DM-87, the dispatcher's word)."""
         self.path = path
-        self.manifest = manifest
+        self.manifest = manifest if manifest is not None else {}
+        self.foreign = manifest is None
+        """A dump with no manifest of the machine -- the old prod's ``pg_dump
+        -Fc`` (DM-87): read by its table of contents in the database's image,
+        its revision is ``migrate``'s to check; the fact says ``foreign``."""
+        self.order = order
         self.insurance = insurance
         """The dump of the live database ``db restore`` took first (DM-94):
         the way back, named in the console before ``pg_restore`` and in the
@@ -469,14 +525,25 @@ class DbRestore(Step):
         """Never the point of no return: ``db_swap`` is (DM-186)."""
 
     def check(self, ctx: StepContext) -> CheckResult:
-        """The file is what its manifest says, before anything is written."""
+        """The file is what its manifest says -- a dump with no manifest, a
+        dump ``pg_restore`` of the database's image reads -- before anything
+        is written."""
         drift = {"stack": self.compose.entry, "path": str(self.path)}
+        if self.foreign and not self.path.is_file():  # install --restore
+            expected = f"{self.path.name} (and {self.path.stem}.json, if the machine's)"
+            missing: dict[str, Json] = {
+                "stack": self.compose.entry,
+                "expected": expected,
+            }
+            raise StepFailed("restore-missing", missing)
         if not self.path.is_file():
             raise StepFailed("dump-drift", drift)
-        if self.manifest.get("sha256") != sha256_of(self.path):
+        if not self.foreign and self.manifest.get("sha256") != sha256_of(self.path):
             raise StepFailed("dump-drift", drift)
-        found, _, _ = _found(ctx, self.compose)
+        found, image, _ = _found(ctx, self.compose)
         _safe(self.compose, found)
+        if self.foreign:  # what pg_restore of this database reads (DM-87)
+            _toc(ctx, self.path, image)
         if not running(ctx, self.compose, [found.service]):  # R2-E13
             raise StepFailed(
                 "database-down", {"stack": self.compose.entry, "service": found.service}
@@ -521,9 +588,12 @@ class DbRestore(Step):
                 )
                 # one transaction, stopped at the first error, into the new
                 # database: the live one is not touched (DM-93, DM-186)
+                # no owner, no privileges: a dump of another box names roles
+                # this one has not, and a GRANT to one fails the transaction
+                # (DM-87)
                 restore = (
-                    "pg_restore", "--no-owner", "--single-transaction",
-                    "--exit-on-error",
+                    "pg_restore", "--no-owner", "--no-privileges",
+                    "--single-transaction", "--exit-on-error",
                 )  # fmt: skip
                 out(
                     ctx,
@@ -566,6 +636,10 @@ class DbRestore(Step):
         }
         if self.insurance is not None:
             fact["insurance"] = str(self.insurance)
+        if self.foreign:
+            fact["foreign"] = True
+        if self.seeds_restored:
+            fact["seeds"] = "restored"
         head = self.manifest.get("alembic_head")
         if isinstance(head, str):
             now = _revision(ctx, self.compose, db, RESTORE_NEW)
@@ -612,7 +686,7 @@ class DbSwap(Step):
     name = "db_swap"
     title = "Put the restored database in place"
     order = 3
-    modes = COMMAND
+    modes = RESTORING
     point_of_no_return = True
     codes: ClassVar[dict[str, str]] = {
         "swap": "put the restored database in the place of the one of {entry}",
@@ -628,9 +702,14 @@ class DbSwap(Step):
         "no-database-image": DbDump.codes["no-database-image"],
     }
 
-    def __init__(self, restore: DbRestore) -> None:
+    def __init__(self, restore: DbRestore, *, order: int = 3) -> None:
         self.restore = restore
         self.compose = restore.compose
+        self.order = order
+        self.had_data = True
+        """The live database had a table of its own before the swap: the
+        fresh one of ``install --restore`` has none -- ``restore/empty``, not
+        ``restore/needed``, when the plan stops past the swap (DM-87)."""
         self.acted = False
         """The swap is done: what ``stop_for_restore`` stopped stays stopped."""
         self.old_left = False
@@ -646,6 +725,16 @@ class DbSwap(Step):
         found, _, _ = _found(ctx, self.compose)
         _safe(self.compose, found)
         sessions = self._sessions(ctx, found)
+        if ctx.mode == "install":  # install --restore: a database just made
+            tables = _psql(
+                ctx,
+                self.compose,
+                found,
+                "SELECT count(*) FROM pg_tables "
+                "WHERE schemaname NOT IN ('pg_catalog', 'information_schema')",
+                database=found.live,
+            )
+            self.had_data = not (tables and tables[0] == "0")
         if sessions:
             params: dict[str, Json] = {
                 "stack": self.compose.entry,
@@ -729,6 +818,10 @@ class DbSwap(Step):
             return Verified(fact, incomplete=Code("restore-old-left", left))
         return Verified(fact)
 
+    def crossed_data(self) -> bool:
+        """There was data where the swap put the restored database."""
+        return self.had_data
+
 
 class StopForRestore(Step):
     """Every service of the entry but its database, stopped before
@@ -744,6 +837,7 @@ class StopForRestore(Step):
         **{k: v for k, v in DbDump.codes.items() if k != "dump"},
         # what db_restore's and db_reset's checks refuse with, run here first
         **IMAGE_CODES,
+        "restore-missing": "no dump of {stack} to restore: {expected}",
         **RESET_CODES,
         "stop": "stop {services} of {entry} for its restore",
         "stop-failed": "{services} of {stack} still run after stop",

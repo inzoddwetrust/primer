@@ -117,8 +117,9 @@ def test_the_way_back_is_said_before_pg_restore(tmp_path: Path) -> None:
         FakeCall(tuple(cs.argv("cp", operands=(
             str(path), f"postgres:{restore_inside}")))),
         FakeCall(tuple(cs.argv("exec", "-T", operands=(
-            "postgres", "pg_restore", "--no-owner", "--single-transaction",
-            "--exit-on-error", "-U", "blank", "-d", "pridem_restore_new",
+            "postgres", "pg_restore", "--no-owner", "--no-privileges",
+            "--single-transaction", "--exit-on-error", "-U", "blank",
+            "-d", "pridem_restore_new",
             restore_inside,
         )))),
         FakeCall(tuple(cs.argv("exec", "-T", operands=(

@@ -240,6 +240,7 @@ def planned(
     again: bool = False,
     product_patch: Callable[[dict[str, object]], None] | None = None,
     options: Sequence[str] | None = None,
+    restore: Path | None = None,
 ) -> tuple[Planned, Path]:
     """The plan of ``install`` on a box at ``tmp/box``, its sources and
     dependencies run -- the services' ladders and the product's then known;
@@ -254,7 +255,7 @@ def planned(
     made = deploy_plan(
         Session(box, "r1", Fetched(), NO_SECRETS),
         root,
-        Wanted(mode="install", source=Source(file=file)),
+        Wanted(mode="install", source=Source(file=file), restore=restore),
         None,
     )
     assert made.fetched is not None
