@@ -327,7 +327,10 @@ def test_probe_DM_41_ci_runs_on_locked_versions() -> None:
     with hashes or with no dependencies; the literal of the step changed.
 
     Changed by DM-233: ci.yml is one job -- exactly one job of steps to check
-    (was at least three)."""
+    (was at least three).
+
+    Changed by DM-233 and DM-236: ci.yml is four jobs -- scope, the shards of
+    tier 1, report, gate."""
     files = {f.name: f.read_text() for f in sorted(WORKFLOWS.glob("*.yml"))}
     # the pair: every workflow installs packages, and each passes -- tag.yml
     # since DM-187 (the guard of a pushed tag)
@@ -335,7 +338,7 @@ def test_probe_DM_41_ci_runs_on_locked_versions() -> None:
     for name, workflow in files.items():
         assert ci_problems(workflow) == [], name
     text = CI.read_text()
-    assert len(_steps(yaml.safe_load(text))) == 1
+    assert len(_steps(yaml.safe_load(text))) == 4
 
     plants = {
         "no hashes": text.replace(" --require-hashes", "", 1),
@@ -386,7 +389,10 @@ def test_probe_DM_41_ci_runs_on_locked_versions() -> None:
 def test_no_secret_before_the_last_install() -> None:
     """Changed by DM-125: the caches of tier 3 (the week, apt's restore and copy,
     pip's restore) are steps before install.sh -- the planted secret lands at step
-    8, not 4; what is held is the same."""
+    8, not 4; what is held is the same.
+
+    Changed by DM-233 and DM-236: tier3.yml has a step of coverage before
+    install.sh -- the planted secret lands at step 9."""
     files = {f.name: f.read_text() for f in sorted(WORKFLOWS.glob("*.yml"))}
     for name, workflow in files.items():
         assert secret_problems(workflow) == [], name
@@ -399,7 +405,7 @@ def test_no_secret_before_the_last_install() -> None:
     steps.remove(venv)
     steps.insert(steps.index(key) + 1, venv)
     planted = yaml.safe_dump(document, sort_keys=False)
-    assert secret_problems(planted) == ["box: step 8 holds a secret before an install"]
+    assert secret_problems(planted) == ["box: step 9 holds a secret before an install"]
 
 
 def test_the_dev_lock_pins_the_dev_tools_and_the_runtime() -> None:
@@ -508,15 +514,19 @@ def test_no_checkout_keeps_the_job_token() -> None:
     push's files to groups; every checkout keeps no token, as before.
 
     Changed by DM-233: ci.yml is one job -- one checkout of its own, six in
-    all."""
+    all.
+
+    Changed by DM-233 and DM-236: ci.yml checks out in the shards and in
+    report, tier3.yml in its job map too -- eight in all, none with the
+    token."""
     total = 0
     for file in sorted(WORKFLOWS.glob("*.yml")):
         count, problems = checkout_problems(file.read_text())
         assert problems == [], file.name
         total += count
-    # the pair: ci 1 (DM-233), release 2, tag 1 (DM-187: the guard of a pushed
-    # tag), tier3 2 (plan, box)
-    assert total == 6
+    # the pair: ci 2 (test, report; DM-236), release 2, tag 1 (DM-187: the
+    # guard of a pushed tag), tier3 3 (plan, box, map; DM-233)
+    assert total == 8
     text = CI.read_text()
     flag = "          persist-credentials: false\n"
     planted = {

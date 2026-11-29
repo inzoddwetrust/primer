@@ -91,7 +91,9 @@ jobs:
             echo "docker compose is not the one of docker-compose-v2"
             exit 1
           fi
-      - run: pytest
+      # every test, in processes (DM-236): the line of CI's shards, with no
+      # shard given -- the whole of tier 1
+      - run: pytest -n auto
       # Every check that turns a box red catches its planted defects (par0 9).
       - name: conformance --selftest
         run: python -m pridem.conformance.stack --selftest

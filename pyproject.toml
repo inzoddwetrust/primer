@@ -22,6 +22,11 @@ dev = [
     "ruff==0.17.1",
     "mypy==2.4.0",
     "types-PyYAML==6.0.12.20260906",
+    # the coverage of tier 3's probes by module of pridem/ (DM-233): the map
+    # of the groups a push runs
+    "coverage==7.8.0",
+    # tier 1 in processes inside each shard of ci.yml (DM-236)
+    "pytest-xdist==3.8.0",
 ]
 
 [project.scripts]

@@ -623,18 +623,169 @@ def test_tier3_runs_each_night_and_asks_whether_its_commit_ran_in_full() -> None
     assert jobs["box"]["if"] == "needs.plan.outputs.groups != '[]'"
 
 
-def test_ci_is_one_job_of_every_check() -> None:
-    """DM-233: ``ci.yml`` -- one job, ruff, mypy, pytest and shellcheck in it:
-    one job of the account's 20, not four."""
+def _ci_job(name: str) -> dict[str, object]:
+    jobs = _document(_text("ci.yml"))["jobs"]
+    assert isinstance(jobs, dict)
+    job = jobs[name]
+    assert isinstance(job, dict)
+    return job
+
+
+def test_ci_is_scope_three_shards_a_report_and_a_gate() -> None:
+    """DM-236, as the CI of velo: ``scope`` (the record of the durations),
+    ``test`` -- three shards of tier 1, each ``pytest -n auto`` by the
+    plugin of ``tests/shards.py``, the checks that are not pytest in shard 1
+    alone; ``report`` -- every test collected ran in exactly one shard; and
+    ``CI -- gate``, the one status, always answering. A run is cancelled only
+    for a pull request."""
     document = _document(_text("ci.yml"))
     jobs = document["jobs"]
-    assert isinstance(jobs, dict) and list(jobs) == ["checks"]
-    lines = _check_lines(jobs["checks"])
+    assert isinstance(jobs, dict) and list(jobs) == ["scope", "test", "report", "gate"]
+    test = _ci_job("test")
+    assert test["needs"] == "scope"
+    strategy = test["strategy"]
+    assert isinstance(strategy, dict)
+    assert strategy["matrix"] == {"shard": [1, 2, 3]} and strategy["fail-fast"] is False
+    lines = _check_lines(test)
     for check in (
         "ruff check . && ruff format --check .",
         "mypy .",
-        "pytest",
+        "pytest -n auto",
         "git ls-files -z '*.sh' | xargs -0 shellcheck",
         "python tier3/groups.py --selftest",
     ):
         assert check in lines, check
+    steps = test["steps"]
+    assert isinstance(steps, list)
+    named = {str(s.get("name")): s for s in steps if isinstance(s, dict)}
+    for once in (
+        "ruff",
+        "mypy",
+        "conformance --selftest",
+        "shellcheck tracked *.sh files",
+    ):
+        assert str(named[once]["if"]).startswith("matrix.shard == 1"), once
+    pytest = named["pytest"]
+    assert pytest.get("if") is None  # every shard runs its part
+    env = pytest["env"]
+    assert isinstance(env, dict)
+    assert env["PYTEST_PLUGINS"] == "shards"
+    assert env["TIER1_SHARD"] == "${{ matrix.shard }}/3"
+    report = _ci_job("report")
+    assert report["needs"] == "test" and report["if"] == "always()"
+    assert 'tests/shards.py" check "$RUNNER_TEMP/shards"' in " ".join(
+        _check_lines(report)
+    )
+    gate = _ci_job("gate")
+    assert gate["needs"] == ["scope", "test", "report"] and gate["if"] == "always()"
+    run = " ".join(_check_lines(gate))
+    assert (
+        ".scope.result" in run
+        and 'select(.value.result != "success" and .value.result != "skipped")' in run
+    )
+    group = document["concurrency"]
+    assert group == {
+        "group": "ci-${{ github.ref }}",
+        "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+    }
+
+
+def _t3_job(name: str) -> dict[str, object]:
+    jobs = _document(_text("tier3.yml"))["jobs"]
+    assert isinstance(jobs, dict)
+    job = jobs[name]
+    assert isinstance(job, dict)
+    return job
+
+
+def _t3_steps(job: dict[str, object]) -> list[dict[str, object]]:
+    steps = job["steps"]
+    assert isinstance(steps, list)
+    return [step for step in steps if isinstance(step, dict)]
+
+
+def _t3_step(job: dict[str, object], start: str) -> dict[str, object]:
+    [step] = [s for s in _t3_steps(job) if str(s.get("name", "")).startswith(start)]
+    return step
+
+
+def test_tier3_measures_the_coverage_of_each_group_and_maps_a_full_run() -> None:
+    """DM-233 (part 2, back by DM-236): the coverage starts before
+    ``install.sh`` (every Python of the runner, from sitecustomize), each
+    group sends its modules as ``coverage-<group>``, always; the job ``map``
+    -- on main, only when the plan ran every group and every group ran green
+    -- makes ``tier3-map``; the plan of a push takes the newest map of main
+    and the files a push deleted or renamed."""
+    box = _t3_job("box")
+    names = [str(s.get("name", "")) for s in _t3_steps(box)]
+    start = "the coverage of the probes by module of pridem/ (DM-233)"
+    assert names.index(start) < names.index("install.sh with this run's sources")
+    run = str(_t3_step(box, start)["run"])
+    assert "--require-hashes --target /opt/tier3-coverage" in run
+    assert "sudo tee -a /etc/python3.12/sitecustomize.py" in run
+    assert "sigterm = True" in run
+    group = _t3_step(box, "the coverage of the group")
+    assert group["if"] == "always()"
+    assert '--modules-of "$TIER3_GROUP"' in str(group["run"])
+    mapped = _t3_job("map")
+    assert mapped["needs"] == ["plan", "box"]
+    sys.path.insert(0, str(REPO / "tier3"))
+    import groups
+
+    full = json.dumps(list(groups.ALL))
+    assert " ".join(str(mapped["if"]).split()) == (
+        "github.ref == 'refs/heads/main' && github.event_name != 'pull_request' "
+        f"&& needs.plan.outputs.groups == '{full}'"
+    )
+    [affected] = [s for s in _t3_steps(_t3_job("plan")) if s.get("id") == "affected"]
+    plan = str(affected["run"])
+    assert '--deleted "$RUNNER_TEMP/deleted" "${map[@]}"' in plan
+    assert "name=$MAP_ARTIFACT" in plan and 'head_branch == "main"' in plan
+
+
+def test_tier3_pulls_through_a_mirror_that_never_reddens_the_stand() -> None:
+    """DM-233 + DM-236: in a group with a box, not a (its tests ask Docker Hub
+    itself), a pull-through cache of distribution v3.0.0 by its sha256, and
+    registry-mirrors in daemon.json, before the probes; every step of it
+    ``continue-on-error`` -- a mirror that does not come up is docker going
+    to Docker Hub itself. Its storage is a cache of Actions by the pins;
+    saved off pull requests, when it missed. Nothing of the inside of docker:
+    no GHCR, no hosts, no ctr."""
+    box = _t3_job("box")
+    names = [str(s.get("name", "")) for s in _t3_steps(box)]
+    mirror = _t3_step(box, "a mirror of Docker Hub for the box's pulls")
+    assert mirror["if"] == "matrix.group != 'a'"
+    assert mirror["continue-on-error"] is True
+    run = str(mirror["run"])
+    assert "registry_3.0.0_linux_amd64.tar.gz" in run
+    sha = "61c9a2c0d5981a78482025b6b69728521fbc78506d68b223d4a2eb825de5ca3d"
+    assert f'echo "{sha}  $mirror/registry.tar.gz" | sha256sum -c --strict' in run
+    assert 'c["registry-mirrors"] = ["http://127.0.0.1:5000"]' in run
+    assert names.index(str(mirror["name"])) < names.index("tier 3 probes")
+    steps = _t3_steps(box)
+    restore = [s for s in steps if s.get("id") == "mirror-cache"][0]
+    assert (
+        restore["continue-on-error"] is True and restore["if"] == "matrix.group != 'a'"
+    )
+    [save] = [
+        s
+        for s in steps
+        if str(s.get("uses", "")).startswith("actions/cache/save@")
+        and "mirror-key" in json.dumps(s)
+    ]
+    assert save["continue-on-error"] is True
+    assert "github.event_name != 'pull_request'" in str(save["if"])
+    assert "steps.mirror-cache.outputs.cache-hit != 'true'" in str(save["if"])
+    text = _text("tier3.yml")
+    for gone in ("ghcr.io", "/etc/hosts", "ctr -n moby", "imagetools"):
+        assert gone not in text, gone
+
+
+def test_tier3_has_one_gate() -> None:
+    """DM-236: ``tier3 -- gate`` -- always answers, green only when the plan
+    succeeded and every job succeeded or was sized out."""
+    gate = _t3_job("gate")
+    assert gate["needs"] == ["plan", "box", "map"] and gate["if"] == "always()"
+    run = " ".join(_check_lines(gate))
+    assert ".plan.result" in run
+    assert 'select(.value.result != "success" and .value.result != "skipped")' in run
