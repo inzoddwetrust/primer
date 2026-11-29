@@ -184,6 +184,8 @@ GROUPS: tuple[tuple[str, str], ...] = (
     # alone (DM-233): the box it leaves is restored from a dump, and its file
     # (test_tier3_restore.py) prepares a box of its own
     ("test_probe_DM_87_an_old_schema_restores_and_migrates", "q"),
+    # the move: data and files through backup and install --restore (DM-87 C)
+    ("test_probe_DM_87_a_move_keeps_data_and_files", "q"),
 )
 
 NEEDS_BOX = frozenset({"c", "e", "f", "g", "h", "i", "j", "n", "p", "q"})

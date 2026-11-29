@@ -268,7 +268,7 @@ class Egress(Step):
     name = "egress"
     title = "Open the egress proxy"
     idle = "hosts"
-    order = 13
+    order = 14  # after migrate (13; 13 before DM-87)
     modes = ALL_MODES
     codes: ClassVar[dict[str, str]] = {
         **NO_PASSPORT,

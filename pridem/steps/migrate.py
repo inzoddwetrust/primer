@@ -33,7 +33,7 @@ revision, with "nothing to restore": the database was empty (DM-132).
 (its ``check`` is read), and ``verify`` reads that none of them runs. Stopping
 is undone by ``start_stopped`` of ``finally``: a plan that ends before
 ``migrate`` started its ``act`` starts again what it stopped; once ``migrate``
-acted, nothing is started -- see the KNOWN CEILING at ``StartStopped``. After
+acted, nothing is started -- protocol 6.5 and 6.8, at ``StartStopped``. After
 a green ``migrate`` the services come up by ``up`` of the entry, as every
 service does.
 """
@@ -101,6 +101,11 @@ def running_head(ctx: StepContext, compose: ComposeStack) -> str | None:
     return head if isinstance(head, str) else None
 
 
+MIGRATE_TRIES = 3
+"""The tries of ``migrate`` on a non-zero exit (protocol 6.5, DM-87)."""
+MIGRATE_PAUSE_S = 10.0
+"""The pause between them; a signal ends it (``ctx.interrupt.sleep``)."""
+
 UNKNOWN_EXIT = 255
 """The exit of ``alembic`` that refused (``FAILED: ...``)."""
 
@@ -144,7 +149,7 @@ class Migrate(Step):
     name = "migrate"
     title = "Migrate the database"
     said = "database at {alembic_head}"
-    order = 12  # after stop_for_migrate (11, DM-22)
+    order = 13  # after dump_before_migrate (12, DM-87) and stop_for_migrate (11)
     modes = ALL_MODES
     point_of_no_return = True
     codes: ClassVar[dict[str, str]] = {
@@ -182,6 +187,8 @@ class Migrate(Step):
         self.command = shlex.split(stage.migrate)
         self.app = stage.app.service
         self.acted = False
+        self.attempts = 0
+        """The tries ``act`` took (DM-87): 1 to ``MIGRATE_TRIES``."""
         self.checked: CheckResult | None = None
         """The one ``check`` of the run (B14)."""
         """``act`` has started: the point of no return of this entry is
@@ -313,12 +320,24 @@ class Migrate(Step):
         return CheckResult(True, local_code("migrate", params), data)
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:
+        """Up to ``MIGRATE_TRIES`` tries, ``MIGRATE_PAUSE_S`` apart, while the
+        command exits non-zero (protocol 6.5: a migration that can run again is
+        the project's duty); a timeout or a signal is not tried again. Each
+        try is a line of the journal; how many it took is the fact
+        ``attempts`` (DM-87)."""
         self.acted = True
-        out(
-            ctx,
-            self.compose.argv("run", "--rm", operands=(self.app, *self.command)),
-            timeout=MIGRATE_TIMEOUT_S,
-        )
+        argv = self.compose.argv("run", "--rm", operands=(self.app, *self.command))
+        for attempt in range(1, MIGRATE_TRIES + 1):
+            self.attempts = attempt
+            line = f"pridem: migrate, try {attempt} of {MIGRATE_TRIES}"
+            ctx.on_line(Stream.STDOUT, line, False)
+            try:
+                out(ctx, argv, timeout=MIGRATE_TIMEOUT_S)
+                return
+            except CommandFailed:
+                if attempt == MIGRATE_TRIES:
+                    raise
+            ctx.interrupt.sleep(MIGRATE_PAUSE_S)
 
     def crossed_data(self) -> bool:
         """An empty database before ``act`` -- no revision of alembic -- had
@@ -339,7 +358,10 @@ class Migrate(Step):
                     "current": ",".join(now) or "none",
                 },
             )
-        return Verified({"alembic_head": head})
+        fact: dict[str, Json] = {"alembic_head": head, "acted": self.acted}
+        if self.acted:
+            fact["attempts"] = self.attempts
+        return Verified(fact)
 
 
 # --- stop_for_migrate ---------------------------------------------------------------
@@ -501,18 +523,15 @@ class StartStopped(Step):
     """``finally``: what ``stop_for_migrate`` stopped, started again where the
     entry's ``migrate`` never began its ``act``.
 
-    KNOWN CEILING (DM-22):
-    1. mechanics: a red ``migrate`` -- or any red step after it -- leaves the
-       services of ``stop_for_migrate`` stopped; the verdict names them in the
-       fact of ``stop_for_migrate``, and nothing on the box starts them;
-    2. status: acknowledged by design;
-    3. task: DM-87 (the retries of ``migrate`` and the dump before it);
-    4. trigger: DM-87 lands -- ``migrate`` is retried, the database dumped
-       before it, ``install --restore`` exists;
-    5. agreed form of the fix: three tries of ``migrate``, then ``install
-       --restore`` (protocol 6.5);
-    6. rejected: starting the old code again on a schema that may be half
-       migrated -- worse than keeping it stopped.
+    Once ``migrate`` began its ``act``, nothing is started: a ``migrate``
+    red after its three tries (protocol 6.5) leaves the services of
+    ``stop_for_migrate`` stopped, named in its fact, and the verdict says
+    restore is needed. The way back is a restore of a dump -- the one
+    ``dump_before_migrate`` took (``backups/migrate/<run_id>/``) -- by the
+    operator's word (protocol 6.8); starting the old code again on a schema
+    that may be half migrated would be worse than keeping it stopped. This is
+    the protocol's decision, not a ceiling (DM-87, which retired the KNOWN
+    CEILING of DM-22 here).
     """
 
     name = "start_stopped"

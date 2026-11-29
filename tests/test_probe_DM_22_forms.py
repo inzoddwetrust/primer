@@ -57,6 +57,7 @@ from pridem.report.codes import ExitCode
 from pridem.runner import FakeCall, FakeRunner
 from pridem.stacks.env import MINT_ALPHABET, env_file, mint
 from pridem.stacks.schema import PRIMER_YAML, Product, rule_problems
+from pridem.steps import migrate as migrate_steps
 from pridem.steps.base import (
     CheckResult,
     Step,
@@ -846,10 +847,16 @@ def test_a_service_that_still_runs_after_stop_is_red_before_the_point(
     assert outcome.needs_restore is False
 
 
-def test_a_red_migrate_leaves_the_stopped_stopped(tmp_path: Path, app: LiveApp) -> None:
-    """The KNOWN CEILING of ``StartStopped``: ``stop`` green, ``migrate`` red
+def test_a_red_migrate_leaves_the_stopped_stopped(
+    tmp_path: Path, app: LiveApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``StartStopped`` (protocol 6.5, 6.8): ``stop`` green, ``migrate`` red
     -- restore needed, and nothing is started (no ``start`` in the strict
     script): the old code on a schema that may be half migrated.
+
+    Changed by DM-87: ``migrate`` is red after its three tries (three red
+    ``alembic upgrade`` in the script; no pause in the test); what was a KNOWN
+    CEILING is the protocol's decision.
 
     Changed by DM-186 (B14): ``migrate`` reads its ``check`` once a run --
     ``stop_for_migrate`` asks it while the app still answers; the plan's own
@@ -864,7 +871,10 @@ def test_a_red_migrate_leaves_the_stopped_stopped(tmp_path: Path, app: LiveApp) 
         stop_call(cs, "worker"),
         alive_call(cs, "worker"),
         migrate_call(cs, code=1),
+        migrate_call(cs, code=1),
+        migrate_call(cs, code=1),
     ]
+    monkeypatch.setattr(migrate_steps, "MIGRATE_PAUSE_S", 0.0)
     with FakeRunner(*script) as runner:
         outcome = run_with_finally([stop, migrate], [start], runner)
     assert outcome.steps[1].status == "failed"
@@ -876,13 +886,26 @@ def test_a_red_migrate_leaves_the_stopped_stopped(tmp_path: Path, app: LiveApp) 
 def test_stop_for_migrate_runs_right_before_migrate() -> None:
     """The order of the ladder (DM-22 gate): ``stop_for_migrate`` after
     ``tests``, right before ``migrate``, ``migrate`` before ``egress`` and
-    ``up``."""
+    ``up``.
+
+    Changed by DM-87 (the dispatcher's word on the numbers): between them now
+    ``dump_before_migrate`` alone -- nothing else may run between the stop
+    and the migration; ``migrate`` 12 -> 13, ``egress`` 14, ``up`` 15."""
+    from pridem.steps.data import DumpBeforeMigrate
     from pridem.steps.egress import Egress
     from pridem.steps.tests import Tests
 
-    orders = [Tests.order, StopForMigrate.order, Migrate.order, Egress.order, Up.order]
+    orders = [
+        Tests.order,
+        StopForMigrate.order,
+        DumpBeforeMigrate.order,
+        Migrate.order,
+        Egress.order,
+        Up.order,
+    ]
     assert orders == sorted(orders) and len(set(orders)) == len(orders)
-    assert Migrate.order - StopForMigrate.order == 1
+    assert Migrate.order - StopForMigrate.order == 2
+    assert DumpBeforeMigrate.order - StopForMigrate.order == 1
 
 
 @pytest.mark.parametrize(

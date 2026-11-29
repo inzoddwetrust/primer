@@ -57,6 +57,7 @@ from pridem.steps.data import (
     SeedRun,
     StartRestored,
     StopForRestore,
+    VolumeDump,
     backups_dir,
     own_copy,
     read_manifest,
@@ -271,9 +272,12 @@ def _backup(args: Strict, ctx: Context) -> int:
         return run_plan_verb(ctx, verb="backup", mode="command", make=off)
     dumped: list[ComposeStack] = []
     without: list[str] = []
+    kept: list[ComposeStack] = []  # persistent: their volumes archived (DM-87 C)
     for stack, made in box_entries(ctx, strict=True):
         for entry in made.stacks:
             compose = compose_of(ctx, stack, made, entry)
+            if made.stacks[entry].persistent:
+                kept.append(compose)
             if database_url_named(compose, strict=True):
                 dumped.append(compose)
             else:
@@ -284,10 +288,26 @@ def _backup(args: Strict, ctx: Context) -> int:
         stacks: list[StackSteps] = [
             StackSteps(c.entry, [DbDump(c, directory=directory, run_id=session.run_id)])
             for c in dumped
+            if c not in kept
+        ]
+        stacks += [
+            StackSteps(
+                c.entry,
+                [
+                    *(
+                        [DbDump(c, directory=directory, run_id=session.run_id)]
+                        if c in dumped
+                        else []
+                    ),
+                    VolumeDump(c, directory=directory),
+                ],
+            )
+            for c in kept
         ]
         scope: dict[str, Json] = {
             "dumped": [c.entry for c in dumped],
             "no_database": list[Json](without),
+            "volumes": [c.entry for c in kept],
         }
         stacks.append(StackSteps(machine.BACKUP, [BackupScope(scope)], root=True))
         return Planned(stacks)

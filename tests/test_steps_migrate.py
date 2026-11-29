@@ -54,7 +54,7 @@ def test_probe_DM_18_two_alembic_heads_red_before_up(tmp_path: Path) -> None:
         image_call(cs, "app", APP_IMAGE),
         *heads_call(cs, APP_IMAGE, "0002a (head)", "0002b (head)"),
     ]
-    later = ScriptedStep("up", 13, Journal())
+    later = ScriptedStep("up", 15, Journal())
     with FakeRunner(*heads) as runner:  # no migrate, no current, no up
         outcome, _ = run([migrate(tmp_path, 8000), later], runner)
     assert outcome.steps[0].reason == Code(
@@ -84,11 +84,16 @@ def test_probe_DM_18_migrate_is_point_of_no_return(
         migrate_call(cs),
         alembic_call(cs, "current", f"{HEAD} (head)", deps=True),
     ]
-    red_after = ScriptedStep("up", 13, Journal(), fact={})  # verify reads nothing
+    red_after = ScriptedStep("up", 15, Journal(), fact={})  # verify reads nothing
     with FakeRunner(*first_install) as runner:
         outcome, _ = run([migrate(tmp_path, app.port), red_after], runner)
     assert [r.status for r in outcome.steps] == ["ok", "failed"]
-    assert outcome.steps[0].verify == {"alembic_head": HEAD}
+    # DM-87 (the dispatcher's word): the fact says it acted, and in how many tries
+    assert outcome.steps[0].verify == {
+        "alembic_head": HEAD,
+        "acted": True,
+        "attempts": 1,
+    }
     assert outcome.needs_restore  # after the point: nothing automatic
     # the pair: red before the point -- restore runs, no restore needed
     journal = Journal()
@@ -113,7 +118,7 @@ def test_the_running_head_is_the_new_head_no_act(tmp_path: Path, app: LiveApp) -
         *observe_calls(cs),
         alembic_call(cs, "current", f"{HEAD} (head)", deps=True),
     ]
-    red_after = ScriptedStep("up", 13, Journal(), fact={})
+    red_after = ScriptedStep("up", 15, Journal(), fact={})
     with FakeRunner(*same) as runner:  # no migrate in the script
         outcome, _ = run([migrate(tmp_path, app.port), red_after], runner)
     assert [r.status for r in outcome.steps] == ["ok", "failed"]
@@ -197,7 +202,7 @@ def test_no_head_read_is_red_before_act(tmp_path: Path) -> None:
         image_call(cs, "app", APP_IMAGE),
         *heads_call(cs, APP_IMAGE, "INFO  [x] y"),
     ]
-    later = ScriptedStep("up", 13, Journal())
+    later = ScriptedStep("up", 15, Journal())
     with FakeRunner(*script) as runner:  # no migrate, no current
         outcome, _ = run([migrate(tmp_path, 8000), later], runner)
     assert outcome.steps[0].reason == Code(
@@ -215,7 +220,12 @@ def test_no_head_read_is_red_before_act(tmp_path: Path) -> None:
         alembic_call(cs, "current", f"{HEAD} (head)", deps=True),
     ) as runner:
         outcome, _ = run([migrate(tmp_path, 8000)], runner)
-    assert outcome.steps[0].verify == {"alembic_head": HEAD}
+    # DM-87 (the dispatcher's word): the fact says it acted, and in how many tries
+    assert outcome.steps[0].verify == {
+        "alembic_head": HEAD,
+        "acted": True,
+        "attempts": 1,
+    }
 
 
 def test_heads_without_the_built_image_is_red(tmp_path: Path) -> None:

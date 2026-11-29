@@ -311,7 +311,7 @@ def test_probe_DM_186_B14_a_silent_health_keeps_db_ahead(
         *heads_call(cs, APP_IMAGE, f"{HEAD} (head)"),
         *observe_calls(cs, running=False),
     ]
-    after = ScriptedStep("up", 13, Journal(), fact={})
+    after = ScriptedStep("up", 15, Journal(), fact={})
     migrate = _migrate(tmp_path, app.port)
     with FakeRunner(*silent, _ahead(cs)) as runner:
         outcome, _ = run_entry([migrate, after], runner)

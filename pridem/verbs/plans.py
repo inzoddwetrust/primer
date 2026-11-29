@@ -84,7 +84,15 @@ from pridem.stacks.seams import Pair, SeamMemory, installed, pairs
 from pridem.steps.base import Step
 from pridem.steps.build import Build
 from pridem.steps.compose import ComposeStack
-from pridem.steps.data import DataUp, DbRestore, DbSwap, Seeds, read_manifest
+from pridem.steps.data import (
+    DataUp,
+    DbRestore,
+    DbSwap,
+    DumpBeforeMigrate,
+    Seeds,
+    VolumeRestore,
+    read_manifest,
+)
 from pridem.steps.destroy import STACK as DESTROY_STACK
 from pridem.steps.destroy import destroy_steps
 from pridem.steps.egress import Egress
@@ -442,6 +450,13 @@ def deploy_plan(
             known.later += after
         return made
 
+    def dump_before(migrate: Migrate) -> DumpBeforeMigrate:
+        """The dump of an entry's database before its ``migrate`` acts
+        (DM-87, protocol 6.4): it acts only when ``migrate`` does."""
+        return DumpBeforeMigrate(
+            migrate, migrate.compose, box_root=box.root, run_id=session.run_id
+        )
+
     def restoring(
         stack: Product | Service, entry: str, release: Path, ref: str, commit: str
     ) -> list[Step]:
@@ -455,9 +470,16 @@ def deploy_plan(
         the machine made it -- without one the dump is the old prod's,
         ``foreign``. None without ``--restore``."""
         stage = stack.stacks[entry]
-        if wanted.restore is None or stage.migrate is None or stage.app is None:
+        if wanted.restore is None:
             return []
         compose = ComposeStack(stack, entry, release, ref, commit, root, staged=True)
+        volumes: list[Step] = (  # the files of people, before the first up (C)
+            [VolumeRestore(compose, directory=wanted.restore)]
+            if stage.persistent
+            else []
+        )
+        if stage.migrate is None or stage.app is None:
+            return volumes
         manifest = read_manifest(wanted.restore / f"{entry}.json")
         restore = DbRestore(
             compose,
@@ -466,7 +488,7 @@ def deploy_plan(
             order=9,
             seeds_restored=any(s.when == "install" for s in stage.seeds.values()),
         )
-        return [DataUp(compose), restore, DbSwap(restore, order=10)]
+        return [*volumes, DataUp(compose), restore, DbSwap(restore, order=10)]
 
     def _service_stacks(
         service: Service,
@@ -534,7 +556,11 @@ def deploy_plan(
                     root=root,
                     fetched=fetched,
                 )
-                steps += [StopForMigrate(migrate, known.stopped), migrate]
+                steps += [
+                    StopForMigrate(migrate, known.stopped),
+                    dump_before(migrate),
+                    migrate,
+                ]
             steps.append(
                 Up(
                     service,
@@ -670,7 +696,11 @@ def deploy_plan(
                     root=root,
                     fetched=fetched,
                 )
-                steps += [StopForMigrate(migrate, known.stopped), migrate]
+                steps += [
+                    StopForMigrate(migrate, known.stopped),
+                    dump_before(migrate),
+                    migrate,
+                ]
             if index == 0:
                 steps.append(Egress(product, fetched=fetched, root=root))
             steps.append(

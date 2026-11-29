@@ -27,7 +27,14 @@ from pridem.stacks import names as machine
 from pridem.steps.base import StepContext, StepFailed
 from pridem.steps.data import DataUp, DbRestore, DbSwap
 
-RESTORE = ["data_up", "db_restore", "db_swap", "stop_for_migrate", "migrate"]
+RESTORE = [
+    "data_up",
+    "db_restore",
+    "db_swap",
+    "stop_for_migrate",
+    "dump_before_migrate",  # DM-87 B
+    "migrate",
+]
 
 
 def _second_half(stacks: list[object], entry: str) -> list[str]:
@@ -55,11 +62,12 @@ def test_the_restore_comes_before_the_migration_of_every_migrating_entry(
     services = deferred(made, machine.SERVICES)
     product = deferred(made, machine.PRODUCT)
     every = [*services, *product]  # the second halves of both are the product's
-    assert _second_half(every, "comms")[:5] == RESTORE  # type: ignore[arg-type]
+    assert _second_half(every, "comms")[:6] == RESTORE  # type: ignore[arg-type]
     aivis = _second_half(every, "aivis")  # type: ignore[arg-type]
-    assert aivis[:5] == RESTORE and "seeds" not in aivis
-    # the persistent entry, no migrate: no restore of a database
-    assert _second_half(every, "storage") == ["up"]  # type: ignore[arg-type]
+    assert aivis[:6] == RESTORE and "seeds" not in aivis
+    # the persistent entry, no migrate: no restore of a database -- its
+    # volumes from their archives before its first up (part C)
+    assert _second_half(every, "storage") == ["volume_restore", "up"]  # type: ignore[arg-type]
     restores = {
         step.compose.entry: step
         for stack in [*services, *product]

@@ -1,0 +1,211 @@
+"""DM-87, part C, tier 1: the archives of ``persistent`` volumes.
+
+- ``volume_dump`` (``backup``): each named volume of the entry's compose
+  project, ``tar`` in a throwaway container of ``NGINX_IMAGE``; the archive is
+  the box's only as a regular file (``own_copy``) -- a link out of the
+  container is removed, unfollowed, and nothing on the box changes.
+- ``volume_restore`` (``install --restore``): ``compose create``, then each
+  archive of the entry into its volume -- only an empty one; its number of
+  files read back against the manifest.
+"""
+
+import hashlib
+import json
+import os
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+
+import pytest
+from data_support import blank_box
+from test_verbs_data import compose as data_compose
+from test_verbs_data import lines
+
+from pridem.events import Code
+from pridem.interrupt import Interrupt
+from pridem.runner import FakeCall, FakeRunner, OnLine, Result
+from pridem.steps.base import StepContext, StepFailed
+from pridem.steps.compose import ComposeStack
+from pridem.steps.data import VolumeDump, VolumeRestore
+from pridem.steps.edge import NGINX_IMAGE
+
+VOLUME = "blank_files"
+THROWAWAY = ("docker", "run", "--rm", "--network", "none", "--pull", "never")
+DUMP_SH = 'tar -czf "/to/$1.tar.gz" -C /from . && find /from -type f | wc -l'
+RESTORE_SH = (
+    '[ -z "$(ls -A /to)" ] || exit 3; '
+    'tar -xzf "/from/$1.tar.gz" -C /to && find /to -type f | wc -l'
+)
+
+
+def _ctx(runner: FakeRunner, mode: str = "command") -> StepContext:
+    return StepContext(runner, mode, "test", "x", lambda *_: None, Interrupt())  # type: ignore[arg-type]
+
+
+def _listed(cs: ComposeStack, *volumes: str) -> FakeCall:
+    argv = ("docker", "volume", "ls", "-q", "--filter",
+            f"label=com.docker.compose.project={cs.project}")  # fmt: skip
+    return FakeCall(argv, lines=lines(*volumes))
+
+
+def _tar_here(code: int = 0) -> FakeCall:
+    argv = (*THROWAWAY, "--entrypoint", "sh", NGINX_IMAGE, "-c", "command -v tar")
+    return FakeCall(argv, lines=lines("/bin/tar") if code == 0 else (), code=code)
+
+
+class _Writes(FakeRunner):
+    """The strict script; the ``tar`` of ``volume_dump`` leaves what ``make``
+    says at the archive's path -- a file, or a link out of the container."""
+
+    def __init__(self, *calls: FakeCall, make: Callable[[], None]) -> None:
+        super().__init__(*calls)
+        self.make = make
+
+    def run(
+        self,
+        argv: Sequence[str],
+        *,
+        expect: tuple[int, ...] = (0,),
+        timeout: float,
+        cwd: Path | None = None,
+        env: Mapping[str, str] | None = None,
+        on_line: OnLine,
+    ) -> Result:
+        found = super().run(
+            argv, expect=expect, timeout=timeout, cwd=cwd, env=env, on_line=on_line
+        )
+        if DUMP_SH in argv:
+            self.make()
+        return found
+
+
+def _dump_call(directory: Path, volume: str = VOLUME) -> FakeCall:
+    argv = (*THROWAWAY, "-v", f"{volume}:/from:ro", "-v", f"{directory}:/to",
+            "--entrypoint", "sh", NGINX_IMAGE, "-c", DUMP_SH, "sh", volume)  # fmt: skip
+    return FakeCall(argv, lines=lines("2"))
+
+
+def test_a_volume_is_archived_as_a_regular_file_with_its_manifest(
+    tmp_path: Path,
+) -> None:
+    """The archive of ``blank_files``: a file -- 0600, its sha256 and two files
+    in ``<volume>.volume.json``. The pair: the ``tar`` leaves a link out of the
+    container -- ``container-file``, the link removed, the host's file as it
+    was, no manifest."""
+    blank_box(tmp_path)
+    cs = data_compose(tmp_path)
+    directory = tmp_path / "opt" / "pridem" / "backups" / "run"
+    archive = directory / f"{VOLUME}.tar.gz"
+    step = VolumeDump(cs, directory=directory)
+    calls = [_listed(cs, VOLUME), _tar_here(), _dump_call(directory)]
+
+    def write() -> None:
+        archive.write_bytes(b"\x1f\x8b-archive")
+
+    with _Writes(*calls, make=write) as r:
+        found = step.check(_ctx(r))
+        step.act(_ctx(r), found)
+        fact = step.verify(_ctx(r), found).fact
+    manifest = json.loads((directory / f"{VOLUME}.volume.json").read_text())
+    digest = hashlib.sha256(b"\x1f\x8b-archive").hexdigest()
+    assert manifest == {
+        "entry": "blank",
+        "volume": VOLUME,
+        "sha256": digest,
+        "bytes": 10,
+        "files": 2,
+    }
+    assert fact == {"stack": "blank", "volumes": [manifest]}
+    assert archive.stat().st_mode & 0o777 == 0o600
+    # the pair: a link out of the container -- nothing on the box changes
+    secret = tmp_path / "host-file"
+    secret.write_bytes(b"of the host\n")
+    secret.chmod(0o644)
+    other = tmp_path / "second"
+    archive = other / f"{VOLUME}.tar.gz"
+    step = VolumeDump(cs, directory=other)
+    calls = [_listed(cs, VOLUME), _tar_here(), _dump_call(other)]
+    with _Writes(*calls, make=lambda: os.symlink(secret, archive)) as r:
+        found = step.check(_ctx(r))
+        with pytest.raises(StepFailed) as failed:
+            step.act(_ctx(r), found)
+    assert failed.value.reason == Code(
+        "container-file", {"stack": "blank", "path": str(archive)}
+    )
+    assert not os.path.lexists(archive)
+    assert not (other / f"{VOLUME}.volume.json").exists()
+    assert secret.read_bytes() == b"of the host\n"
+    assert secret.stat().st_mode & 0o777 == 0o644
+
+
+def test_no_tar_is_said_before_anything(tmp_path: Path) -> None:
+    """``tar`` missing from the machine's image: ``no-tar`` in ``check``."""
+    blank_box(tmp_path)
+    cs = data_compose(tmp_path)
+    step = VolumeDump(cs, directory=tmp_path / "d")
+    with FakeRunner(_listed(cs, VOLUME), _tar_here(code=1)) as runner:
+        with pytest.raises(StepFailed) as failed:
+            step.check(_ctx(runner))
+    assert failed.value.reason == Code("no-tar", {"stack": "blank"})
+
+
+def _archived(directory: Path, files: int = 2) -> None:
+    directory.mkdir(parents=True)
+    archive = directory / f"{VOLUME}.tar.gz"
+    archive.write_bytes(b"\x1f\x8b-archive")
+    manifest = {
+        "entry": "blank",
+        "volume": VOLUME,
+        "sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+        "bytes": 10,
+        "files": files,
+    }
+    (directory / f"{VOLUME}.volume.json").write_text(json.dumps(manifest))
+
+
+def _restore_call(directory: Path, *, code: int = 0, files: str = "2") -> FakeCall:
+    argv = (*THROWAWAY, "-v", f"{VOLUME}:/to", "-v", f"{directory}:/from:ro",
+            "--entrypoint", "sh", NGINX_IMAGE, "-c", RESTORE_SH,
+            "sh", VOLUME)  # fmt: skip
+    return FakeCall(argv, lines=lines(files) if code == 0 else (), code=code)
+
+
+def test_a_volume_is_restored_only_into_an_empty_one(tmp_path: Path) -> None:
+    """``compose create``, then the archive into its volume: two files, as the
+    manifest. The pairs: a volume with files -- ``volume-not-empty``, nothing
+    unpacked; another count -- ``restored-differs``; an archive not what its
+    manifest says -- ``archive-drift`` before any command."""
+    blank_box(tmp_path)
+    cs = data_compose(tmp_path)
+    directory = tmp_path / "dumps"
+    _archived(directory)
+    create = FakeCall(tuple(cs.argv("create")))
+    step = VolumeRestore(cs, directory=directory)
+    with FakeRunner(_tar_here(), create, _restore_call(directory)) as runner:
+        found = step.check(_ctx(runner, "install"))
+        step.act(_ctx(runner, "install"), found)
+        fact = step.verify(_ctx(runner, "install"), found).fact
+    assert fact == {"stack": "blank", "volumes": [{"volume": VOLUME, "files": 2}]}
+    # a volume that is not empty
+    step = VolumeRestore(cs, directory=directory)
+    with FakeRunner(_tar_here(), create, _restore_call(directory, code=3)) as runner:
+        found = step.check(_ctx(runner, "install"))
+        with pytest.raises(StepFailed) as failed:
+            step.act(_ctx(runner, "install"), found)
+    assert failed.value.reason == Code(
+        "volume-not-empty", {"stack": "blank", "volume": VOLUME}
+    )
+    # another count of files
+    step = VolumeRestore(cs, directory=directory)
+    with FakeRunner(_tar_here(), create, _restore_call(directory, files="1")) as runner:
+        found = step.check(_ctx(runner, "install"))
+        step.act(_ctx(runner, "install"), found)
+        with pytest.raises(StepFailed) as failed:
+            step.verify(_ctx(runner, "install"), found)
+    assert failed.value.reason is not None
+    assert failed.value.reason.code == "restored-differs"
+    # an archive changed since its manifest
+    (directory / f"{VOLUME}.tar.gz").write_bytes(b"other")
+    with FakeRunner() as runner, pytest.raises(StepFailed) as failed:
+        VolumeRestore(cs, directory=directory).check(_ctx(runner, "install"))
+    assert failed.value.reason is not None
+    assert failed.value.reason.code == "archive-drift"

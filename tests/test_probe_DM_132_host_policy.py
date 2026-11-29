@@ -577,7 +577,7 @@ def test_probe_DM_132_a_first_install_past_migrate_has_nothing_to_restore(
             alembic_call(cs, "current", f"{HEAD} (head)", deps=True),
         ]
 
-    red_after = ScriptedStep("up", 13, Journal(), fact={})
+    red_after = ScriptedStep("up", 15, Journal(), fact={})
     with FakeRunner(*first()) as runner:
         outcome, _ = run_entry([_migrate(tmp_path, app.port), red_after], runner)
     assert outcome.needs_restore and outcome.restore_empty

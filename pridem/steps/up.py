@@ -196,7 +196,7 @@ class Up(Step):
     name = "up"
     title = "Start the containers"
     said = "health {health}"
-    order = 14  # after egress (13): the application starts with its proxy ready
+    order = 15  # after egress (14): the application starts with its proxy ready
     modes = ALL_MODES
     codes: ClassVar[dict[str, str]] = {
         **REFUSAL_CODES,

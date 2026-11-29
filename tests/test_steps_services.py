@@ -843,7 +843,11 @@ def test_a_services_ladder_validates_its_data_before_the_point_of_no_return(
     halves. ``pridem-services`` makes the first of every service, up to
     ``data_copy``; the second, from ``stop_for_migrate`` on, runs after the
     first half of the product's entries -- its tests -- and is made with
-    them."""
+    them.
+
+    Changed by DM-87 (B): ``dump_before_migrate`` stands between
+    ``stop_for_migrate`` and ``migrate`` -- it dumps only when ``migrate``
+    acts on a database with a revision."""
     made, _ = planned(tmp_path, "full")
     ladders = {
         s.name: [step.name for step in s.steps]
@@ -858,8 +862,8 @@ def test_a_services_ladder_validates_its_data_before_the_point_of_no_return(
         if s.name in ("comms", "payments")
     ]
     assert later == [
-        ("comms", ["stop_for_migrate", "migrate", "up"]),
-        ("payments", ["stop_for_migrate", "migrate", "up"]),
+        ("comms", ["stop_for_migrate", "dump_before_migrate", "migrate", "up"]),
+        ("payments", ["stop_for_migrate", "dump_before_migrate", "migrate", "up"]),
     ]
 
 

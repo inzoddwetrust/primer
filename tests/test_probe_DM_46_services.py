@@ -216,7 +216,7 @@ def test_probe_DM_46_overlay_validate_failure_leaves_old_running(
         _validate_call(compose, item, code),
     )
     journal = Journal()
-    up = ScriptedStep("up", 13, journal)
+    up = ScriptedStep("up", 15, journal)
     outcome = _plan(step, runner, up).run()
     runner.assert_consumed()
     by = {record.name: record for record in outcome.steps}

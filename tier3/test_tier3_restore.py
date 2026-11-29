@@ -15,7 +15,9 @@ import warnings
 from datetime import datetime
 from pathlib import Path
 
+import yaml
 from test_tier3_whole_install import (  # noqa: F401 -- fixtures, by name
+    FILES_VOLUME,
     OPT,
     STACK,
     _container,
@@ -146,3 +148,119 @@ def test_probe_DM_87_an_old_schema_restores_and_migrates(tmp_path: Path) -> None
     when = datetime.fromisoformat(app_started.replace("Z", "+00:00")[:26] + "+00:00")
     assert when.timestamp() >= ended - 1, (app_started, migrate.started)
     warnings.warn(f"DM-87 A took {time.monotonic() - started:.0f} s", stacklevel=1)
+
+
+def _box_passport(tmp_path: Path, *, backup: bool) -> Path:
+    """The tier-3 passport, its backup policy as asked: ``backup`` archives
+    nothing with the policy off (FIX 1 of part A)."""
+    path = _passport(tmp_path, version=200)
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    document["policies"]["backup"] = {"enabled": backup}
+    path.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+    return path
+
+
+def _in_volume(volume: str, script: str) -> list[str]:
+    from pridem.steps.edge import NGINX_IMAGE
+
+    return _stdout(
+        ["docker", "run", "--rm", "--network", "none", "-v", f"{volume}:/v",
+         "--entrypoint", "sh", NGINX_IMAGE, "-c", script]
+    )  # fmt: skip
+
+
+def test_probe_DM_87_a_move_keeps_data_and_files(tmp_path: Path) -> None:
+    """DM-87 (C), group q, after the probe of part A (its box restored): the
+    move of the blank. Data in its database (``dm87_moved``) and a file with a
+    space in its name in the persistent volume of ``primer-blank-files``;
+    ``backup`` (policy on) -- the dumps and the archive of the volume;
+    ``destroy``, and the persistent volume removed (``destroy`` keeps it: a
+    new box has none); ``install --restore`` of the backup; ``update`` (the
+    next deploy). The data and the file are there; the time of each step is
+    printed.
+
+    Measured first (par0 14.3, the dispatcher's word on B): ``update`` with
+    nothing changed -- ``/health.alembic_head`` of the app, the code's head,
+    the fact ``migrate.acted`` and the lines ``alembic upgrade`` of its
+    journal: ``acted`` on a database at the head is a defect, asked about."""
+    assert (OPT / "current").is_symlink(), "the group's box is installed"
+    started = time.monotonic()
+    steps: dict[str, float] = {}
+
+    mark = time.monotonic()
+    verdict, printed = _verdict_of(
+        "update", "--passport", str(_box_passport(tmp_path, backup=True))
+    )
+    steps["update, backup on"] = round(time.monotonic() - mark, 1)
+    assert verdict.result in ("green", "incomplete"), printed
+    mark = time.monotonic()
+    verdict, printed = _verdict_of("update")
+    steps["update, nothing changed"] = round(time.monotonic() - mark, 1)
+    migrate = [s for s in verdict.steps if s.stack == STACK and s.name == "migrate"]
+    journal = Path("/opt/pridem") / str(verdict.log_ref)
+    upgrades = [
+        line for line in journal.read_text(encoding="utf-8").splitlines()
+        if "alembic" in line and "upgrade" in line
+    ]  # fmt: skip
+    app = _container(STACK, "app")
+    health = _run(
+        ["docker", "exec", app, "python", "-c",
+         "import json,urllib.request;print(json.load(urllib.request.urlopen("
+         "'http://127.0.0.1:8000/health')).get('alembic_head'))"],
+        expect=tuple(range(256)),
+    )  # fmt: skip
+    measured = {
+        "health alembic_head": health[-1:],
+        "migrate fact": [m.verify for m in migrate],
+        "alembic upgrade lines": len(upgrades),
+    }
+    warnings.warn(f"DM-87 B measure: {measured}", stacklevel=1)
+    assert verdict.result in ("green", "incomplete"), printed
+    assert [m.verify and m.verify.get("acted") for m in migrate] == [False], (
+        "migrate acted on a database at the head: stop, ask"
+    )
+
+    _psql("CREATE TABLE dm87_moved (v text)")
+    _psql("INSERT INTO dm87_moved VALUES ('moved')")
+    _in_volume(FILES_VOLUME, 'echo people > "/v/dm87 a file.txt"')
+    mark = time.monotonic()
+    verdict, printed = _verdict_of("backup")
+    steps["backup"] = round(time.monotonic() - mark, 1)
+    assert verdict.result == "green", printed
+    archived = [s for s in verdict.steps if s.name == "volume_dump"]
+    dumps = [s for s in verdict.steps if s.name == "db_dump"]
+    warnings.warn(
+        f"DM-87 C backup: {[(s.stack, s.verify) for s in archived]}", stacklevel=1
+    )
+    assert archived and dumps, printed
+    directory = Path(str((dumps[0].verify or {})["path"])).parent
+
+    mark = time.monotonic()
+    verdict, printed = _verdict_of("destroy", "--confirm", "tier3-env")
+    steps["destroy"] = round(time.monotonic() - mark, 1)
+    assert verdict.result == "green", printed
+    _run(["docker", "volume", "rm", FILES_VOLUME])  # a new box has none
+    mark = time.monotonic()
+    verdict, printed = _verdict_of(
+        "install",
+        "--passport",
+        str(_box_passport(tmp_path, backup=True)),
+        "--restore",
+        str(directory),
+    )
+    steps["install --restore"] = round(time.monotonic() - mark, 1)
+    restored = [s for s in verdict.steps if s.name == "volume_restore"]
+    warnings.warn(
+        f"DM-87 C restore: {[(s.stack, s.status, s.verify) for s in restored]}",
+        stacklevel=1,
+    )
+    assert verdict.result in ("green", "incomplete"), printed
+    mark = time.monotonic()
+    verdict, printed = _verdict_of("update")
+    steps["update after the move"] = round(time.monotonic() - mark, 1)
+    warnings.warn(f"DM-87 C steps: {steps}", stacklevel=1)
+    warnings.warn(f"group time so far: {_group_elapsed_s():.0f} s", stacklevel=1)
+    assert verdict.result in ("green", "incomplete"), printed
+    assert _psql("SELECT v FROM dm87_moved") == ["moved"]
+    assert _in_volume(FILES_VOLUME, 'cat "/v/dm87 a file.txt"') == ["people"]
+    warnings.warn(f"DM-87 C took {time.monotonic() - started:.0f} s", stacklevel=1)
