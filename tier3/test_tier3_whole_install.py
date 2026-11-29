@@ -3711,7 +3711,12 @@ def test_tier3_services_stopped_for_migrate_come_back(
     stands before ``migrate`` in the verdict), ``migrate`` moves the head,
     ``up`` brings ``frontend`` back -- running, started after the run
     began; ``doctor`` is empty. Measured into the journal of the run (par0
-    14.3): ``frontend`` started before and after."""
+    14.3): ``frontend`` started before and after.
+
+    Changed by DM-87 (FIX 2 of B+C): between ``stop_for_migrate`` and
+    ``migrate`` stands ``dump_before_migrate`` -- the database dumped after
+    the stop, before the migration -- and nothing else; as tier 1 holds it
+    (``test_probe_DM_22_forms``)."""
     assert (OPT / "current").is_symlink(), "the whole install runs first"
     before = _started("frontend")
     _blank_stopping_for_migrate(tmp_path, mirror)
@@ -3721,7 +3726,8 @@ def test_tier3_services_stopped_for_migrate_come_back(
     after = _started("frontend")
     print("DM-22 measure:", {"frontend before": before, "frontend after": after})
     names = [s.name for s in verdict.steps if s.stack == STACK]
-    assert names.index("stop_for_migrate") + 1 == names.index("migrate"), names
+    stop = names.index("stop_for_migrate")
+    assert names[stop + 1 : stop + 3] == ["dump_before_migrate", "migrate"], names
     facts = {(s.stack, s.name): s.verify or {} for s in verdict.steps}
     assert facts[(STACK, "stop_for_migrate")]["stopped"] == ["frontend"], facts
     assert facts[(STACK, "migrate")]["alembic_head"] == "0002", facts

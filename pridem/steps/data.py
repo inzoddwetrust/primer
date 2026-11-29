@@ -523,6 +523,12 @@ class DumpBeforeMigrate(Step):
             place.mkdir(exist_ok=True, mode=0o700)
             place.chmod(0o700)
         self.dump.act(ctx, check)
+        # the dump is named and its manifest written: the oldest runs beyond
+        # MIGRATE_KEPT go -- here, so that verify only reads (FIX 2)
+        runs = sorted(p for p in self.home.iterdir() if p.is_dir())
+        for old in runs[:-MIGRATE_KEPT]:
+            shutil.rmtree(old)
+            self.dropped.append(old.name)
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         if not check.needed:
@@ -530,10 +536,6 @@ class DumpBeforeMigrate(Step):
                 {"stack": self.compose.entry, "dumped": False, **check.data}
             )
         verified = self.dump.verify(ctx, check)
-        runs = sorted(p for p in self.home.iterdir() if p.is_dir())
-        for old in runs[:-MIGRATE_KEPT]:  # the oldest, beyond the kept ones
-            shutil.rmtree(old)
-            self.dropped.append(old.name)
         fact: dict[str, Json] = {
             **verified.fact,
             "dumped": True,
@@ -818,6 +820,9 @@ class DbRestore(Step):
     title = "Restore the database beside the live one"
     order = 2
     modes = RESTORING
+    rechecked = False
+    """Its database is renamed by ``db_swap`` right after: the final check
+    reads ``migrate`` (at the head) and ``db_swap`` (FIX 2 of DM-87 B+C)."""
     codes: ClassVar[dict[str, str]] = {
         **{k: v for k, v in DbDump.codes.items() if k != "dump"},
         "restore": "restore {path} into a new database beside the one of {entry}",
@@ -1024,6 +1029,10 @@ class DbSwap(Step):
     order = 3
     modes = RESTORING
     point_of_no_return = True
+    rechecked = False
+    """``migrate`` after it moves the revision of the database beyond the
+    manifest's by design: the final check reads ``migrate`` instead, which
+    says the database is there and at the head (FIX 2 of DM-87 B+C)."""
     codes: ClassVar[dict[str, str]] = {
         "swap": "put the restored database in the place of the one of {entry}",
         "database-busy": "{sessions} sessions hold the database of {stack}; "

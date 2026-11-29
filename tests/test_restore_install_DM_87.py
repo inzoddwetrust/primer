@@ -263,3 +263,95 @@ def test_an_entry_with_no_database_url_restores_nothing(tmp_path: Path) -> None:
             assert failed.reason.code == "no-database-url"
         else:
             raise AssertionError("db restore of an entry with no database")
+
+
+def test_the_final_check_of_a_restore_reads_no_temporary_database(
+    tmp_path: Path,
+) -> None:
+    """FIX 2 of B+C: ``install --restore`` of a machine's dump (its manifest,
+    a revision older than the code): ``db_restore`` and ``db_swap`` green,
+    then the final check -- it reads neither again (``rechecked``): the
+    temporary database is gone (renamed by the swap) and ``migrate`` moves
+    the revision beyond the manifest's by design. The strict script has no
+    command after the swap's ``verify``: nothing asks ``pridem_restore_new``."""
+    from plan_support import ListSink
+    from test_verbs_data import (
+        NAMES_SQL,
+        REVISION_SQL,
+        SESSIONS_SQL,
+        SWAP_SQL,
+        psql_call,
+    )
+    from test_verbs_data import _a_dump as a_dump
+
+    from pridem.plan import Plan, StackSteps
+    from pridem.steps.data import read_manifest
+    from pridem.steps.finalize import FinalCheck
+
+    blank_box(tmp_path, name="box-1")
+    cs = data_compose(tmp_path)
+    path = a_dump(tmp_path)
+    manifest = read_manifest(path.with_suffix(".json"))
+    assert manifest is not None and manifest.get("alembic_head")  # the machine's
+    restore = DbRestore(cs, path=path, manifest=manifest, order=9)
+    swap = DbSwap(restore, order=10)
+    head = str(manifest["alembic_head"])
+    inside = f"/tmp/pridem-restore-{cs.entry}.dump"  # noqa: S108
+    tables = (
+        "SELECT count(*) FROM pg_tables "
+        "WHERE schemaname NOT IN ('pg_catalog', 'information_schema')"
+    )
+    calls = [
+        config_call(cs),
+        running_call(cs, "postgres", "c-pg"),
+        psql_call(cs, "DROP DATABASE IF EXISTS pridem_restore_new WITH (FORCE)"),
+        psql_call(cs, "DROP DATABASE IF EXISTS pridem_restore_old WITH (FORCE)"),
+        psql_call(cs, 'CREATE DATABASE pridem_restore_new OWNER "blank"'),
+        FakeCall(tuple(cs.argv("cp", operands=(str(path), f"postgres:{inside}")))),
+        FakeCall(
+            tuple(
+                cs.argv(
+                    "exec",
+                    "-T",
+                    operands=(
+                        "postgres",
+                        "pg_restore",
+                        "--no-owner",
+                        "--no-privileges",
+                        "--single-transaction",
+                        "--exit-on-error",
+                        "-U",
+                        "blank",
+                        "-d",
+                        "pridem_restore_new",
+                        inside,
+                    ),
+                )
+            )
+        ),  # fmt: skip
+        FakeCall(
+            tuple(cs.argv("exec", "-T", operands=("postgres", "rm", "-f", inside)))
+        ),
+        psql_call(cs, REVISION_SQL, head, database="pridem_restore_new"),
+        config_call(cs),
+        psql_call(cs, SESSIONS_SQL, "0"),
+        psql_call(cs, tables, "0", database="blank"),
+        psql_call(cs, SWAP_SQL),
+        psql_call(cs, "DROP DATABASE IF EXISTS pridem_restore_old WITH (FORCE)"),
+        psql_call(cs, NAMES_SQL, "blank", "postgres"),
+        psql_call(cs, REVISION_SQL, head, database="blank"),
+    ]
+    with FakeRunner(*calls) as runner:
+        outcome = Plan(
+            [
+                StackSteps("blank", [restore, swap]),
+                StackSteps("pridem-finalize", [FinalCheck()], root=True),
+            ],
+            mode="install",
+            role="test",
+            runner=runner,
+            sink=ListSink(),
+        ).run()
+    assert outcome.code.name == "OK", outcome.steps
+    assert [s.name for s in outcome.steps] == ["db_restore", "db_swap", "final_check"]
+    assert outcome.steps[-1].verify == {"verified": 0}
