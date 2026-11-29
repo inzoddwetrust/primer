@@ -93,6 +93,27 @@ def test_no_dump_when_migrate_does_not_act_on_data(
     assert not (tmp_path / "opt" / "pridem" / BACKUPS / MIGRATE_BACKUPS).exists()
 
 
+def test_the_first_dump_before_migrate_makes_its_directories(tmp_path: Path) -> None:
+    """FIX of B+C: a box that never took a backup has no ``backups/`` and no
+    ``backups/migrate/`` -- the step makes both (0700, as ``backups/``) before
+    the dump; the stand was red on every deploy that migrated, and the test
+    below held the environment (its directory was made by the test)."""
+    box = blank_box(tmp_path)
+    assert not (box.root / BACKUPS).exists()
+    step = _step(tmp_path, _Migrating(needed=True, live="0000", had_data=True))
+    cs = data_compose(tmp_path)
+    directory = box.root / BACKUPS / MIGRATE_BACKUPS / RUN
+    calls = [*dump_calls(cs, directory, run_id=RUN), head_call(cs), git_call(cs)]
+    with Copying(*calls) as runner:
+        found = step.check(_ctx(runner))
+        step.act(_ctx(runner), found)
+        fact = step.verify(_ctx(runner), found).fact
+    assert fact["dumped"] is True and fact["dropped"] == []
+    for place in (box.root / BACKUPS, box.root / BACKUPS / MIGRATE_BACKUPS):
+        assert place.stat().st_mode & 0o777 == 0o700, place
+    assert (directory / "blank.dump").is_file()
+
+
 def test_the_dump_before_migrate_keeps_the_newest_three_runs(tmp_path: Path) -> None:
     """``migrate`` will act on a database at a revision: the dump goes to
     ``backups/migrate/<run_id>/``, by ``db_dump``; after it is green the oldest

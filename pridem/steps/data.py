@@ -516,6 +516,12 @@ class DumpBeforeMigrate(Step):
         return CheckResult(True, local_code("dump", would), dumping.data)
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:
+        # backups/ and backups/migrate/ may not be there yet: a box that never
+        # took a backup has neither (FIX of DM-87 B: db_dump makes only the
+        # run's directory and its parent)
+        for place in (self.home.parent, self.home):
+            place.mkdir(exist_ok=True, mode=0o700)
+            place.chmod(0o700)
         self.dump.act(ctx, check)
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
@@ -613,8 +619,10 @@ class VolumeDump(Step):
             archive = self.directory / f"{volume}.tar.gz"
             _, lines = out(
                 ctx,
-                [*_THROWAWAY, "-v", f"{volume}:/from:ro",
-                 "-v", f"{self.directory}:/to", "--entrypoint", "sh", NGINX_IMAGE,
+                [*_THROWAWAY,
+                 "--mount", f"type=volume,source={volume},target=/from,readonly",
+                 "--mount", f"type=bind,source={self.directory},target=/to",
+                 "--entrypoint", "sh", NGINX_IMAGE,
                  "-c", 'tar -czf "/to/$1.tar.gz" -C /from . && '
                  "find /from -type f | wc -l", "sh", volume],
                 timeout=DUMP_TIMEOUT_S,
@@ -715,8 +723,10 @@ class VolumeRestore(Step):
             volume = str(manifest["volume"])
             code, lines = out(
                 ctx,
-                [*_THROWAWAY, "-v", f"{volume}:/to",
-                 "-v", f"{self.directory}:/from:ro", "--entrypoint", "sh", NGINX_IMAGE,
+                [*_THROWAWAY,
+                 "--mount", f"type=volume,source={volume},target=/to",
+                 "--mount", f"type=bind,source={self.directory},target=/from,readonly",
+                 "--entrypoint", "sh", NGINX_IMAGE,
                  "-c", '[ -z "$(ls -A /to)" ] || exit 3; '
                  'tar -xzf "/from/$1.tar.gz" -C /to && find /to -type f | wc -l',
                  "sh", volume],

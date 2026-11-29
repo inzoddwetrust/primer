@@ -78,8 +78,16 @@ class _Writes(FakeRunner):
         return found
 
 
+RUN = "2026-11-29T19:07:09Z-fdbe"
+"""A run id as the machine makes them -- with colons, which ``-v`` takes for
+its own separators ("too many colons", stand of DM-87 B+C): the commands
+below are written as docker gets them, by literal, not by the code's form."""
+
+
 def _dump_call(directory: Path, volume: str = VOLUME) -> FakeCall:
-    argv = (*THROWAWAY, "-v", f"{volume}:/from:ro", "-v", f"{directory}:/to",
+    argv = (*THROWAWAY,
+            "--mount", f"type=volume,source={volume},target=/from,readonly",
+            "--mount", f"type=bind,source={directory},target=/to",
             "--entrypoint", "sh", NGINX_IMAGE, "-c", DUMP_SH, "sh", volume)  # fmt: skip
     return FakeCall(argv, lines=lines("2"))
 
@@ -93,7 +101,7 @@ def test_a_volume_is_archived_as_a_regular_file_with_its_manifest(
     was, no manifest."""
     blank_box(tmp_path)
     cs = data_compose(tmp_path)
-    directory = tmp_path / "opt" / "pridem" / "backups" / "run"
+    directory = tmp_path / "opt" / "pridem" / "backups" / RUN
     archive = directory / f"{VOLUME}.tar.gz"
     step = VolumeDump(cs, directory=directory)
     calls = [_listed(cs, VOLUME), _tar_here(), _dump_call(directory)]
@@ -120,7 +128,7 @@ def test_a_volume_is_archived_as_a_regular_file_with_its_manifest(
     secret = tmp_path / "host-file"
     secret.write_bytes(b"of the host\n")
     secret.chmod(0o644)
-    other = tmp_path / "second"
+    other = tmp_path / "second" / RUN
     archive = other / f"{VOLUME}.tar.gz"
     step = VolumeDump(cs, directory=other)
     calls = [_listed(cs, VOLUME), _tar_here(), _dump_call(other)]
@@ -163,7 +171,9 @@ def _archived(directory: Path, files: int = 2) -> None:
 
 
 def _restore_call(directory: Path, *, code: int = 0, files: str = "2") -> FakeCall:
-    argv = (*THROWAWAY, "-v", f"{VOLUME}:/to", "-v", f"{directory}:/from:ro",
+    argv = (*THROWAWAY,
+            "--mount", f"type=volume,source={VOLUME},target=/to",
+            "--mount", f"type=bind,source={directory},target=/from,readonly",
             "--entrypoint", "sh", NGINX_IMAGE, "-c", RESTORE_SH,
             "sh", VOLUME)  # fmt: skip
     return FakeCall(argv, lines=lines(files) if code == 0 else (), code=code)
@@ -176,7 +186,7 @@ def test_a_volume_is_restored_only_into_an_empty_one(tmp_path: Path) -> None:
     manifest says -- ``archive-drift`` before any command."""
     blank_box(tmp_path)
     cs = data_compose(tmp_path)
-    directory = tmp_path / "dumps"
+    directory = tmp_path / "opt" / "pridem" / "backups" / RUN  # a backup of the machine
     _archived(directory)
     create = FakeCall(tuple(cs.argv("create")))
     step = VolumeRestore(cs, directory=directory)
