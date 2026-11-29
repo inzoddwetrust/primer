@@ -88,6 +88,7 @@ jobs:
     permissions: {contents: read, actions: read}
     outputs:
       groups: ${{ steps.affected.outputs.groups }}
+      box_by_fixture: ${{ steps.affected.outputs.box_by_fixture }}
     defaults: {run: {working-directory: "${{ github.workspace }}"}}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -100,6 +101,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           MAP_ARTIFACT: tier3-map
         run: |
+          # the groups whose box a fixture installs (DM-233, FIX): theirs are
+          # the images from GHCR and a closed Docker Hub
+          echo "box_by_fixture=$(python3 "$GITHUB_WORKSPACE/tier3/groups.py" --needs-box)" >> "$GITHUB_OUTPUT"
           # the nightly run: every group, unless the commit has a full run
           # already -- then none (the head did not move)
           if [ "$GITHUB_EVENT_NAME" = schedule ]; then
@@ -393,10 +397,18 @@ jobs:
         run: |
           echo "docker hub: anonymous -- a pull request or a run off main has no secrets (DM-82, DM-187)"
       - name: the images of tier 3 from GHCR, under the names of Docker Hub (DM-233)
-        if: matrix.group != 'a'
+        # the groups whose box a fixture installs; b and d install docker by
+        # their first test on a clean runner, and keep Docker Hub (FIX)
+        if: contains(fromJSON(needs.plan.outputs.box_by_fixture), matrix.group)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # docker as the machine installs it -- its host packages, from the
+          # same archive and apt's cache: the machine's host step finds them
+          # installed (DM-233, FIX: docker is the machine's, not the runner's)
+          packages=$(/tmp/t3/bin/python -c 'from pridem.steps.host import HOST_PACKAGES; print(" ".join(HOST_PACKAGES))')
+          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get -o DPkg::Lock::Timeout=600 update
+          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get -o DPkg::Lock::Timeout=600 install -y --no-install-recommends $packages
           echo "$GH_TOKEN" | sudo docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           for image in $(python3 "$GITHUB_WORKSPACE/tier3/groups.py" --images); do
             name=${image%%:*}
@@ -414,7 +426,7 @@ jobs:
             echo "from GHCR: $name:$tag@$digest"
           done
       - name: Docker Hub closed for the probes of a group with a box (DM-233)
-        if: matrix.group != 'a'
+        if: contains(fromJSON(needs.plan.outputs.box_by_fixture), matrix.group)
         run: |
           # an image not in tier3/images.txt is a red group with its name, not
           # a quiet pull from Docker Hub; group a keeps Docker Hub -- its tests
@@ -442,7 +454,7 @@ jobs:
           fi
           sudo --preserve-env=PRIMER_DEPLOY_KEY_FILE,PRIMER_GITHUB_API_HEADER_FILE /tmp/t3/bin/python -m pytest -q -p no:cacheprovider --durations=0 --rootdir "$GITHUB_WORKSPACE" --tier3-group "$TIER3_GROUP" "${deselect[@]}" "$GITHUB_WORKSPACE/tier3"
       - name: Docker Hub open again (DM-233)
-        if: always() && matrix.group != 'a'
+        if: always() && contains(fromJSON(needs.plan.outputs.box_by_fixture), matrix.group)
         run: sudo sed -i '/# closed-by-tier-3$/d' /etc/hosts
       - name: the coverage of the group (DM-233)
         if: always()
