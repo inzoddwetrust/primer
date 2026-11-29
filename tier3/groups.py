@@ -46,7 +46,6 @@ from __future__ import annotations
 import argparse
 import ast
 import json
-import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -75,8 +74,6 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("test_probe_DM_10_blank_is_fetched_by_ref_over_ssh", "a"),
     ("test_tier3_ssh_github_on_443_serves_the_pinned_keys", "a"),  # DM-188
     ("test_tier3_check_of_the_blank_and_of_a_planted_copy", "a"),
-    # every image of the blank is in the list tier 3 takes from GHCR (DM-233)
-    ("test_tier3_every_image_of_the_blank_is_in_the_list_of_ghcr", "a"),
     # test.services against the compose of its stack (DM-209)
     ("test_tier3_check_refuses_a_test_service_its_compose_has_not", "a"),
     ("test_tier3_compose_takes_a_single_quoted_value_as_it_is", "a"),
@@ -363,52 +360,11 @@ def groups_of_files(directory: Path = HERE) -> dict[str, set[str]]:
     return out
 
 
-Map = dict[str, set[str]]
-"""A module of the machine (``pridem/<path>.py``) -> the groups whose probes
-ran a line of it."""
-
-MAP_FORM = 1
-PACKAGE = "pridem/"
-
-
-def read_map(document: object) -> Map | None:
-    """The map of a full run (``tier3-map.json``, DM-233), or ``None`` -- not
-    of its form: a form other than ``MAP_FORM``; a module not a ``.py`` of
-    ``pridem/``; a module with no group or with a group not of ``ALL``; a
-    group of ``ALL`` with no module at all (its probes measured nothing: the
-    map is not to be believed). ``None`` is every group."""
-    if not isinstance(document, dict) or document.get("form") != MAP_FORM:
-        return None
-    modules = document.get("modules")
-    if not isinstance(modules, dict) or not modules:
-        return None
-    out: Map = {}
-    for module, groups in modules.items():
-        if not (isinstance(module, str) and module.startswith(PACKAGE)):
-            return None
-        if not module.endswith(".py") or not isinstance(groups, list) or not groups:
-            return None
-        if not all(isinstance(g, str) and g in ALL for g in groups):
-            return None
-        out[module] = set(groups)
-    if {g for groups in out.values() for g in groups} != set(ALL):
-        return None
-    return out
-
-
-def affected(
-    paths: Sequence[str] | None,
-    files: Mapping[str, set[str]],
-    modules: Map | None = None,
-    deleted: Sequence[str] = (),
-) -> list[str]:
+def affected(paths: Sequence[str] | None, files: Mapping[str, set[str]]) -> list[str]:
     """The groups a push runs for the files it changed (DM-125); ``None`` --
     the change is not known (a first push, a lost ``before``): every group. A
-    file of tier 3 -- its groups; tier 1, documents, schemas -- none; a module
-    of the machine in the map of the newest full run (``modules``, DM-233) --
-    the groups whose probes ran it; anything else -- every group: a module
-    not in the map, a file of ``pridem/`` that is no ``.py``, one ``deleted``,
-    no map at all, an unknown path are never fewer checks."""
+    file of tier 3 -- its groups; tier 1, documents, schemas -- none; anything
+    else -- every group: an unknown path is never fewer checks."""
     if paths is None:
         return list(ALL)
     found: set[str] = set()
@@ -418,81 +374,8 @@ def affected(
         if path in files:
             found |= files[path] or set(ALL)
             continue
-        if modules is not None and path not in deleted and path in modules:
-            found |= modules[path]
-            continue
         found |= set(ALL)
     return [group for group in ALL if group in found]
-
-
-def modules_of(report: Mapping[str, object]) -> list[str]:
-    """The modules of ``pridem/`` a group's probes ran: the files of a report
-    of coverage (``coverage json``) where a function or a method ran a line,
-    as paths of the repository -- the machine's venv and the probes' checkout
-    alike, by the ``[paths]`` of the run's coveragerc. The lines a module runs
-    when it is imported are not a run of it: ``pridem``'s command line
-    imports every verb, so by them every module would run in every group
-    (measured: ``pridem version`` imports 92 modules and runs a function of
-    15). A module whose module-level code alone changes is in the groups that
-    ran its functions; one whose functions ran nowhere is in no group, so
-    every group runs for it."""
-    files = report.get("files")
-    if not isinstance(files, dict):
-        raise ValueError("a report of coverage without its files")
-    out: set[str] = set()
-    for name, data in files.items():
-        regions = data.get("functions") if isinstance(data, dict) else None
-        if not isinstance(regions, dict):
-            raise ValueError(f"a report of coverage without functions: {name}")
-        ran = any(
-            function and isinstance(region, dict) and region.get("executed_lines")
-            for function, region in regions.items()
-        )
-        at = str(name).replace("\\", "/").rfind(PACKAGE)
-        if ran and at >= 0 and str(name).endswith(".py"):
-            out.add(str(name)[at:])
-    return sorted(out)
-
-
-def build_map(groups: Mapping[str, Sequence[str]], commit: str) -> dict[str, object]:
-    """``tier3-map.json`` of a full run: ``groups`` -- each group of ``ALL``
-    and the modules its probes ran. A group missing, or one with no module,
-    is no map -- a measure that did not happen is not "this group runs
-    nothing"."""
-    missing = [g for g in ALL if not groups.get(g)]
-    if missing:
-        raise ValueError(f"no modules of group(s) {', '.join(missing)}: no map")
-    modules: dict[str, list[str]] = {}
-    for group in ALL:
-        for module in groups[group]:
-            modules.setdefault(module, []).append(group)
-    return {
-        "form": MAP_FORM,
-        "commit": commit,
-        "modules": dict(sorted(modules.items())),
-    }
-
-
-IMAGE_LINE = re.compile(
-    r"^(?P<name>[a-z0-9]+(?:[._/-][a-z0-9]+)*):(?P<tag>[A-Za-z0-9_][A-Za-z0-9_.-]*)"
-    r"@sha256:(?P<digest>[0-9a-f]{64})$"
-)
-IMAGES = HERE / "images.txt"
-
-
-def images(text: str) -> list[str]:
-    """The images of ``tier3/images.txt``: ``<name>:<tag>@sha256:<digest>``
-    lines, ``#`` comments and blank lines aside. A line of another form, or
-    one twice, is an error: the list is what tier 3 takes from GHCR."""
-    out: list[str] = []
-    for number, line in enumerate(text.splitlines(), start=1):
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        if not IMAGE_LINE.match(line) or line in out:
-            raise ValueError(f"images.txt, line {number}: {line}")
-        out.append(line)
-    return out
 
 
 def full_run(
@@ -749,109 +632,25 @@ def selftest() -> int:
             print(f"selftest: {name!r} refused: {found[0]}")
         else:
             passed.append(name)
-    passed += _map_selftest()
     for name in passed:
         print(f"selftest: planted defect {name!r} passed", file=sys.stderr)
     return 1 if passed else 0
 
 
-def _map_selftest() -> list[str]:
-    """Each planted defect of the map gives every group, the pair gives one."""
-    module = "pridem/steps/ssl.py"
-    good: dict[str, object] = {
-        "form": MAP_FORM,
-        "commit": "c",
-        "modules": {module: ["i"], "pridem/cli.py": list(ALL)},
-    }
-    files = groups_of_files()
-    every = list(ALL)
-    if affected([module], files, read_map(good)) != ["i"]:
-        print("selftest: the map's pair does not narrow", file=sys.stderr)
-        return ["the map's pair"]
-    planted: dict[str, tuple[list[str], object, list[str]]] = {
-        "a module with no group": (
-            [module],
-            {**good, "modules": {module: [], "pridem/cli.py": every}},
-            [],
-        ),
-        "a group with no module": (
-            [module],
-            {**good, "modules": {module: ["i"], "pridem/cli.py": every[:-1]}},
-            [],
-        ),
-        "a path the map does not know": (["pridem/steps/new.py"], good, []),
-        "no map": ([module], None, []),
-        "a map not of its form": ([module], {**good, "form": 0}, []),
-        "a module deleted": ([module], good, [module]),
-    }
-    passed = []
-    for name, (paths, document, deleted) in planted.items():
-        if affected(paths, files, read_map(document), deleted) == every:
-            print(f"selftest: {name!r} refused: every group")
-        else:
-            passed.append(name)
-    return passed
-
-
-def _lines(path: str | None) -> list[str]:
-    if path is None:
-        return []
-    return [line for line in Path(path).read_text().splitlines() if line]
-
-
-def _read_map_file(path: str | None) -> Map | None:
-    """The map the plan downloaded, or ``None`` -- none, unreadable, not of
-    its form: every group for a module of the machine; said in the log."""
-    if path is None or not Path(path).is_file():
-        print("plan: no map of a full run -- a module of pridem/ runs every group",
-              file=sys.stderr)  # fmt: skip
-        return None
-    try:
-        found = read_map(json.loads(Path(path).read_text()))
-    except ValueError:
-        found = None
-    if found is None:
-        print("plan: the map is not of its form -- every group", file=sys.stderr)
-    return found
-
-
-def _affected(
-    paths_file: str | None, map_file: str | None = None, deleted_file: str | None = None
-) -> int:
+def _affected(paths_file: str | None) -> int:
     """``plan`` of ``tier3.yml``: the groups as JSON on stdout, the reason of
     each on stderr (the run's log)."""
     files = groups_of_files()
-    modules = _read_map_file(map_file)
-    deleted = _lines(deleted_file)
     if paths_file is None:
         paths = None
         print("plan: the change is not known -- every group", file=sys.stderr)
     else:
-        paths = _lines(paths_file)
+        paths = [line for line in Path(paths_file).read_text().splitlines() if line]
         for path in paths:
-            one = affected([path], files, modules, deleted)
-            print(f"plan: {path} -> {one or 'none'}", file=sys.stderr)
-    print(json.dumps(affected(paths, files, modules, deleted)))
-    return 0
-
-
-def _modules_of(group: str, report_json: str, out: str) -> int:
-    """A group's modules (``coverage json`` -> ``coverage-<group>.json``)."""
-    found = modules_of(json.loads(Path(report_json).read_text()))
-    Path(out).write_text(json.dumps({"group": group, "modules": found}))
-    print(f"group {group}: {len(found)} modules of pridem/ ran")
-    return 0
-
-
-def _map_of(directory: str, out: str, commit: str) -> int:
-    """``tier3-map.json`` of the groups' files of a full run."""
-    groups: dict[str, list[str]] = {}
-    for path in sorted(Path(directory).rglob("coverage-*.json")):
-        one = json.loads(path.read_text())
-        groups[str(one["group"])] = list(one["modules"])
-    document = build_map(groups, commit)
-    Path(out).write_text(json.dumps(document, indent=1))
-    print(f"tier3-map: {len(document['modules'])} modules, commit {commit}")  # type: ignore[arg-type]
+            print(
+                f"plan: {path} -> {affected([path], files) or 'none'}", file=sys.stderr
+            )
+    print(json.dumps(affected(paths, files)))
     return 0
 
 
@@ -888,11 +687,6 @@ def main(argv: Sequence[str]) -> int:
     parser.add_argument(
         "--affected", nargs="?", const="", default=None, metavar="PATHS"
     )
-    parser.add_argument("--map", default=None, metavar="MAP_JSON")
-    parser.add_argument("--deleted", default=None, metavar="PATHS")
-    parser.add_argument("--modules-of", nargs=3, metavar=("GROUP", "REPORT", "OUT"))
-    parser.add_argument("--map-of", nargs=3, metavar=("DIR", "OUT", "COMMIT"))
-    parser.add_argument("--images", action="store_true")
     parser.add_argument("--full-run", nargs=2, metavar=("RUNS_JSON", "JOBS_DIR"))
     parser.add_argument(
         "--ran-full", nargs=3, metavar=("RUNS_JSON", "JOBS_DIR", "THIS_RUN")
@@ -903,14 +697,7 @@ def main(argv: Sequence[str]) -> int:
     if args.ran_full:
         return _ran_full(*args.ran_full)
     if args.affected is not None:
-        return _affected(args.affected or None, args.map, args.deleted)
-    if args.modules_of:
-        return _modules_of(*args.modules_of)
-    if args.map_of:
-        return _map_of(*args.map_of)
-    if args.images:
-        print("\n".join(images(IMAGES.read_text(encoding="utf-8"))))
-        return 0
+        return _affected(args.affected or None)
     return selftest() if args.selftest else check()
 
 

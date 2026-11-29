@@ -98,7 +98,6 @@ jobs:
         env:
           BEFORE: ${{ github.event.before }}
           GH_TOKEN: ${{ github.token }}
-          MAP_ARTIFACT: tier3-map
         run: |
           # the nightly run: every group, unless the commit has a full run
           # already -- then none (the head did not move)
@@ -119,74 +118,17 @@ jobs:
           # run, a first push or a before not in the clone: every group
           if [ "$GITHUB_EVENT_NAME" = push ] && git rev-parse --verify --quiet "$BEFORE^{commit}"; then
             git diff --name-only "$BEFORE" "$GITHUB_SHA" > "$RUNNER_TEMP/paths"
-            git diff --name-only --diff-filter=DR "$BEFORE" "$GITHUB_SHA" > "$RUNNER_TEMP/deleted"
-            # the map "module of pridem/ -> groups" of the newest full run on
-            # main (DM-233): none, expired or unreadable -- every group for a
-            # module of the machine
-            map=()
-            id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$MAP_ARTIFACT&per_page=20" --jq '[.artifacts[] | select(.expired | not) | select(.workflow_run.head_branch == "main")][0].id // empty' || true)
-            if [ -n "$id" ] && gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/map.zip" && unzip -o -q "$RUNNER_TEMP/map.zip" -d "$RUNNER_TEMP/map"; then
-              map=(--map "$RUNNER_TEMP/map/tier3-map.json")
-              echo "plan: the map of artifact $id"
-            fi
-            groups=$(python3 "$GITHUB_WORKSPACE/tier3/groups.py" --affected "$RUNNER_TEMP/paths" --deleted "$RUNNER_TEMP/deleted" "${map[@]}")
+            groups=$(python3 "$GITHUB_WORKSPACE/tier3/groups.py" --affected "$RUNNER_TEMP/paths")
           else
             groups=$(python3 "$GITHUB_WORKSPACE/tier3/groups.py" --affected)
           fi
           echo "groups=$groups" >> "$GITHUB_OUTPUT"
           echo "groups of this run: $groups"
-  # The images of tier3/images.txt in GHCR (DM-233), before any group: each
-  # one there by its digest is left as it is; one missing is copied from
-  # Docker Hub, digest for digest -- Docker Hub is touched only when the list
-  # gets a new line. A pull request only checks: it writes no package.
-  images:
-    name: images
+  box:
+    name: box (${{ matrix.group }})
     needs: plan
     if: needs.plan.outputs.groups != '[]'
     runs-on: ubuntu-24.04
-    permissions: {contents: read, packages: write}
-    defaults: {run: {working-directory: "${{ github.workspace }}"}}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - name: the images of tier 3 in GHCR, by their digests
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          missing=0
-          for image in $(python3 "$GITHUB_WORKSPACE/tier3/groups.py" --images); do
-            name=${image%%:*}
-            rest=${image#*:}
-            tag=${rest%%@*}
-            digest=${image##*@}
-            ref="ghcr.io/inzoddwetrust/primer-tier3/$name:$tag"
-            found=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$ref" 2>/dev/null || true)
-            if [ "$found" = "$digest" ]; then
-              echo "in GHCR: $ref $digest"
-              continue
-            fi
-            if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-              echo "not in GHCR, and a pull request writes no package: $ref $digest"
-              missing=1
-              continue
-            fi
-            docker buildx imagetools create --tag "$ref" "docker.io/$name@$digest"
-            found=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$ref")
-            if [ "$found" != "$digest" ]; then
-              echo "copied with another digest: $ref $found, not $digest"
-              exit 1
-            fi
-            echo "copied: docker.io/$name@$digest -> $ref"
-          done
-          exit "$missing"
-  box:
-    name: box (${{ matrix.group }})
-    needs: [plan, images]
-    if: needs.plan.outputs.groups != '[]'
-    runs-on: ubuntu-24.04
-    permissions: {contents: read, packages: read}
     # The secrets of the stand -- the deploy key of primer-blank, the login of
     # Docker Hub -- live in the environment stand, which only main may use
     # (DM-187, D3): a run on main that is no pull request is in it; any other
@@ -245,47 +187,6 @@ jobs:
         with:
           path: ~/.cache/pip
           key: pip-${{ env.ImageOS }}-${{ hashFiles('requirements-dev.lock') }}
-      - name: the coverage of the probes by module of pridem/ (DM-233)
-        run: |
-          # coverage of the dev lock, with its hashes, in a directory of its
-          # own; every Python 3.12 of the runner -- the machine's venv, its
-          # units of systemd, the probes' venv -- starts it from
-          # sitecustomize, which no install of the machine replaces
-          awk '/^coverage==/{p=1} p{print} p && !/\\$/{exit}' "$GITHUB_WORKSPACE/requirements-dev.lock" > "$RUNNER_TEMP/coverage.lock"
-          python3 -m venv "$RUNNER_TEMP/coverage-pip"
-          sudo "$RUNNER_TEMP/coverage-pip/bin/pip" install --quiet --no-deps --require-hashes --target /opt/tier3-coverage -r "$RUNNER_TEMP/coverage.lock"
-          sudo install -d -m 1777 /var/tmp/tier3-coverage
-          sudo tee /opt/tier3-coverage/coveragerc > /dev/null <<'RC'
-          [run]
-          source_pkgs = pridem
-          parallel = True
-          data_file = /var/tmp/tier3-coverage/.coverage
-          sigterm = True
-          disable_warnings = module-not-imported, no-data-collected, module-not-measured, couldnt-parse
-          [paths]
-          pridem =
-              ./pridem/
-              */site-packages/pridem/
-              */pridem/
-          [report]
-          ignore_errors = True
-          RC
-          sudo tee -a /etc/python3.12/sitecustomize.py > /dev/null <<'SITE'
-
-          # tier 3 of pridem (DM-233): the coverage of the probes, never a gate
-          import os as _tier3_os
-          if _tier3_os.path.isfile("/opt/tier3-coverage/coveragerc"):
-              import sys as _tier3_sys
-              try:
-                  _tier3_sys.path.append("/opt/tier3-coverage")
-                  _tier3_os.environ.setdefault("COVERAGE_PROCESS_START", "/opt/tier3-coverage/coveragerc")
-                  _tier3_os.environ.setdefault("COVERAGE_CORE", "sysmon")
-                  import coverage as _tier3_coverage
-                  _tier3_coverage.process_startup()
-              except Exception as _tier3_error:  # the measure never breaks a process
-                  _tier3_sys.stderr.write(f"tier 3 coverage: {_tier3_error}\n")
-          SITE
-          python3 -c 'import coverage, sys; print("coverage", coverage.__version__, "in", sys.executable)'
       - name: install.sh with this run's sources
         run: |
           version=$(python3 -c 'import re, pathlib; print(re.search(r"__version__ = \"([^\"]+)\"", pathlib.Path("'"$GITHUB_WORKSPACE"'/pridem/__init__.py").read_text()).group(1))')
@@ -392,41 +293,6 @@ jobs:
         if: ${{ !(github.ref == 'refs/heads/main' && github.event_name != 'pull_request') }}
         run: |
           echo "docker hub: anonymous -- a pull request or a run off main has no secrets (DM-82, DM-187)"
-      - name: the images of tier 3 from GHCR, under the names of Docker Hub (DM-233)
-        if: matrix.group != 'a'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          echo "$GH_TOKEN" | sudo docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          for image in $(python3 "$GITHUB_WORKSPACE/tier3/groups.py" --images); do
-            name=${image%%:*}
-            rest=${image#*:}
-            tag=${rest%%@*}
-            digest=${image##*@}
-            sudo docker pull -q "ghcr.io/inzoddwetrust/primer-tier3/$name@$digest"
-            sudo docker tag "ghcr.io/inzoddwetrust/primer-tier3/$name@$digest" "$name:$tag"
-            # a measure first, then a gate: the machine takes the image by
-            # name and digest -- docker must see it so, from its own store
-            if ! sudo docker image inspect "$name@$digest" > /dev/null; then
-              echo "docker does not take $name@$digest from its store after a tag: stop (DM-233)"
-              exit 1
-            fi
-            echo "from GHCR: $name:$tag@$digest"
-          done
-      - name: Docker Hub closed for the probes of a group with a box (DM-233)
-        if: matrix.group != 'a'
-        run: |
-          # an image not in tier3/images.txt is a red group with its name, not
-          # a quiet pull from Docker Hub; group a keeps Docker Hub -- its tests
-          # of the pinned tags ask Docker Hub itself
-          for host in registry-1.docker.io auth.docker.io index.docker.io docker.io production.cloudflare.docker.com; do
-            printf '0.0.0.0 %s # closed-by-tier-3\n:: %s # closed-by-tier-3\n' "$host" "$host" | sudo tee -a /etc/hosts > /dev/null
-          done
-          if curl -sS --max-time 10 -o /dev/null https://registry-1.docker.io/v2/; then
-            echo "Docker Hub still answers: not closed"
-            exit 1
-          fi
-          echo "Docker Hub closed"
       - name: the start of the measure of image pulls (DM-233)
         run: date -u +%s > "$RUNNER_TEMP/pulls-since"
       - name: tier 3 probes
@@ -441,24 +307,6 @@ jobs:
             deselect=(-k "not test_probe_DM_10_blank_is_fetched_by_ref_over_ssh")
           fi
           sudo --preserve-env=PRIMER_DEPLOY_KEY_FILE,PRIMER_GITHUB_API_HEADER_FILE /tmp/t3/bin/python -m pytest -q -p no:cacheprovider --durations=0 --rootdir "$GITHUB_WORKSPACE" --tier3-group "$TIER3_GROUP" "${deselect[@]}" "$GITHUB_WORKSPACE/tier3"
-      - name: Docker Hub open again (DM-233)
-        if: always() && matrix.group != 'a'
-        run: sudo sed -i '/# closed-by-tier-3$/d' /etc/hosts
-      - name: the coverage of the group (DM-233)
-        if: always()
-        run: |
-          sudo /usr/bin/env PYTHONPATH=/opt/tier3-coverage python3 -m coverage combine --rcfile=/opt/tier3-coverage/coveragerc --data-file=/var/tmp/tier3-coverage/.coverage /var/tmp/tier3-coverage
-          sudo /usr/bin/env PYTHONPATH=/opt/tier3-coverage python3 -m coverage json --rcfile=/opt/tier3-coverage/coveragerc --data-file=/var/tmp/tier3-coverage/.coverage -o "$RUNNER_TEMP/coverage.json"
-          python3 "$GITHUB_WORKSPACE/tier3/groups.py" --modules-of "$TIER3_GROUP" "$RUNNER_TEMP/coverage.json" "$RUNNER_TEMP/coverage-$TIER3_GROUP.json"
-        env:
-          TIER3_GROUP: ${{ matrix.group }}
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
-        if: always()
-        with:
-          name: coverage-${{ matrix.group }}
-          path: ${{ runner.temp }}/coverage-${{ matrix.group }}.json
-          retention-days: 7
-          if-no-files-found: error
       - name: image pulls of the group (DM-233, a measure)
         if: always()
         continue-on-error: true
@@ -541,31 +389,3 @@ jobs:
         with:
           path: ~/.cache/pip
           key: pip-${{ env.ImageOS }}-${{ hashFiles('requirements-dev.lock') }}
-
-  # The map "module of pridem/ -> groups" (DM-233): of a full run on main
-  # whose every group ran green, the modules each group's probes ran. The
-  # plan of a push takes the newest one; none -- every group.
-  map:
-    name: map
-    needs: [plan, box]
-    if: >-
-      github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-      && needs.plan.outputs.groups == '["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "n", "p", "q"]'
-    runs-on: ubuntu-24.04
-    defaults: {run: {working-directory: "${{ github.workspace }}"}}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
-        with:
-          pattern: coverage-*
-          path: ${{ runner.temp }}/coverage
-      - name: the map of this run
-        run: python3 "$GITHUB_WORKSPACE/tier3/groups.py" --map-of "$RUNNER_TEMP/coverage" "$RUNNER_TEMP/tier3-map.json" "$GITHUB_SHA"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
-        with:
-          name: tier3-map
-          path: ${{ runner.temp }}/tier3-map.json
-          retention-days: 90
-          if-no-files-found: error

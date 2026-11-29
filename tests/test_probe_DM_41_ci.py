@@ -386,10 +386,7 @@ def test_probe_DM_41_ci_runs_on_locked_versions() -> None:
 def test_no_secret_before_the_last_install() -> None:
     """Changed by DM-125: the caches of tier 3 (the week, apt's restore and copy,
     pip's restore) are steps before install.sh -- the planted secret lands at step
-    8, not 4; what is held is the same.
-
-    Changed by DM-233: tier3.yml has the jobs images and map, and a step of
-    coverage before install.sh -- the planted secret lands at step 9."""
+    8, not 4; what is held is the same."""
     files = {f.name: f.read_text() for f in sorted(WORKFLOWS.glob("*.yml"))}
     for name, workflow in files.items():
         assert secret_problems(workflow) == [], name
@@ -402,7 +399,7 @@ def test_no_secret_before_the_last_install() -> None:
     steps.remove(venv)
     steps.insert(steps.index(key) + 1, venv)
     planted = yaml.safe_dump(document, sort_keys=False)
-    assert secret_problems(planted) == ["box: step 9 holds a secret before an install"]
+    assert secret_problems(planted) == ["box: step 8 holds a secret before an install"]
 
 
 def test_the_dev_lock_pins_the_dev_tools_and_the_runtime() -> None:
@@ -511,19 +508,15 @@ def test_no_checkout_keeps_the_job_token() -> None:
     push's files to groups; every checkout keeps no token, as before.
 
     Changed by DM-233: ci.yml is one job -- one checkout of its own, six in
-    all.
-
-    Changed by DM-233: tier3.yml has the jobs images and map, and a step of
-    coverage before install.sh -- a checkout each, eight in all, none with
-    the token."""
+    all."""
     total = 0
     for file in sorted(WORKFLOWS.glob("*.yml")):
         count, problems = checkout_problems(file.read_text())
         assert problems == [], file.name
         total += count
     # the pair: ci 1 (DM-233), release 2, tag 1 (DM-187: the guard of a pushed
-    # tag), tier3 4 (plan, images, box, map; DM-233)
-    assert total == 8
+    # tag), tier3 2 (plan, box)
+    assert total == 6
     text = CI.read_text()
     flag = "          persist-credentials: false\n"
     planted = {

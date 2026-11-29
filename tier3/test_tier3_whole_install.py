@@ -1664,40 +1664,6 @@ def _dm209_step(verdict: dict[str, object], stack: str, name: str) -> dict[str, 
     return step
 
 
-def test_tier3_every_image_of_the_blank_is_in_the_list_of_ghcr(tmp_path: Path) -> None:
-    """DM-233: a group with a box takes its images from GHCR, Docker Hub
-    closed -- an image of the blank at ``BLANK_COMMIT`` not in
-    ``tier3/images.txt`` would be a red group far from its cause; here, in
-    group a (Docker Hub open), it is named. Every ``FROM`` of its Dockerfiles
-    and every ``image:`` of its compose files, pinned by digest, is a line of
-    the list; the pair: the blank names some."""
-    import groups
-
-    checkout = _blank(tmp_path)
-    listed = set(groups.images(groups.IMAGES.read_text(encoding="utf-8")))
-    named: set[str] = set()
-    for path in sorted(checkout.rglob("*")):
-        if not path.is_file() or ".git" in path.parts:
-            continue
-        if path.name.startswith("Dockerfile"):
-            for line in path.read_text(encoding="utf-8").splitlines():
-                words = line.split()
-                if (
-                    len(words) >= 2
-                    and words[0].upper() == "FROM"
-                    and "@sha256:" in words[1]
-                ):
-                    named.add(words[1])
-        elif path.suffix in (".yml", ".yaml"):
-            for line in path.read_text(encoding="utf-8").splitlines():
-                text = line.strip()
-                if text.startswith("image:") and "@sha256:" in text:
-                    named.add(text.split(":", 1)[1].strip().strip("'\""))
-    print("DM-233 measure: the images of the blank", sorted(named))
-    assert named, "the blank names no image by its digest: this test proves nothing"
-    assert sorted(named - listed) == [], "images of the blank not in tier3/images.txt"
-
-
 def test_tier3_check_refuses_a_test_service_its_compose_has_not(
     tmp_path: Path,
 ) -> None:
