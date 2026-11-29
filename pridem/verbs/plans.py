@@ -448,9 +448,12 @@ def deploy_plan(
         """``install --restore`` (DM-87): before ``stop_for_migrate`` of an
         entry that migrates, its database alone (``data_up``), its dump into a
         new database (``db_restore``, no point of no return) and in its place
-        (``db_swap``). The dump is ``<entry>.dump`` of the directory; its
-        manifest ``<entry>.json``, when the machine made it -- without one the
-        dump is the old prod's, ``foreign``. None without ``--restore``."""
+        (``db_swap``) -- an entry whose app names no ``DATABASE_URL`` has none:
+        the three steps find it at their ``check`` (the compose is read there,
+        not here) and do nothing, its dump not asked (FIX 2). The dump is
+        ``<entry>.dump`` of the directory; its manifest ``<entry>.json``, when
+        the machine made it -- without one the dump is the old prod's,
+        ``foreign``. None without ``--restore``."""
         stage = stack.stacks[entry]
         if wanted.restore is None or stage.migrate is None or stage.app is None:
             return []

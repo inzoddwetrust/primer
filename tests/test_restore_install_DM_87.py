@@ -89,11 +89,12 @@ def _ctx(runner: FakeRunner) -> StepContext:
 
 def test_a_missing_dump_names_the_files_it_expects(tmp_path: Path) -> None:
     """No ``<entry>.dump`` in the directory: ``restore-missing`` names the
-    file (and its manifest), before any command."""
+    file (and its manifest) -- after the compose is read, to know the entry
+    has a database (FIX 2), and before any other command."""
     blank_box(tmp_path)
     cs = data_compose(tmp_path)
     step = DbRestore(cs, path=tmp_path / "dumps" / "blank.dump", manifest=None, order=9)
-    with FakeRunner() as runner:
+    with FakeRunner(config_call(cs)) as runner:
         try:
             step.check(_ctx(runner))
         except StepFailed as failed:
@@ -215,3 +216,42 @@ def test_a_swap_over_a_new_database_crosses_no_data(tmp_path: Path) -> None:
             StepContext(runner, "command", "test", "x", lambda *_: None, Interrupt())
         )
     assert swap.crossed_data() is True
+
+
+def test_an_entry_with_no_database_url_restores_nothing(tmp_path: Path) -> None:
+    """FIX 2 of part A: an entry that migrates but whose app names no
+    ``DATABASE_URL`` (a service of the blank) has no database -- in ``install
+    --restore`` ``data_up``, ``db_restore`` and ``db_swap`` read the compose,
+    do nothing, ask no dump (no ``restore-missing``), and say ``database:
+    none``. The pair: ``db restore`` (command) on it is red ``no-database-url``
+    as it was."""
+    from test_verbs_data import CONFIG
+
+    blank_box(tmp_path)
+    cs = data_compose(tmp_path)
+    services = dict(CONFIG["services"])  # type: ignore[arg-type]
+    services["app"] = {"environment": {"OTHER": "x"}}
+    without = {**CONFIG, "services": services}
+    missing = tmp_path / "dumps" / "blank.dump"  # no file: its dump is not asked
+    restore = DbRestore(cs, path=missing, manifest=None, order=9)
+    for step in (DataUp(cs), restore, DbSwap(restore, order=10)):
+        with FakeRunner(config_call(cs, without)) as runner:
+            found = step.check(_ctx(runner))
+            assert found.needed is False, step.name
+            assert step.verify(_ctx(runner), found).fact == {
+                "stack": "blank",
+                "database": "none",
+            }, step.name
+    from pridem.steps.data import sha256_of
+
+    missing.parent.mkdir()
+    missing.write_bytes(b"PGDMP\x00")
+    manifest: dict[str, object] = {"sha256": sha256_of(missing)}
+    with FakeRunner(config_call(cs, without)) as runner:
+        command = StepContext(runner, "command", "test", "x", lambda *_: None)
+        try:
+            DbRestore(cs, path=missing, manifest=manifest).check(command)  # type: ignore[arg-type]
+        except StepFailed as failed:
+            assert failed.reason.code == "no-database-url"
+        else:
+            raise AssertionError("db restore of an entry with no database")

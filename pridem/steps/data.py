@@ -167,6 +167,26 @@ def _found(
     return found, image, document
 
 
+NO_DATABASE: dict[str, Json] = {"database": "none"}
+"""The check data of a step of ``install --restore`` on an entry whose app
+names no ``DATABASE_URL``: nothing to restore there (DM-87, the gate's Р4)."""
+
+
+def _database_of(
+    ctx: StepContext, compose: ComposeStack
+) -> tuple[Database, str, dict[str, Json]] | None:
+    """``_found``, and ``None`` for an entry whose app names no
+    ``DATABASE_URL`` -- what the machine counts as a database is that, not
+    ``migrate`` (FIX 2 of DM-87 A: a service of the blank migrates with no
+    ``DATABASE_URL``)."""
+    try:
+        return _found(ctx, compose)
+    except StepFailed as failed:
+        if failed.reason.code == "no-database-url":
+            return None
+        raise
+
+
 def _head(ctx: StepContext, compose: ComposeStack) -> str | None:
     """``alembic current --verbose`` of an entry that migrates, in alembic's
     own form (DM-186, B16); ``None`` -- it does not migrate, or the database
@@ -456,7 +476,10 @@ class DataUp(Step):
         self.compose = compose
 
     def check(self, ctx: StepContext) -> CheckResult:
-        found, _, _ = _found(ctx, self.compose)
+        known = _database_of(ctx, self.compose)
+        if known is None:  # no DATABASE_URL: no database to bring up
+            return CheckResult(False, None, NO_DATABASE)
+        found = known[0]
         data: dict[str, Json] = {"service": found.service}
         if running(ctx, self.compose, [found.service]):
             return CheckResult(False, None, data)
@@ -469,6 +492,8 @@ class DataUp(Step):
         out(ctx, argv, timeout=COMMAND_TIMEOUT_S)
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
+        if check.data == NO_DATABASE:
+            return Verified({"stack": self.compose.entry, **NO_DATABASE})
         service = str(check.data["service"])
         if not running(ctx, self.compose, [service]):
             params: dict[str, Json] = {"stack": self.compose.entry, "service": service}
@@ -529,6 +554,9 @@ class DbRestore(Step):
         dump ``pg_restore`` of the database's image reads -- before anything
         is written."""
         drift = {"stack": self.compose.entry, "path": str(self.path)}
+        known = _database_of(ctx, self.compose) if ctx.mode == "install" else None
+        if ctx.mode == "install" and known is None:  # no DATABASE_URL: no dump
+            return CheckResult(False, None, NO_DATABASE)
         if self.foreign and not self.path.is_file():  # install --restore
             expected = f"{self.path.name} (and {self.path.stem}.json, if the machine's)"
             missing: dict[str, Json] = {
@@ -540,7 +568,7 @@ class DbRestore(Step):
             raise StepFailed("dump-drift", drift)
         if not self.foreign and self.manifest.get("sha256") != sha256_of(self.path):
             raise StepFailed("dump-drift", drift)
-        found, image, _ = _found(ctx, self.compose)
+        found, image, _ = known if known is not None else _found(ctx, self.compose)
         _safe(self.compose, found)
         if self.foreign:  # what pg_restore of this database reads (DM-87)
             _toc(ctx, self.path, image)
@@ -628,6 +656,8 @@ class DbRestore(Step):
             ctx.on_line(Stream.STDERR, line, False)
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
+        if check.data == NO_DATABASE:
+            return Verified({"stack": self.compose.entry, **NO_DATABASE})
         db = self._db(check)
         fact: dict[str, Json] = {
             "stack": self.compose.entry,
@@ -722,7 +752,13 @@ class DbSwap(Step):
         return int(found[0]) if found and found[0].isdigit() else 0
 
     def check(self, ctx: StepContext) -> CheckResult:
-        found, _, _ = _found(ctx, self.compose)
+        if ctx.mode == "install":
+            known = _database_of(ctx, self.compose)
+            if known is None:  # no DATABASE_URL: nothing restored, no swap
+                return CheckResult(False, None, NO_DATABASE)
+            found = known[0]
+        else:
+            found, _, _ = _found(ctx, self.compose)
         _safe(self.compose, found)
         sessions = self._sessions(ctx, found)
         if ctx.mode == "install":  # install --restore: a database just made
@@ -794,6 +830,8 @@ class DbSwap(Step):
             ctx.on_line(Stream.STDERR, line, False)
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
+        if check.data == NO_DATABASE:
+            return Verified({"stack": self.compose.entry, **NO_DATABASE})
         db = self.restore._db(check)
         names = _names(ctx, self.compose, db)
         if db.live not in names or RESTORE_NEW in names:
