@@ -699,16 +699,6 @@ def test_the_images_of_tier3_come_from_ghcr_and_docker_hub_is_closed() -> None:
         "install -y --no-install-recommends $packages"
     )
     assert pull.index("$packages") < pull.index("sudo docker pull")
-    # FIX 2: the name of Docker Hub with the digest, in docker's own store,
-    # after the pull and before the check -- official images under library/
-    ctr = (
-        "sudo ctr -n moby images tag --force "
-        '"ghcr.io/inzoddwetrust/primer-tier3/$name@$digest" "$hub@$digest"'
-    )
-    assert pull.index("sudo docker pull") < pull.index(ctr)
-    assert pull.index(ctr) < pull.index('sudo docker image inspect "$name@$digest"')
-    assert '*) hub="docker.io/library/$name" ;;' in pull
-    assert '*/*) hub="docker.io/$name" ;;' in pull
     assert 'sudo docker image inspect "$name@$digest"' in str(ghcr["run"])
     assert "registry-1.docker.io auth.docker.io" in str(closed["run"])
     names = [str(s.get("name", "")) for s in _steps_of(box)]

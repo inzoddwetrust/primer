@@ -416,15 +416,6 @@ jobs:
             tag=${rest%%@*}
             digest=${image##*@}
             sudo docker pull -q "ghcr.io/inzoddwetrust/primer-tier3/$name@$digest"
-            # the name of Docker Hub with the digest -- what the machine's
-            # pins ask for -- in docker's own store (containerd, namespace
-            # moby): docker tag gives a name with a tag alone (FIX 2: measured,
-            # "No such image" after a tag); an official image is library/
-            case "$name" in
-              */*) hub="docker.io/$name" ;;
-              *) hub="docker.io/library/$name" ;;
-            esac
-            sudo ctr -n moby images tag --force "ghcr.io/inzoddwetrust/primer-tier3/$name@$digest" "$hub@$digest"
             sudo docker tag "ghcr.io/inzoddwetrust/primer-tier3/$name@$digest" "$name:$tag"
             # a measure first, then a gate: the machine takes the image by
             # name and digest -- docker must see it so, from its own store
