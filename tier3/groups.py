@@ -893,7 +893,6 @@ def main(argv: Sequence[str]) -> int:
     parser.add_argument("--modules-of", nargs=3, metavar=("GROUP", "REPORT", "OUT"))
     parser.add_argument("--map-of", nargs=3, metavar=("DIR", "OUT", "COMMIT"))
     parser.add_argument("--images", action="store_true")
-    parser.add_argument("--needs-box", action="store_true")
     parser.add_argument("--full-run", nargs=2, metavar=("RUNS_JSON", "JOBS_DIR"))
     parser.add_argument(
         "--ran-full", nargs=3, metavar=("RUNS_JSON", "JOBS_DIR", "THIS_RUN")
@@ -909,11 +908,6 @@ def main(argv: Sequence[str]) -> int:
         return _modules_of(*args.modules_of)
     if args.map_of:
         return _map_of(*args.map_of)
-    if args.needs_box:
-        # the groups whose box a fixture installs: they take the images from
-        # GHCR with docker installed before the probes (DM-233, FIX)
-        print(json.dumps([group for group in ALL if group in NEEDS_BOX]))
-        return 0
     if args.images:
         print("\n".join(images(IMAGES.read_text(encoding="utf-8"))))
         return 0

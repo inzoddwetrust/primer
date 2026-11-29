@@ -199,17 +199,3 @@ def test_a_line_of_the_images_not_of_its_form_is_refused(text: str) -> None:
 def test_a_comment_and_a_blank_line_are_no_image() -> None:
     line = "nginx:1@sha256:" + "a" * 64
     assert groups.images(f"# a comment\n\n{line}\n") == [line]
-
-
-def test_the_groups_of_a_fixture_take_the_images_from_ghcr(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """DM-233, FIX: ``--needs-box`` -- the groups whose box a fixture installs,
-    in the order of ``ALL``: docker before their probes, the images from
-    GHCR, Docker Hub closed. b and d (their first test installs on a clean
-    runner) and a (no box) are not among them."""
-    assert groups.main(["--needs-box"]) == 0
-    found = json.loads(capsys.readouterr().out)
-    assert found == ["c", "e", "f", "g", "h", "i", "j", "n", "p", "q"]
-    assert not {"a", "b", "d"} & set(found)
-    assert set(found) == set(groups.NEEDS_BOX)

@@ -681,24 +681,8 @@ def test_the_images_of_tier3_come_from_ghcr_and_docker_hub_is_closed() -> None:
     ghcr = _step(box, "the images of tier 3 from GHCR")
     closed = _step(box, "Docker Hub closed for the probes")
     opened = _step(box, "Docker Hub open again")
-    # FIX: the groups whose box a fixture installs -- b and d install docker
-    # by their first test on a clean runner and keep Docker Hub; a keeps it
-    fixture = "contains(fromJSON(needs.plan.outputs.box_by_fixture), matrix.group)"
-    assert ghcr["if"] == closed["if"] == fixture
-    assert opened["if"] == f"always() && {fixture}"
-    plan = _job("plan")
-    outputs = plan["outputs"]
-    assert isinstance(outputs, dict)
-    assert outputs["box_by_fixture"] == "${{ steps.affected.outputs.box_by_fixture }}"
-    [affected] = [s for s in _steps_of(plan) if s.get("id") == "affected"]
-    assert '--needs-box)" >> "$GITHUB_OUTPUT"' in str(affected["run"])
-    # docker as the machine installs it, before the images: its host packages
-    pull = str(ghcr["run"])
-    packages = "from pridem.steps.host import HOST_PACKAGES"
-    assert pull.index(packages) < pull.index(
-        "install -y --no-install-recommends $packages"
-    )
-    assert pull.index("$packages") < pull.index("sudo docker pull")
+    assert ghcr["if"] == closed["if"] == "matrix.group != 'a'"
+    assert opened["if"] == "always() && matrix.group != 'a'"
     assert 'sudo docker image inspect "$name@$digest"' in str(ghcr["run"])
     assert "registry-1.docker.io auth.docker.io" in str(closed["run"])
     names = [str(s.get("name", "")) for s in _steps_of(box)]
