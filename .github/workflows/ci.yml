@@ -22,7 +22,10 @@ defaults:
     shell: bash
 
 jobs:
-  ruff:
+  # One job of every check (DM-233): ruff, mypy, pytest and shellcheck on one
+  # runner -- the account's 20 jobs at once are shared with tier 3 and the CI
+  # of the Panel, and a job of its own for each check cost three of them.
+  checks:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -42,47 +45,7 @@ jobs:
       # requirements.lock as its constraints, so it pins the runtime as above.
       - run: python -m pip install --require-hashes -r requirements-dev.lock
       - run: ruff check . && ruff format --check .
-
-  mypy:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          # the job token stays out of .git/config (DM-82)
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: "3.12"
-      # Runtime exactly as boxes get it: from wheels/ by the lock, with hashes.
-      - run: python -m pip install --no-index --find-links wheels/ --require-hashes -r requirements.lock
-      # The build backend by its lock, with hashes, before the package: the
-      # editable install builds with it, nothing from the index (DM-187, D1).
-      - run: python -m pip install --require-hashes -r requirements-build.lock
-      - run: python -m pip install --no-index --no-deps --no-build-isolation -e .
-      # Dev tools by their lock, with hashes (DM-82): the lock is compiled with
-      # requirements.lock as its constraints, so it pins the runtime as above.
-      - run: python -m pip install --require-hashes -r requirements-dev.lock
       - run: mypy .
-
-  pytest:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          # the job token stays out of .git/config (DM-82)
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: "3.12"
-      # Runtime exactly as boxes get it: from wheels/ by the lock, with hashes.
-      - run: python -m pip install --no-index --find-links wheels/ --require-hashes -r requirements.lock
-      # The build backend by its lock, with hashes, before the package: the
-      # editable install builds with it, nothing from the index (DM-187, D1).
-      - run: python -m pip install --require-hashes -r requirements-build.lock
-      - run: python -m pip install --no-index --no-deps --no-build-isolation -e .
-      # Dev tools by their lock, with hashes (DM-82): the lock is compiled with
-      # requirements.lock as its constraints, so it pins the runtime as above.
-      - run: python -m pip install --require-hashes -r requirements-dev.lock
       # age and sops for the tier 1 tests that decrypt a passport (DM-13): age
       # from apt, sops at the pin of install.sh, checked by its sha256.
       - name: age and sops at the pin of install.sh
@@ -130,14 +93,6 @@ jobs:
         run: |
           python tier3/groups.py --selftest
           python tier3/groups.py
-
-  shellcheck:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          # the job token stays out of .git/config (DM-82)
-          persist-credentials: false
       - run: shellcheck --version
       - name: shellcheck tracked *.sh files
         run: |

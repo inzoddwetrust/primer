@@ -116,13 +116,13 @@ def test_the_table_is_whole_and_its_selftest_catches_each_defect() -> None:
     a cut must keep (``FIRST``, ``LAST``, ``CHAINS``).
 
     Changed by DM-163: a sixteenth group, ``p``, with its install -- the
-    machine updating itself from the Panel."""
+    machine updating itself from the Panel.
+
+    Changed by DM-233: thirteen groups -- k, l, m, o gone, their tests back in
+    the groups they ran in before DM-208, n the two of DM-144 alone, p and q
+    alone; named by equality as before."""
     assert groups.check() == 0
     assert groups.selftest() == 0
     assert len(groups.DEFECTS) == 12
-    assert (
-        set(groups.matrix())
-        == {g for _, g in groups.GROUPS}
-        == set("abcdefghijklmnopq")
-    )
-    assert groups.NEEDS_BOX == set("cefghijklmnopq")  # DM-87: q
+    assert set(groups.matrix()) == {g for _, g in groups.GROUPS} == set("abcdefghijnpq")
+    assert groups.NEEDS_BOX == set("cefghijnpq")

@@ -85,17 +85,21 @@ GROUPS: tuple[tuple[str, str], ...] = (
     # it leaves the box half installed
     ("test_probe_DM_24_sigkill_leaves_the_lock_to_the_grandchild", "a"),
     # b -- the whole install and tests on the box it leaves: the proxy of DM-64,
-    # reinstall, and last a budget of the build cache the box is over (FIX DM-126)
+    # both slots from one package (DM-233: back from l), reinstall, and last a
+    # budget of the build cache the box is over (FIX DM-126)
     ("test_tier3_the_whole_install_of_the_blank", "b"),
     ("test_tier3_the_new_health_of_the_blank_and_its_service", "b"),
     ("test_probe_DM_64_product_reaches_only_its_egress_hosts", "b"),
+    ("test_tier3_both_slots_from_one_brand_package_by_subpath", "b"),
     ("test_tier3_reinstall_keeps_the_persistent_volume", "b"),
     ("test_tier3_gc_trims_the_build_cache_to_the_budget", "b"),
     # c, and every group after d -- an install of their own each, by a fixture
-    # (NEEDS_BOX). c: languages, a stop for migrate and what stands on the head it
+    # (NEEDS_BOX). c: a service of the edition (DM-233: back from n), languages,
+    # a stop for migrate and what stands on the head it
     # leaves the database at -- a dump, its restore half-way, a reset -- then the
     # box registers in a Panel on the loopback, its agent, the Panel away and back
     # (DM-139, DM-141)
+    ("test_tier3_a_service_of_the_edition_goes_up_before_the_product", "c"),
     ("test_tier3_two_instances_with_their_own_languages", "c"),
     ("test_tier3_services_stopped_for_migrate_come_back", "c"),
     ("test_tier3_a_dump_of_the_blank_restores_what_was_in_it", "c"),
@@ -115,33 +119,44 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("test_probe_DM_59_product_gets_the_seams_of_its_service_after_health", "d"),
     ("test_tier3_every_journal_has_its_seq_and_its_end", "d"),
     ("test_tier3_doctor_is_empty_with_the_apt_timers_on", "d"),
-    # e -- the build mode of packages without its longest test (m); last a stream
-    # through a path of a route (DM-147)
+    # e -- the build mode of packages with the build mode of the blank (DM-233:
+    # back from m), a command of the Panel's queue and a busy box that names it
+    # (DM-138, DM-233: out of o); last a stream through a path of a route (DM-147)
+    ("test_tier3_build_mode_of_the_blank", "e"),
     (
         "test_tier3_optional_build_slot_without_a_package_serves_the_repository_s_front",
         "e",
     ),
+    ("test_tier3_a_command_runs_and_a_busy_box_names_it", "e"),
     ("test_tier3_a_skin_built_into_a_frontend_built_from_the_root", "e"),
     ("test_probe_DM_147_sse_arrives_in_parts_through_the_path", "e"),
-    # f -- options, a point; last the state of the box with its lock held (DM-136)
+    # f -- options, derive with no network (DM-233: back from o), a point; last
+    # the state of the box with its lock held (DM-136)
     ("test_tier3_an_option_off_is_the_literal_and_on_the_value", "f"),
+    ("test_tier3_product_derive_reaches_nothing", "f"),
     ("test_tier3_only_the_declared_consumer_reaches_a_point", "f"),
     ("test_tier3_state_of_the_box_with_its_lock_held", "f"),
-    # g -- runtime packages, the project's verbs, logs and a session; last a
-    # command plan that prints no secret of the box (DM-183)
+    # g -- runtime packages, a job on every deploy (DM-233: back from k), the
+    # project's verbs, logs and a session; last a command plan that prints no
+    # secret of the box (DM-183)
     ("test_probe_DM_58_skin_version_switch_needs_no_rebuild", "g"),
+    ("test_tier3_a_job_runs_before_its_dependent_on_every_deploy", "g"),
     ("test_tier3_a_project_verb_runs_in_its_service", "g"),
     ("test_tier3_logs_restart_stop_start_and_a_read_only_session", "g"),
     ("test_tier3_a_command_plan_prints_no_secret_of_the_box", "g"),
-    # h -- seeds, a verb on a job and a seam, gc of dangling images (DM-207), a
-    # privileged service behind a profile (DM-182), then destroy and destroy --all
+    # h -- a failed job on the repeat (DM-126, DM-233: back from n), seeds, a verb
+    # on a job and a seam, gc of dangling images (DM-207), a privileged service
+    # behind a profile (DM-182), then destroy and destroy --all
+    ("test_tier3_a_failed_job_runs_on_the_repeat", "h"),  # DM-126
     ("test_tier3_seed_resets_run_the_products_commands", "h"),  # DM-133
     ("test_tier3_a_verb_on_a_job_of_another_entry_and_a_seam_from_asked", "h"),
     ("test_tier3_gc_removes_a_dangling_image_and_measures_the_cache_in_bytes", "h"),
     ("test_tier3_a_privileged_service_behind_a_profile_never_comes_up", "h"),
     ("test_tier3_destroy_takes_the_blank_off_the_box", "h"),
     ("test_tier3_destroy_all_wipes_the_persistent_volume", "h"),
-    # i -- alembic, a point of the product, then what nginx serves (DM-185)
+    # i -- the types (DM-63, DM-233: back from l), alembic, a point of the
+    # product, then what nginx serves (DM-185)
+    ("test_tier3_types_are_made_by_the_products_commands", "i"),  # DM-63
     ("test_tier3_alembic_runs_with_the_apps_environment", "i"),  # DM-124
     ("test_tier3_a_service_takes_a_point_of_the_product", "i"),  # DM-23
     ("test_probe_DM_185_served_is_the_file_after_renew", "i"),
@@ -157,34 +172,21 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("test_probe_DM_143_one_command_installs_registers_and_runs_the_agent", "j"),
     ("test_probe_DM_143_the_agent_service_survives_a_restart", "j"),
     ("test_probe_DM_143_a_used_token_is_refused", "j"),
-    # k -- a job on every deploy: the longest test of tier 3, alone (DM-208)
-    ("test_tier3_a_job_runs_before_its_dependent_on_every_deploy", "k"),
-    # l -- both slots from one package, then the types (DM-63), the second longest
-    ("test_tier3_both_slots_from_one_brand_package_by_subpath", "l"),
-    ("test_tier3_types_are_made_by_the_products_commands", "l"),  # DM-63
-    # m -- the build mode of the blank (DM-61), the third longest, alone
-    ("test_tier3_build_mode_of_the_blank", "m"),
-    # n -- a service of the edition, then a failed job on the repeat (DM-126)
-    ("test_tier3_a_service_of_the_edition_goes_up_before_the_product", "n"),
-    ("test_tier3_a_failed_job_runs_on_the_repeat", "n"),  # DM-126
-    # the last of n: the agent's checks with their planted defects, the Panel
-    # away in the middle of a run (DM-144)
+    # n -- the agent's checks with their planted defects, the Panel away in the
+    # middle of a run (DM-144): after every last test in the files, a group of
+    # its own (DM-233) -- the box it registers is no box for DM-163
     ("test_probe_DM_144_a_planted_defect_reddens_the_agent_s_checks", "n"),
     ("test_probe_DM_144_the_panel_away_in_the_middle_of_a_run", "n"),
-    # o -- derive with no network, then a command of the Panel's queue and a busy
-    # box that names it (DM-138)
-    ("test_tier3_product_derive_reaches_nothing", "o"),
-    ("test_tier3_a_command_runs_and_a_busy_box_names_it", "o"),
     # the machine updates itself from the Panel (DM-163): a release made in the
     # run, the agent a service -- a group of its own
     ("test_probe_DM_163_self_update_from_the_panel", "p"),
-    # install --restore: a dump of the old schema, migrate, the data (DM-87 A)
+    # install --restore: a dump of the old schema, migrate, the data (DM-87 A);
+    # alone (DM-233): the box it leaves is restored from a dump, and its file
+    # (test_tier3_restore.py) prepares a box of its own
     ("test_probe_DM_87_an_old_schema_restores_and_migrates", "q"),
 )
 
-NEEDS_BOX = frozenset(
-    {"c", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q"}
-)
+NEEDS_BOX = frozenset({"c", "e", "f", "g", "h", "i", "j", "n", "p", "q"})
 """Groups whose tests need the blank installed by a fixture first."""
 
 FIRST: tuple[str, ...] = (
@@ -312,26 +314,14 @@ def test_functions(directory: Path = HERE) -> list[str]:
     return out
 
 
-ALL = (
-    "a",
-    "b",
-    "c",
-    "d",
-    "e",
-    "f",
-    "g",
-    "h",
-    "i",
-    "j",
-    "k",
-    "l",
-    "m",
-    "n",
-    "o",
-    "p",
-    "q",
-)
+ALL = ("a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "n", "p", "q")
 """Every group: the jobs of a full run of tier 3."""
+
+FULL_EVENTS = ("push", "workflow_dispatch", "schedule")
+"""The events of a run of tier 3 the gate of a release takes, when it ran
+every group: a push of every group (the release's commit is one), a run by
+hand, the nightly run (DM-233) -- each of the commit it ran on. A pull
+request's run is never one: it has no secrets, DM-10 does not run there."""
 
 PLANNED = "${{ fromJSON(needs.plan.outputs.groups) }}"
 """``jobs.box.strategy.matrix.group`` of ``tier3.yml``: the groups ``plan``
@@ -393,9 +383,10 @@ def full_run(
     jobs: Mapping[int, Sequence[Mapping[str, object]]],
 ) -> tuple[bool, str]:
     """The gate of a release (DM-125): of the runs of tier 3 on the commit --
-    by a push or by hand -- those that ran every group; the newest of them
-    must have ended green. A run of some groups is never a release's; a red
-    full run after a green one refuses, as the newest run did before."""
+    of ``FULL_EVENTS`` (the nightly one since DM-233) -- those that ran every
+    group; the newest of them must have ended green. A run of some groups is
+    never a release's; a red full run after a green one refuses, as the newest
+    run did before."""
 
     def number(run: Mapping[str, object]) -> int:
         value = run.get("run_number")
@@ -409,11 +400,7 @@ def full_run(
         }
         return all(f"box ({group})" in names for group in ALL)
 
-    found = [
-        run
-        for run in runs
-        if run.get("event") in ("push", "workflow_dispatch") and full(run)
-    ]
+    found = [run for run in runs if run.get("event") in FULL_EVENTS and full(run)]
     if not found:
         return False, "has no run of every group on this commit"
     last = max(found, key=number)
@@ -509,6 +496,31 @@ def problems(
     out += [f"group {g}: no job in tier3.yml" for g in sorted(named - set(jobs))]
     out += [f"job {g}: no test in tier3/groups.py" for g in jobs if g not in named]
     return out + stands(tests, groups, tables or (FIRST, LAST, CHAINS))
+
+
+def ran_full(
+    runs: Sequence[Mapping[str, object]],
+    jobs: Mapping[int, Sequence[Mapping[str, object]]],
+    this_run: int,
+) -> bool:
+    """Whether the commit has a full run already -- of ``FULL_EVENTS``, every
+    group, ended (green or red), not ``this_run``: the nightly run goes only
+    when the head of ``main`` moved since one (DM-233). A run still going, or
+    cancelled before its groups, is none."""
+    for run in runs:
+        if run.get("id") == this_run or run.get("event") not in FULL_EVENTS:
+            continue
+        if run.get("status") != "completed":
+            continue
+        run_id = run.get("id")
+        names = {
+            str(job.get("name"))
+            for job in (jobs.get(run_id, ()) if isinstance(run_id, int) else ())
+            if job.get("conclusion") in ("success", "failure")
+        }
+        if all(f"box ({group})" in names for group in ALL):
+            return True
+    return False
 
 
 def check() -> int:
@@ -657,6 +669,18 @@ def _full_run(runs_json: str, jobs_dir: str) -> int:
     return 0
 
 
+def _ran_full(runs_json: str, jobs_dir: str, this_run: str) -> int:
+    """The nightly run's question (``tier3.yml`` ``plan``): prints ``true``
+    when the commit has a full run already, else ``false``."""
+    runs = json.loads(Path(runs_json).read_text())["workflow_runs"]
+    jobs = {
+        int(path.stem): json.loads(path.read_text())["jobs"]
+        for path in Path(jobs_dir).glob("*.json")
+    }
+    print("true" if ran_full(runs, jobs, int(this_run)) else "false")
+    return 0
+
+
 def main(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(prog="python tier3/groups.py")
     parser.add_argument("--selftest", action="store_true")
@@ -664,9 +688,14 @@ def main(argv: Sequence[str]) -> int:
         "--affected", nargs="?", const="", default=None, metavar="PATHS"
     )
     parser.add_argument("--full-run", nargs=2, metavar=("RUNS_JSON", "JOBS_DIR"))
+    parser.add_argument(
+        "--ran-full", nargs=3, metavar=("RUNS_JSON", "JOBS_DIR", "THIS_RUN")
+    )
     args = parser.parse_args(argv)
     if args.full_run:
         return _full_run(*args.full_run)
+    if args.ran_full:
+        return _ran_full(*args.ran_full)
     if args.affected is not None:
         return _affected(args.affected or None)
     return selftest() if args.selftest else check()

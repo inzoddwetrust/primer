@@ -324,7 +324,10 @@ def test_probe_DM_41_ci_runs_on_locked_versions() -> None:
     backend by ``requirements-build.lock`` with hashes -- an editable install
     with build isolation fetched ``flit_core`` from the index, unpinned
     (measured). What the probe holds is the same: every install by a lock
-    with hashes or with no dependencies; the literal of the step changed."""
+    with hashes or with no dependencies; the literal of the step changed.
+
+    Changed by DM-233: ci.yml is one job -- exactly one job of steps to check
+    (was at least three)."""
     files = {f.name: f.read_text() for f in sorted(WORKFLOWS.glob("*.yml"))}
     # the pair: every workflow installs packages, and each passes -- tag.yml
     # since DM-187 (the guard of a pushed tag)
@@ -332,7 +335,7 @@ def test_probe_DM_41_ci_runs_on_locked_versions() -> None:
     for name, workflow in files.items():
         assert ci_problems(workflow) == [], name
     text = CI.read_text()
-    assert len(_steps(yaml.safe_load(text))) >= 3
+    assert len(_steps(yaml.safe_load(text))) == 1
 
     plants = {
         "no hashes": text.replace(" --require-hashes", "", 1),
@@ -502,15 +505,18 @@ def test_no_checkout_keeps_the_job_token() -> None:
     ``.git/config``, where every later step could read it.
 
     Changed by DM-125: tier 3 has a second checkout, in the job plan that maps the
-    push's files to groups; every checkout keeps no token, as before."""
+    push's files to groups; every checkout keeps no token, as before.
+
+    Changed by DM-233: ci.yml is one job -- one checkout of its own, six in
+    all."""
     total = 0
     for file in sorted(WORKFLOWS.glob("*.yml")):
         count, problems = checkout_problems(file.read_text())
         assert problems == [], file.name
         total += count
-    # the pair: ci 4, release 2, tag 1 (DM-187: the guard of a pushed tag),
-    # tier3 2 (plan, box)
-    assert total == 9
+    # the pair: ci 1 (DM-233), release 2, tag 1 (DM-187: the guard of a pushed
+    # tag), tier3 2 (plan, box)
+    assert total == 6
     text = CI.read_text()
     flag = "          persist-credentials: false\n"
     planted = {

@@ -549,3 +549,92 @@ def test_a_pull_request_leaves_out_only_the_probe_with_the_key() -> None:
     for label, defect in planted.items():
         assert defect != text, label
         assert deselect_problems(defect) != [], label
+
+
+def concurrency_problems(text: str) -> list[str]:
+    """What breaks "one run of tier 3 at a time, none cancelled" (DM-233)."""
+    document = _document(text)
+    found: list[str] = []
+    group = document.get("concurrency")
+    if not isinstance(group, dict) or group.get("group") != "tier3":
+        found.append("no one concurrency group of the workflow")
+    elif group.get("cancel-in-progress") not in (None, False):
+        found.append("a run in progress is cancelled")
+    jobs = document["jobs"]
+    assert isinstance(jobs, dict)
+    for name, job in jobs.items():
+        if isinstance(job, dict) and "concurrency" in job:
+            found.append(f"job {name} has a concurrency of its own")
+    return found
+
+
+def test_tier3_runs_one_at_a_time_and_cancels_none() -> None:
+    """DM-233: one concurrency group on the whole of ``tier3.yml``, no
+    ``cancel-in-progress`` -- two runs of tier 3 never at once (26 jobs, over
+    the account's 20), and no run in progress cancelled: a full run is what
+    the gate of a release waits for. Planted: no group, a group of the event,
+    cancel on push, cancel always, a group on a job."""
+    tier3 = _text("tier3.yml")
+    assert concurrency_problems(tier3) == []
+    planted = {
+        "no group": tier3.replace("concurrency:\n  group: tier3\n", ""),
+        "a group of the event": tier3.replace(
+            "  group: tier3\n", "  group: tier3-${{ github.event_name }}\n"
+        ),
+        "cancel on push": tier3.replace(
+            "  group: tier3\n",
+            "  group: tier3\n"
+            "  cancel-in-progress: ${{ github.event_name == 'push' }}\n",
+        ),
+        "cancel always": tier3.replace(
+            "  group: tier3\n", "  group: tier3\n  cancel-in-progress: true\n"
+        ),
+        "a group on a job": tier3.replace(
+            "  plan:\n    name: plan\n",
+            "  plan:\n    name: plan\n    concurrency: plan\n",
+        ),
+    }
+    for label, defect in planted.items():
+        assert defect != tier3, label
+        assert concurrency_problems(defect) != [], label
+
+
+def test_tier3_runs_each_night_and_asks_whether_its_commit_ran_in_full() -> None:
+    """DM-233: ``schedule`` at 02:00 UTC; the plan of the nightly run asks the
+    runs of its commit (``--ran-full``, the job token, ``actions: read``) and
+    runs no group when one ran in full; a push still runs its groups."""
+    document = _document(_text("tier3.yml"))
+    assert _triggers(_text("tier3.yml"))["schedule"] == [{"cron": "0 2 * * *"}]
+    jobs = document["jobs"]
+    assert isinstance(jobs, dict)
+    plan = jobs["plan"]
+    assert plan["permissions"] == {"contents": "read", "actions": "read"}
+    [step] = [s for s in plan["steps"] if s.get("id") == "affected"]
+    run = step["run"]
+    assert 'if [ "$GITHUB_EVENT_NAME" = schedule ]; then' in run
+    assert (
+        '--ran-full "$RUNNER_TEMP/runs.json" "$RUNNER_TEMP/jobs" "$GITHUB_RUN_ID"'
+        in run
+    )
+    assert 'echo "groups=[]" >> "$GITHUB_OUTPUT"' in run
+    token = "${{ github.token }}"  # noqa: S105 -- the job token, no secret
+    assert step["env"]["GH_TOKEN"] == token
+    # the pair: the job of the groups runs only when the plan gives some
+    assert jobs["box"]["if"] == "needs.plan.outputs.groups != '[]'"
+
+
+def test_ci_is_one_job_of_every_check() -> None:
+    """DM-233: ``ci.yml`` -- one job, ruff, mypy, pytest and shellcheck in it:
+    one job of the account's 20, not four."""
+    document = _document(_text("ci.yml"))
+    jobs = document["jobs"]
+    assert isinstance(jobs, dict) and list(jobs) == ["checks"]
+    lines = _check_lines(jobs["checks"])
+    for check in (
+        "ruff check . && ruff format --check .",
+        "mypy .",
+        "pytest",
+        "git ls-files -z '*.sh' | xargs -0 shellcheck",
+        "python tier3/groups.py --selftest",
+    ):
+        assert check in lines, check

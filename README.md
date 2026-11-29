@@ -93,15 +93,17 @@ echo "pip-tools==7.6.2" | /tmp/locks/bin/pip-compile --generate-hashes --allow-u
 ```
 
 CI runs on every push to `main` (`.github/workflows/ci.yml`, `ubuntu-24.04`,
-Python 3.12) as four jobs: `ruff` (lint and format check), `mypy` and `pytest`,
-each after the same recipe, and `shellcheck` over the tracked `*.sh` files; the
-`pytest` job installs `age` and `sops` by the pin of `install.sh` first.
-Actions are pinned by commit SHA. The workflow can also be started manually with
-the `planted` input, which plants a failure in the `pytest` job; that run must
-be red.
+Python 3.12) as one job, `checks`: `ruff` (lint and format check), `mypy`,
+`pytest` -- after `age` and `sops` by the pin of `install.sh` -- and
+`shellcheck` over the tracked `*.sh` files. Actions are pinned by commit SHA.
+The workflow can also be started manually with the `planted` input, which
+plants a failure in `pytest`; that run must be red.
 
-Tier 3 (`.github/workflows/tier3.yml`) runs on every push to `main` too: the
-`ubuntu-24.04` runner is a single-use box. Docker and Python outside the system
+Tier 3 (`.github/workflows/tier3.yml`) runs on every push to `main` too, the
+groups the push's files touch (`tier3/groups.py`, `affected`); every group runs
+by hand (Run workflow) and each night at 02:00 UTC when the head of `main`
+moved since its last full run. One run of tier 3 at a time, none cancelled.
+The `ubuntu-24.04` runner is a single-use box. Docker and Python outside the system
 one are removed first; the wheel is built from the pinned backend
 (`requirements-build.lock`); `install.sh` gets this run's pins -- the pushed
 commit under a temporary tag `v{__version__}` in a local bare clone, the wheel

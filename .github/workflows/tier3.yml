@@ -33,17 +33,19 @@ name: tier3
 # clean runner of its own, with the whole preparation of the box; a group
 # that needs the blank installed gets it from a fixture. A red group does not
 # stop the others (fail-fast: false): one red hides no state of another. Tier
-# 3 is green when every group is. A run lasts as long as its longest group: the
-# groups are cut so that none takes more than 10 minutes by the sum of the
-# worst its preparation, its install and its tests took in three full runs
-# (DM-208: fifteen groups, each install-bound group with its own install).
+# 3 is green when every group is. A run lasts as long as its longest group.
+# Thirteen groups (DM-233): as few as the tests that leave a box no other test
+# may stand on (tier3/groups.py, LAST) allow -- the jobs at once are the
+# account's 20, shared with CI and the Panel's; the longest about 18 minutes by
+# the sum of the worst its preparation, install and tests took.
 
 # A push runs the groups its files touch (DM-125): the job plan maps the files
 # between the push's before and its commit to groups (tier3/groups.py,
 # affected) -- a file of tier 3 to its groups, the machine and the box's
 # preparation and every unknown path to all, tier 1 and documents to none. A
-# pull request and a run by hand (Run workflow) run every group. A release
-# takes only a run where every group ran green (release.yml, full_run).
+# pull request, a run by hand (Run workflow) and the nightly run run every
+# group. A release takes only a run where every group ran green (release.yml,
+# full_run): a push of every group, a run by hand, the nightly run.
 
 # Between runs two caches, none of them the box's state: pip's downloads for
 # the venvs of the build and of the probes (by the hash of their locks), and
@@ -58,9 +60,21 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  # A full run each night when the head of main moved since its last full run
+  # (DM-233): a push runs only the groups its files touch, so a group no push
+  # touched still runs once a day; the gate of a release takes it too.
+  schedule:
+    - cron: "0 2 * * *"
 
 permissions:
   contents: read
+
+# One run of tier 3 at a time, of any event (DM-233): two runs at once are 26
+# jobs, over the account's 20. No run in progress is ever cancelled -- a full
+# run is what the gate of a release waits for; one run waits, and a newer run
+# takes its place (of a train of pushes the last one runs).
+concurrency:
+  group: tier3
 
 defaults:
   run:
@@ -70,6 +84,8 @@ jobs:
   plan:
     name: plan
     runs-on: ubuntu-24.04
+    # actions: read -- the nightly run asks whether its commit ran in full
+    permissions: {contents: read, actions: read}
     outputs:
       groups: ${{ steps.affected.outputs.groups }}
     defaults: {run: {working-directory: "${{ github.workspace }}"}}
@@ -81,9 +97,25 @@ jobs:
       - id: affected
         env:
           BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          # the files of the push; a pull request, a run by hand, a first push
-          # or a before not in the clone: every group (no file list)
+          # the nightly run: every group, unless the commit has a full run
+          # already -- then none (the head did not move)
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/tier3.yml/runs?head_sha=$GITHUB_SHA&per_page=100" > "$RUNNER_TEMP/runs.json"
+            mkdir -p "$RUNNER_TEMP/jobs"
+            for id in $(python3 -c 'import json, sys; print(" ".join(str(r["id"]) for r in json.load(open(sys.argv[1]))["workflow_runs"]))' "$RUNNER_TEMP/runs.json"); do
+              gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?per_page=100" > "$RUNNER_TEMP/jobs/$id.json"
+            done
+            ran=$(python3 "$GITHUB_WORKSPACE/tier3/groups.py" --ran-full "$RUNNER_TEMP/runs.json" "$RUNNER_TEMP/jobs" "$GITHUB_RUN_ID")
+            if [ "$ran" = true ]; then
+              echo "groups=[]" >> "$GITHUB_OUTPUT"
+              echo "the nightly run: $GITHUB_SHA ran in full already -- no group"
+              exit 0
+            fi
+          fi
+          # the files of the push; a pull request, a run by hand, the nightly
+          # run, a first push or a before not in the clone: every group
           if [ "$GITHUB_EVENT_NAME" = push ] && git rev-parse --verify --quiet "$BEFORE^{commit}"; then
             git diff --name-only "$BEFORE" "$GITHUB_SHA" > "$RUNNER_TEMP/paths"
             groups=$(python3 "$GITHUB_WORKSPACE/tier3/groups.py" --affected "$RUNNER_TEMP/paths")
@@ -261,6 +293,8 @@ jobs:
         if: ${{ !(github.ref == 'refs/heads/main' && github.event_name != 'pull_request') }}
         run: |
           echo "docker hub: anonymous -- a pull request or a run off main has no secrets (DM-82, DM-187)"
+      - name: the start of the measure of image pulls (DM-233)
+        run: date -u +%s > "$RUNNER_TEMP/pulls-since"
       - name: tier 3 probes
         env:
           TIER3_GROUP: ${{ matrix.group }}
@@ -273,6 +307,24 @@ jobs:
             deselect=(-k "not test_probe_DM_10_blank_is_fetched_by_ref_over_ssh")
           fi
           sudo --preserve-env=PRIMER_DEPLOY_KEY_FILE,PRIMER_GITHUB_API_HEADER_FILE /tmp/t3/bin/python -m pytest -q -p no:cacheprovider --durations=0 --rootdir "$GITHUB_WORKSPACE" --tier3-group "$TIER3_GROUP" "${deselect[@]}" "$GITHUB_WORKSPACE/tier3"
+      - name: image pulls of the group (DM-233, a measure)
+        if: always()
+        continue-on-error: true
+        run: |
+          # A measure, never a gate: every pull the daemon remembers since the
+          # probes began -- the image and how many times -- and the lines of
+          # the daemon's journal that name a pull (a restart of the daemon
+          # empties its memory of events; the journal keeps them).
+          since=$(cat "$RUNNER_TEMP/pulls-since")
+          until=$(date -u +%s)
+          if command -v docker > /dev/null; then
+            sudo docker events --since "$since" --until "$until" --filter type=image --filter event=pull --format '{{.Actor.ID}}' > "$RUNNER_TEMP/pulls" || echo "docker events: no answer"
+            echo "image pulls of group $TIER3_GROUP by the daemon's events: $(wc -l < "$RUNNER_TEMP/pulls")"
+            sort "$RUNNER_TEMP/pulls" | uniq -c | sort -rn
+          fi
+          sudo journalctl --since "@$since" --until "@$until" -u docker -u containerd --no-pager -o cat | grep -i 'pull' | head -200 || echo "journal: no line of a pull"
+        env:
+          TIER3_GROUP: ${{ matrix.group }}
       - name: docker hub, the pull limit after the probes (DM-164)
         if: always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         continue-on-error: true

@@ -100,6 +100,17 @@ jobs:
           python tier3/groups.py --selftest
           python tier3/groups.py
       - run: shellcheck install.sh
+      # every check of ci.yml (DM-233: ci is one job, its shellcheck with it)
+      - run: shellcheck --version
+      - name: shellcheck tracked *.sh files
+        run: |
+          count=$(git ls-files '*.sh' | wc -l)
+          if [ "$count" -eq 0 ]; then
+            echo "shellcheck: 0 tracked *.sh files, nothing to check"
+          else
+            echo "shellcheck: checking $count tracked *.sh file(s)"
+            git ls-files -z '*.sh' | xargs -0 shellcheck
+          fi
 
   release:
     needs: tier1

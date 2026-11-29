@@ -78,9 +78,11 @@ def test_every_pytest_job_has_age_and_sops_by_the_pin() -> None:
 
 
 def _tools_last(text: str) -> str:
-    """``text`` with the tools step of job ``pytest`` moved after ``pytest``."""
+    """``text`` with the tools step of the job of pytest moved after
+    ``pytest``. Changed by DM-233: the job is ``checks``, every check of CI in
+    one job."""
     document = yaml.safe_load(text)
-    steps = document["jobs"]["pytest"]["steps"]
+    steps = document["jobs"]["checks"]["steps"]
     [tools] = [s for s in steps if str(s.get("name", "")).startswith("age and sops")]
     steps.remove(tools)
     steps.append(tools)

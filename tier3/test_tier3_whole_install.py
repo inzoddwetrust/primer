@@ -5693,7 +5693,7 @@ echo "update exit: $?"
 def test_tier3_a_command_runs_and_a_busy_box_names_it(
     tmp_path: Path, mirror: Path
 ) -> None:
-    """DM-138, in group ``o`` (DM-208: out of ``d``), on the box the test
+    """DM-138, in group ``e`` (DM-233: out of ``o``), on the box the test
     before it left: ``pridem --json --command c-138 update`` -- the
     call of the agent -- waits in ``fetch_root`` on a git hook. Meanwhile
     ``pridem --json --command c-139 status`` is refused: exit 1, on stdout

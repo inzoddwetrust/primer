@@ -128,12 +128,18 @@ def test_a_full_run_of_the_new_groups_is_a_release() -> None:
     Changed by DM-208: fifteen groups -- a run without one of k, l, m, n, o is
     not a release either; a full run of the ten groups of before is none.
 
-    Changed by DM-163: sixteen -- a run without p is not a release."""
-    assert ALL == list("abcdefghijklmnopq")  # DM-87: group q
+    Changed by DM-163: sixteen -- a run without p is not a release.
+
+    Changed by DM-233: thirteen -- a run without any one of them is not a
+    release; a run of the seventeen groups of before held every one of
+    these, and is one."""
+    assert ALL == list("abcdefghijnpq")
     full = _run(1, 10)
     assert groups.full_run([full], {1: _jobs(*ALL)})[0] is True
     assert groups.full_run([full], {1: _jobs(*"abcdefghij")})[0] is False
-    for missing in ("g", "h", "i", "j", "k", "l", "m", "n", "o", "p"):
+    before = _jobs(*"abcdefghijklmnopq")
+    assert groups.full_run([full], {1: before})[0] is True  # every one of these ran
+    for missing in ALL:
         some = [group for group in ALL if group != missing]
         assert groups.full_run([full], {1: _jobs(*some)})[0] is False, missing
 
@@ -263,10 +269,62 @@ def test_every_part_of_an_installed_group_installs_its_box() -> None:
 
     Changed by DM-208: the five groups cut out of them and of b and d (k, l,
     m, n, o) are too; b and d, and only they, start with the install of their
-    first test (``FIRST``), and a has none. Changed by DM-163: p too."""
-    assert set("cefghijklmnopq") == groups.NEEDS_BOX  # DM-87: q
+    first test (``FIRST``), and a has none. Changed by DM-163: p too. Changed
+    by DM-233: thirteen groups -- every one but a, b, d installs by its fixture."""
+    assert set("cefghijnpq") == groups.NEEDS_BOX
     assert {"a", "b", "d"}.isdisjoint(groups.NEEDS_BOX)
     group = dict(groups.GROUPS)
     assert {group[first] for first in groups.FIRST} == {"b", "d"}
     # every group is one of the three kinds: a, its own install, a fixture's
     assert set(groups.ALL) == {"a"} | {"b", "d"} | groups.NEEDS_BOX
+
+
+def test_the_gate_takes_a_full_run_of_the_night_and_no_pull_request() -> None:
+    """DM-233: a full run of the nightly ``schedule`` is the gate's as a push's
+    or a run by hand is -- every group, the newest green; a pull request's
+    full run never is (no secrets, DM-10 not run). The pair: the same jobs by
+    ``schedule`` pass, by ``pull_request`` they do not."""
+    assert groups.FULL_EVENTS == ("push", "workflow_dispatch", "schedule")
+    for event in ("push", "workflow_dispatch", "schedule"):
+        run = _run(1, 10, event=event)
+        assert groups.full_run([run], {1: _jobs(*ALL)})[0] is True, event
+    pull = _run(1, 10, event="pull_request")
+    assert groups.full_run([pull], {1: _jobs(*ALL)}) == (
+        False,
+        "has no run of every group on this commit",
+    )
+    # the newest full run decides, of whichever event: a red night after a
+    # green push refuses
+    green, red = _run(1, 10), _run(2, 11, event="schedule", ok=False)
+    jobs = {1: _jobs(*ALL), 2: _jobs(*ALL, red="c")}
+    assert groups.full_run([green, red], jobs)[0] is False
+
+
+def _ran(
+    run_id: int, event: str = "push", status: str = "completed"
+) -> dict[str, object]:
+    return {**_run(run_id, run_id, event=event), "status": status}
+
+
+def test_the_night_runs_only_when_the_head_moved() -> None:
+    """DM-233: the nightly run asks whether its commit ran in full already --
+    an ended run of ``FULL_EVENTS`` with every group, green or red, not the
+    night's own run. Then it runs no group. Twins: a run still going, a run
+    of some groups, a pull request's, the night's own -- each is none, and
+    the night runs. The pair: a full push of the commit is one."""
+    full = _jobs(*ALL)
+    assert groups.ran_full([_ran(1)], {1: full}, this_run=9) is True
+    red = _jobs(*ALL, red="e")
+    assert groups.ran_full([_ran(1, "schedule")], {1: red}, this_run=9) is True
+    assert groups.ran_full([_ran(1, "workflow_dispatch")], {1: full}, this_run=9)
+    nights_own = [_ran(9, "schedule", status="in_progress")]
+    assert groups.ran_full(nights_own, {9: full}, this_run=9) is False
+    assert groups.ran_full([_ran(1)], {1: full}, this_run=1) is False
+    going = [_ran(1, status="in_progress")]
+    assert groups.ran_full(going, {1: full}, this_run=9) is False
+    some = _jobs(*[g for g in ALL if g != "q"])
+    assert groups.ran_full([_ran(1)], {1: some}, this_run=9) is False
+    assert groups.ran_full([_ran(1, "pull_request")], {1: full}, this_run=9) is False
+    cancelled = [{"name": f"box ({g})", "conclusion": "cancelled"} for g in ALL]
+    assert groups.ran_full([_ran(1)], {1: cancelled}, this_run=9) is False
+    assert groups.ran_full([], {}, this_run=9) is False
