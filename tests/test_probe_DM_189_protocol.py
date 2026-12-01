@@ -35,14 +35,15 @@ from pridem.steps.identity import Answer
 TOKEN = "Tq3x0f9WmJr2bKcLz8vN1pYhA5sDuE7gR4tI6oPqVwX"  # noqa: S105 -- a test value
 ASKED = {
     "token": TOKEN,
-    "server_name": "velo-dev",
-    "role": "test",
-    "product_repo": "git@github.com:a/velo.git",
     "machine_version": "0.1.9",
     "box_key_public": "AAAA",
+    "age_key_public": "age1lnd9qkxjp5mu39s96ddlksq2qs7f36jnxc0hyanulcmx6fnnv4zs6u9dad",
 }
+"""Changed by DM-241, on the dispatcher's word 30.11: a registration carries
+no passport's name, role or product; it carries the age key's public half."""
 ANSWER = {
     "box_id": "box-1",
+    "server_name": "velo-dev",
     "agent_url": "https://api.primer.team/agent/v1/",
     "heartbeat_s": 30,
     "full_state_s": 300,
@@ -62,10 +63,10 @@ def test_probe_DM_189_the_token_is_never_printed() -> None:
     assert json.loads(wire)["token"] == TOKEN
     assert RegisterRequest.model_validate_json(wire) == asked
     spoiled = [
-        {k: v for k, v in ASKED.items() if k != "role"},  # a field missing
-        {**ASKED, "role": "staging"},  # a value of another form
+        {k: v for k, v in ASKED.items() if k != "age_key_public"},  # missing
+        {**ASKED, "age_key_public": "age1"},  # a value of another form
         {**ASKED, "unknown": 1},  # a field the model does not know
-        {**ASKED, "server_name": None},  # an explicit null
+        {**ASKED, "machine_version": None},  # an explicit null
         {**ASKED, "token": TOKEN[:15]},  # the token itself too short
     ]
     for body in spoiled:

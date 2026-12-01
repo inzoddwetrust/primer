@@ -310,12 +310,14 @@ def test_every_code_of_every_step_is_a_local_code_with_its_class_s_name() -> Non
     """R2-E9 and R2-E16, the class: every code a step class gives is by
     ``LOCAL_CODE`` (``not-ubuntu-24.04`` was not: ``preflight`` died making it),
     and the key steps give theirs by the class's own name -- the report's
-    catalog has ``deploy_key:*`` and ``ops_key:*``."""
+    catalog has ``deploy_key:*`` and ``write_key:*``. Changed by DM-241, on
+    the dispatcher's word 30.11: ``ops_key`` is gone with the ops repository;
+    ``write_key`` is the other key class with a name of its own."""
     catalog = machine_catalog()
     steps = {key for key in catalog if ":" in key and not key.startswith("@")}
     assert {
         "deploy_key:no-access",
-        "ops_key:no-access",
+        "write_key:no-access",
         "preflight:not-ubuntu",
     } <= steps
     off = sorted(k for k in steps if not re.fullmatch(LOCAL_CODE, k.split(":", 1)[1]))

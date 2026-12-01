@@ -46,6 +46,7 @@ from pydantic_core import PydanticCustomError
 from pridem.contract import (
     SCHEMA_DIR,
     SECRET_MIN_LENGTH,
+    SERVER_NAME,
     ContractSchema,
     Language,
     Languages,
@@ -108,6 +109,54 @@ RULES = {
         f"{SECRET_MIN_LENGTH} characters",
     ),
 }
+
+
+LOADER_TEXTS: dict[str, str] = {
+    "Y.size": "the file is too big",
+    "Y.syntax": "the file is not YAML in UTF-8",
+    "Y.empty": "the file is empty",
+    "Y.root": "the top level is not a mapping",
+    "Y.missing": "the file is not found",
+    "Y.alias": "YAML anchors and aliases are not taken (passport rule 13)",
+    "Y.depth": "collections nest deeper than 32 (passport rule 13)",
+    "Y.merge": "YAML merge keys are not taken (passport rule 13)",
+    "Y.duplicate": "a key is written twice",
+    "missing": "the field is required",
+    "extra_forbidden": "the field is not a field of the passport",
+    "null_forbidden": "a value is given, never null",
+    "string_type": "the value is a string",
+    "string_pattern_mismatch": "the value is not of its form",
+    "string_too_short": "the value is too short",
+    "int_type": "the value is a whole number",
+    "int_parsing": "the value is a whole number",
+    "bool_type": "the value is true or false",
+    "float_type": "the value is a number",
+    "dict_type": "the value is a mapping",
+    "list_type": "the value is a list",
+    "literal_error": "the value is not one of those taken",
+    "greater_than_equal": "the value is too small",
+    "datetime_type": "the value is a date and time",
+    "value_error": "the value is refused",
+}
+"""The loader's own codes and the schema's (pydantic's types) for a passport,
+in words: what ``Problem.code`` names besides the rules of ``RULES``."""
+
+
+def passport_catalog() -> dict[str, str]:
+    """The words of every code a passport is refused by (DM-241: the Panel
+    checks a dropped passport by the machine's rules and says why in words):
+    ``passport/<code>`` with the parameter ``path`` -- where in the file;
+    a rule is said with its number."""
+    found = {
+        f"passport/{code}": "{path}: passport rule "
+        + f"{number}: "
+        + text.replace("{", "{{").replace("}", "}}")
+        for code, (number, text) in RULES.items()
+    }
+    found.update(
+        {f"passport/{code}": "{path}: " + text for code, text in LOADER_TEXTS.items()}
+    )
+    return found
 
 
 def rule_message(code: str, detail: str) -> str:
@@ -239,11 +288,6 @@ ExactVersion = Annotated[
     AfterValidator(_exact_version),
     Field(json_schema_extra={"pattern": f"^{_EXACT_VERSION.pattern}$"}),
 ]
-
-
-SERVER_NAME = r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
-"""A server's name: a DNS label in lower case. The passport's ``server.name``
-and the name the machine reads ``passports/<name>.yaml`` by."""
 
 
 class Server(Strict):

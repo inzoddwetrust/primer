@@ -22,7 +22,7 @@ import binascii
 import io
 import json
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -44,7 +44,7 @@ from pridem.protocol import (
     RegisterResponse,
     accepts,
 )
-from pridem.runner import FakeRunner
+from pridem.runner import FakeRunner, OnLine, Result, SubprocessRunner
 from pridem.steps.identity import Answer, Cause, PanelUnreachable, Transport
 from pridem.steps.passport import PASSPORT_COPY
 from pridem.verbs import VERBS
@@ -71,7 +71,6 @@ STATUS: dict[str, int] = {
     "token-used": 410,
     "token-expired": 410,
     "name-taken": 409,
-    "product-mismatch": 409,
 }
 """The Panel's status of each refusal (``primer-panel@f503ef6``,
 ``app/agent/box.py``)."""
@@ -103,13 +102,17 @@ def _invalid() -> Answer:
 class FakePanel:
     """The Panel's side of a registration (module docstring)."""
 
-    repo: dict[str, str] = field(default_factory=lambda: {TOKEN: PRODUCT_REPO})
-    """``token -> repository`` of the token's project."""
+    servers: dict[str, str] = field(default_factory=lambda: {TOKEN: SERVER_NAME})
+    """``token -> the server`` the token was issued for (DM-241: the Panel
+    holds its passport; the box has none yet)."""
     expired: set[str] = field(default_factory=set)
     used: set[str] = field(default_factory=set)
     names: set[str] = field(default_factory=set)
     keys: dict[str, bytes] = field(default_factory=dict)
     """``box_id -> public half`` the Panel keeps."""
+    ages: dict[str, str] = field(default_factory=dict)
+    """``box_id -> the public half of its age key``: a recipient of its
+    server's passport (DM-241)."""
     received: list[Received] = field(default_factory=list)
 
     def post(self, url: str, body: bytes, headers: Mapping[str, str]) -> Answer:
@@ -129,22 +132,23 @@ class FakePanel:
             return _invalid()
         Ed25519PublicKey.from_public_bytes(raw)
         token = asked.token.get_secret_value()
-        if token not in self.repo:
+        if token not in self.servers:
             return refused("token-unknown")
         if token in self.used:
             return refused("token-used")
         if token in self.expired:
             return refused("token-expired")
-        if asked.server_name in self.names:
+        server = self.servers[token]
+        if server in self.names:
             return refused("name-taken")
-        if asked.product_repo != self.repo[token]:
-            return refused("product-mismatch")
         box_id = f"box-{len(self.keys) + 1}"
         self.keys[box_id] = raw
-        self.names.add(asked.server_name)
+        self.ages[box_id] = asked.age_key_public
+        self.names.add(server)
         self.used.add(token)
         answer = RegisterResponse(
             box_id=box_id,
+            server_name=server,
             agent_url=f"https://{urlsplit(url).hostname}/agent/v1/",
             heartbeat_s=30,
             full_state_s=300,
@@ -219,6 +223,30 @@ class Ran:
         return reason.get("code") if isinstance(reason, dict) else None
 
 
+class AgeRunner(FakeRunner):
+    """A strict ``FakeRunner`` that runs ``age-keygen`` for real: the box's
+    age key is minted and read back at the registration (DM-241); every other
+    command is the scenario's."""
+
+    def run(
+        self,
+        argv: Sequence[str],
+        *,
+        expect: tuple[int, ...] = (0,),
+        timeout: float,
+        cwd: Path | None = None,
+        env: Mapping[str, str] | None = None,
+        on_line: OnLine,
+    ) -> Result:
+        if argv and argv[0] == "age-keygen":
+            return SubprocessRunner().run(
+                argv, expect=expect, timeout=timeout, cwd=cwd, env=env, on_line=on_line
+            )
+        return super().run(
+            argv, expect=expect, timeout=timeout, cwd=cwd, env=env, on_line=on_line
+        )
+
+
 def register(
     fs_root: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -230,7 +258,7 @@ def register(
     now: Callable[[], datetime] = lambda: NOW,
 ) -> Ran:
     """``pridem --json register`` on the box at ``fs_root``, the Panel
-    ``panel``; no command may run (a strict empty ``FakeRunner``)."""
+    ``panel``; no command may run but ``age-keygen`` (``AgeRunner``)."""
     if token is None:
         monkeypatch.delenv(TOKEN_ENV, raising=False)
     else:
@@ -238,7 +266,7 @@ def register(
     verb = make_register(transport=lambda: panel, owner=owner, now=now)
     monkeypatch.setitem(VERBS, "register", verb)
     out, err = io.StringIO(), io.StringIO()
-    with FakeRunner() as runner:
+    with AgeRunner() as runner:
         code = run(
             ["--json", "register", *argv],
             root=box_root(fs_root),

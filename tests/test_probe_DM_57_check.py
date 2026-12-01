@@ -24,10 +24,11 @@ from compose_support import in_release, stdout
 
 from pridem.cli import run
 from pridem.events import Json
-from pridem.runner import FakeCall, FakeRunner
+from pridem.runner import FakeCall, FakeRunner, Stream
 from pridem.stacks.schema import PRIMER_YAML, Product
 from pridem.steps.compose import ComposeStack, refusal, variables
 from pridem.verbs import VERBS
+from pridem.verbs.check import tags_env
 
 FIXTURES = Path(__file__).parent / "fixtures"
 BLANK = json.loads((FIXTURES / "compose" / "blank-config.json").read_text())
@@ -315,20 +316,37 @@ def test_no_primer_yaml_or_not_yaml_is_red_and_the_rest_skipped(tmp_path: Path) 
 
 
 def test_a_lock_is_checked_against_the_ranges(tmp_path: Path) -> None:
+    """Changed by DM-241, on the dispatcher's word 30.11: the lock holds a full
+    sha, and a lock in its ranges has its tag read from the repository
+    (``git ls-remote`` over https) -- the tag names the lock's commit."""
     dependency = {
         "comms": {"repo": "git@github.com:aivis-one/comms.git", "version": ">=3.0,<4"}
     }
+    full = "b27c57c0f1e2d3c4b5a69788796a5b4c3d2e1f00"
     for version, code_wanted in (("3.1.0", None), ("4.0.0", "primer_lock:lock-range")):
         root = repo(tmp_path / version)
         _yaml(root, {"dependencies": dependency})
         (root / "primer.lock").write_text(
             "schema: 1\nresolved_at: 2026-11-03T00:00:00Z\ndependencies:\n"
-            f'  comms: {{version: "{version}", tag: v{version}, commit: b27c57c}}\n'
+            f'  comms: {{version: "{version}", tag: v{version}, commit: {full}}}\n'
         )
-        code, verdict, _ = check(root, green_calls(root))
+        tag = f"refs/tags/v{version}"
+        ls_remote = FakeCall(
+            (
+                "git",
+                "ls-remote",
+                "https://github.com/aivis-one/comms.git",
+                tag,
+                f"{tag}^{{}}",
+            ),
+            lines=((Stream.STDOUT, f"{full}\t{tag}"),),
+            env=tags_env(),
+        )
+        calls = [ls_remote] if code_wanted is None else []
+        code, verdict, _ = check(root, [*calls, *green_calls(root)])
         step = json.loads(json.dumps(_steps(verdict)["blank/primer_lock"]))
         if code_wanted is None:
-            assert code == 0 and step["verify"]["tags"].startswith("not checked")
+            assert code == 0 and step["verify"]["tags"] == {"comms": full}
         else:
             assert code == 1 and step["reason"]["code"] == code_wanted
 
@@ -462,12 +480,15 @@ def test_a_wrong_package_argument_is_refused_before_anything(
     root = repo(tmp_path)
     _skin(root)
     code, verdict, err = check(root, [], extra)
-    assert (code, verdict) == (1, {}) and err.startswith("pridem: check:")
+    # DM-241: no verdict -- with --json the refusal's object, for the agent
+    assert code == 1 and "steps" not in verdict and err.startswith("pridem: check:")
+    assert str(verdict["refused"]).startswith("check-")
 
 
 def test_a_directory_that_is_not_one_is_refused(tmp_path: Path) -> None:
     code, verdict, err = check(tmp_path / "nowhere", [])
-    assert (code, verdict) == (1, {}) and "not a directory" in err
+    assert code == 1 and "not a directory" in err
+    assert verdict["refused"] == "check-not-a-directory"  # DM-241: no verdict
 
 
 def test_the_readme_shows_a_pinned_check_with_no_secret() -> None:

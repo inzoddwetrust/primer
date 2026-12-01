@@ -12,9 +12,7 @@ machine's own copy of GitHub's host keys, ``known_hosts.github``, and nothing
 else (``StrictHostKeyChecking yes``, ``GlobalKnownHostsFile none``): no trust on
 first use (DM-52, DM-188). Every other host of a product, a service or a
 package goes to the machine's ``known_hosts`` (``StrictHostKeyChecking
-accept-new``); the ops repository may not be on another host at all -- its
-host key is the passport's only authentication (``steps/passport.py``,
-``ops_key:host-unpinned``). A repository's block is drawn again from
+accept-new``). A repository's block is drawn again from
 its address each time, the blocks of other repositories are kept; root's
 ``~/.ssh`` is never touched.
 A key already in place with access and files already as drawn need no

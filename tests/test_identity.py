@@ -25,10 +25,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from identity_support import (
     AGENT_URL,
-    EXAMPLE,
     OTHER_TOKEN,
-    PRODUCT_REPO,
-    ROLE,
     SERVER_NAME,
     TOKEN,
     FakePanel,
@@ -40,7 +37,6 @@ from identity_support import (
     register,
     with_passport,
 )
-from passport_support import section
 
 from pridem import __version__, identity
 from pridem.protocol import (
@@ -58,6 +54,7 @@ from pridem.steps.identity import (
     PanelUnreachable,
     panel_origin,
 )
+from pridem.steps.passport import AGE_KEY
 from pridem.verbs import VERBS
 from pridem.verbs.register import TOKEN_ENV
 
@@ -251,6 +248,7 @@ def test_the_registration_keeps_the_answer_the_panel_and_the_time(
     kept = json.loads(_registration(fs_root).read_text())
     assert kept == {
         "box_id": "box-1",
+        "server_name": SERVER_NAME,
         "agent_url": AGENT_URL,
         "heartbeat_s": 30,
         "full_state_s": 300,
@@ -260,15 +258,26 @@ def test_the_registration_keeps_the_answer_the_panel_and_the_time(
     }
     assert ran.fact("register") == {
         "box_id": "box-1",
+        "server_name": SERVER_NAME,
         "agent_url": AGENT_URL,
         "panel": "https://api.primer.team",
         "registered_at": "2026-11-24T12:00:00Z",
     }
 
 
+def _age_public(fs_root: Path) -> str:
+    """The public half of the box's age key, as ``age-keygen`` wrote it."""
+    text = (fs_root / AGE_KEY).read_text()
+    [line] = [x for x in text.splitlines() if x.startswith("# public key: ")]
+    return line.removeprefix("# public key: ")
+
+
 def test_the_request_is_contract_4_from_the_passport_unsigned_with_its_version(
     fs_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Changed by DM-241, on the dispatcher's word 30.11: the box registers
+    before it has a passport -- no name, role or product in the request; the
+    public half of its age key goes with it."""
     panel = FakePanel()
     register(fs_root, monkeypatch, panel, argv=("--panel", "https://panel.test:8443"))
     [got] = panel.received
@@ -277,26 +286,27 @@ def test_the_request_is_contract_4_from_the_passport_unsigned_with_its_version(
     seed = _key(fs_root).read_bytes()
     assert got.json() == {
         "token": TOKEN,
-        "server_name": SERVER_NAME,
-        "role": ROLE,
-        "product_repo": PRODUCT_REPO,
         "machine_version": __version__,
         "box_key_public": identity.public_key(seed),
+        "age_key_public": _age_public(fs_root),
     }
+    assert panel.ages == {"box-1": _age_public(fs_root)}
 
 
-def test_the_role_and_name_are_the_passport_s(
-    fs_root: Path, monkeypatch: pytest.MonkeyPatch
+def test_a_box_without_a_passport_registers_and_learns_its_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    data = json.loads(json.dumps(EXAMPLE, default=str))
-    section(data, "server")["role"] = "prod"
-    section(data, "server")["name"] = "aivis-prod"
-    section(data, "product")["ref"] = "v1.0.0"
-    with_passport(fs_root, data)
-    panel = FakePanel()
-    register(fs_root, monkeypatch, panel)
-    sent = panel.received[0].json()
-    assert (sent["role"], sent["server_name"]) == ("prod", "aivis-prod")
+    """Replaces ``test_the_role_and_name_are_the_passport_s`` and
+    ``test_no_passport_copy_refuses_before_the_lock`` (DM-241, on the
+    dispatcher's word 30.11): the box registers before it has a passport, and
+    its server's name is the one the Panel issued the token for."""
+    panel = FakePanel(servers={TOKEN: "aivis-prod"})
+    ran = register(tmp_path, monkeypatch, panel)
+    assert ran.code == 0, ran.err
+    assert ran.fact("register")["server_name"] == "aivis-prod"
+    kept = json.loads(_registration(tmp_path).read_text())
+    assert kept["server_name"] == "aivis-prod"
+    assert ran.fact("age_key")["key_mode"] == "0o600"
 
 
 # --- the Panel's refusals and answers ---------------------------------------------
@@ -319,16 +329,19 @@ def test_the_refusals_of_a_registration_are_the_panel_s() -> None:
         "token-used",
         "token-expired",
         "name-taken",
-        "product-mismatch",
         "protocol-too-old",
         "protocol-too-new",
     }
 
 
-def test_name_taken_and_product_mismatch_by_the_panel_s_rules(
+def test_name_taken_by_the_panel_s_rules(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    panel = FakePanel(repo={TOKEN: PRODUCT_REPO, OTHER_TOKEN: PRODUCT_REPO})
+    """Changed by DM-241, on the dispatcher's word 30.11: the Panel no longer
+    checks a product's repository (``product-mismatch`` is gone) -- a token is
+    the server's; a second box for a server registered already is
+    ``name-taken``."""
+    panel = FakePanel(servers={TOKEN: SERVER_NAME, OTHER_TOKEN: SERVER_NAME})
     first, second = tmp_path / "a", tmp_path / "b"
     for root in (first, second):
         with_passport(root)
@@ -338,15 +351,12 @@ def test_name_taken_and_product_mismatch_by_the_panel_s_rules(
         "register",
         "register:name-taken",
     )
-    third = tmp_path / "c"
-    with_passport(third)
-    other = FakePanel(repo={TOKEN: "git@github.com:aivis-one/other.git"})
-    _red(register(third, monkeypatch, other), "register", "register:product-mismatch")
 
 
 def _created(**fields: object) -> Answer:
     body = {
         "box_id": "box-1",
+        "server_name": SERVER_NAME,
         "agent_url": AGENT_URL,
         "heartbeat_s": 30,
         "full_state_s": 300,
@@ -414,7 +424,12 @@ def test_no_token_refuses_before_the_lock(
 ) -> None:
     panel = FakePanel()
     ran = register(fs_root, monkeypatch, panel, token=None)
-    assert (ran.code, ran.out) == (1, "")
+    # DM-241: with --json the refusal's object is on stdout, for the agent
+    assert ran.code == 1
+    assert json.loads(ran.out) == {
+        "refused": "token-missing",
+        "params": {"env": TOKEN_ENV},
+    }
     assert f"register: no token -- set {TOKEN_ENV}" in ran.err
     assert not (box_root(fs_root) / "history").exists()
     assert not identity.agent_dir(box_root(fs_root)).exists() and panel.received == []
@@ -429,17 +444,8 @@ def test_a_short_token_refuses_before_the_lock(
 
 
 def test_a_token_of_16_is_taken(fs_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    panel = FakePanel(repo={SIXTEEN: PRODUCT_REPO})
+    panel = FakePanel(servers={SIXTEEN: SERVER_NAME})
     assert register(fs_root, monkeypatch, panel, token=SIXTEEN).code == 0
-
-
-def test_no_passport_copy_refuses_before_the_lock(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    panel = FakePanel()
-    ran = register(tmp_path, monkeypatch, panel)
-    assert ran.code == 1 and "no passport copy" in ran.err
-    assert not (box_root(tmp_path) / "history").exists() and panel.received == []
 
 
 def test_the_token_is_not_an_option(

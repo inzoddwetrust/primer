@@ -117,7 +117,7 @@ LAYERS: Layers = (
             "pridem.steps.services",
             "pridem.steps.sources",
             "pridem.steps.ssl",
-            "pridem.steps.stand",
+            "pridem.steps.rollback",
             "pridem.steps.tests",
             "pridem.steps.timers",
             "pridem.steps.types",

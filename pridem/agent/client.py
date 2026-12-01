@@ -26,7 +26,8 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ValidationError
 
-from pridem.identity import Registration, signed_headers
+from pridem.identity import BaseMismatch as BaseMismatch
+from pridem.identity import Registration, agent_base, signed_headers
 from pridem.protocol import (
     Command,
     CommandRefusal,
@@ -40,29 +41,13 @@ from pridem.protocol import (
     RefusalCode,
     VerdictEnvelope,
 )
+from pridem.report.refusal import Busy, Coded
 from pridem.steps.identity import Answer, Requests
 
-AGENT_PATH = "/agent/v1/"
 REQUEST_TIMEOUT_S = 30.0
 """Every request but the long-poll."""
 POLL_MARGIN_S = 10.0
 """The long-poll waits ``poll_s`` and this more for the Panel's answer."""
-
-
-class BaseMismatch(Exception):
-    """The Panel the box registered with and its ``agent_url`` part."""
-
-
-def agent_base(registration: Registration) -> str:
-    """Where the agent's paths begin (see the module)."""
-    panel = registration.panel.rstrip("/")
-    base = panel + AGENT_PATH
-    if urlsplit(panel).scheme == "https" and base != registration.agent_url:
-        raise BaseMismatch(
-            f"the Panel {registration.panel} and its agent_url "
-            f"{registration.agent_url} are not one address"
-        )
-    return base
 
 
 class Refused(Exception):
@@ -153,9 +138,19 @@ class PanelClient:
         except ValidationError:
             raise Unread(answer.status) from None
 
-    def refuse(self, command_id: str, code: CommandRefusalCode) -> None:
-        """``POST commands/<id>/refusal``: 204."""
-        refusal = CommandRefusal(code=code)
+    def refuse(
+        self,
+        command_id: str,
+        code: CommandRefusalCode,
+        reason: Busy | Coded | None = None,
+    ) -> None:
+        """``POST commands/<id>/refusal``: 204. ``reason`` -- the machine's
+        own refusal, with ``refused-before-run`` alone (DM-241)."""
+        refusal = (
+            CommandRefusal(code=code)
+            if reason is None
+            else CommandRefusal(code=code, reason=reason)
+        )
         where = f"commands/{command_id}/refusal"
         self._empty(self._send("POST", where, refusal, REQUEST_TIMEOUT_S))
 

@@ -506,15 +506,12 @@ class KeyNeeded:
 
 @dataclass(frozen=True)
 class RecipientNeeded:
-    """The box's age key must become a recipient of its passport in the ops
-    repository (contract 1 section 3: the passport is encrypted by sops with
-    age for the owner's key and each box's; the box prints its public part --
-    the same ceremony as a deploy key). DM-107 FIX."""
+    """The Panel has no passport encrypted for the box's age key yet (DM-241:
+    the Panel adds the key the registration gave it to the passport's
+    recipients itself) -- the box waits, its key shown. DM-107 FIX."""
 
     key: str
     """The box's public age key, whole."""
-    path: str | None
-    """The passport's file in the ops repository; ``None`` -- not known yet."""
     wait_s: float
     """How long the step waits for it; 0 -- it does not wait."""
 
@@ -685,23 +682,23 @@ class ConsoleSink:
             self._line(say(catalog, "@key.waits", repo=notice.repo, wait=wait))
 
     def _recipient(self, notice: RecipientNeeded) -> None:
-        """The box's age key to add to its passport's recipients: the block,
-        then -- when the step waits for it -- the live line."""
+        """The box waits for the Panel to give it its passport (DM-241): the
+        block with the box's key, then -- when the step waits -- the live
+        line."""
         catalog = self._words()
         self._clear()
         rule = "═" * 60
-        where = notice.path or say(catalog, "@recipient.any")
         lines = ["", rule, say(catalog, "@recipient.title"), rule, notice.key, ""]
-        lines.append(say(catalog, "@recipient.add", path=where))
+        lines.append(say(catalog, "@recipient.add"))
         lines += [say(catalog, "@recipient.then"), ""]
         self._write("\n".join(lines) + "\n")
         if notice.wait_s <= 0:
             return
         with self._lock:
-            self._waiting = ("@recipient.waiting", where, notice.wait_s)
+            self._waiting = ("@recipient.waiting", "", notice.wait_s)
         if not self.tty:
             wait = _spent(catalog, notice.wait_s)
-            self._line(say(catalog, "@recipient.waits", path=where, wait=wait))
+            self._line(say(catalog, "@recipient.waits", wait=wait))
 
     def close(self) -> None:
         """No ticker outlives the plan."""

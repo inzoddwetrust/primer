@@ -158,12 +158,11 @@ def run(root: Path, steps: list, mode: str = "install") -> PlanOutcome:  # type:
     ).run()
 
 
-def services_lock(
-    tmp: Path, *, version: str = "3.0.0", prefix_len: int = 7
-) -> tuple[str, str]:
+def services_lock(tmp: Path, *, version: str = "3.0.0") -> tuple[str, str]:
+    """The tag of the service and a lock that pins its full sha (DM-241)."""
     bare = remote(tmp, "comms", {"primer.yaml": SERVICE}, tags=(f"v{version}",))
     head = git(bare, "rev-parse", f"v{version}^{{commit}}")[0]
-    return head, lock(head[:prefix_len], version)
+    return head, lock(head, version)
 
 
 def test_probe_DM_10_lock_outside_range_is_red_before_clone(tmp_path: Path) -> None:
@@ -173,7 +172,7 @@ def test_probe_DM_10_lock_outside_range_is_red_before_clone(tmp_path: Path) -> N
         "aivis",
         {
             "primer.yaml": product(tmp_path, dependency=True),
-            "primer.lock": lock(head[:7], "4.0.0"),
+            "primer.lock": lock(head, "4.0.0"),
         },
     )
     root = tmp_path / "box"
@@ -208,13 +207,15 @@ def test_probe_DM_10_lock_outside_range_is_red_before_clone(tmp_path: Path) -> N
 
 
 def test_lock_commit_is_a_prefix_of_the_tag_commit(tmp_path: Path) -> None:
+    """Changed by DM-241, on the dispatcher's word 30.11: the lock holds a full
+    sha and the tag's commit must be it -- another full sha is refused."""
     head, _ = services_lock(tmp_path)
     remote(
         tmp_path,
         "aivis",
         {
             "primer.yaml": product(tmp_path, dependency=True),
-            "primer.lock": lock("deadbee"),
+            "primer.lock": lock("deadbee" * 5 + "deadb"),
         },
     )
     root = tmp_path / "box"
@@ -589,7 +590,7 @@ def _tried(
         "aivis",
         {
             "primer.yaml": product(tmp, dependency=True),
-            "primer.lock": lock(head[:7], "3.0.0"),
+            "primer.lock": lock(head, "3.0.0"),
         },
     )
     root = tmp / "box"

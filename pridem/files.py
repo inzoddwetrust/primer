@@ -102,10 +102,10 @@ class PathOutside(ValueError):
 
 def resolve_inside(root: Path, rel: str | Path) -> Path:
     """``root / rel`` where ``rel`` is relative, of names only (no ``..``), and
-    no part from ``root`` down is a symlink (DM-78): a package, a release or
-    the ops repository is someone else's tree, and a link in it -- out or even
-    in -- would take the machine's read or write past what it checked. With
-    the three, the path stays under ``root`` by construction. No part is
+    no part from ``root`` down is a symlink (DM-78): a package or a release is
+    someone else's tree, and a link in it -- out or even in -- would take the
+    machine's read or write past what it checked. With the three, the path
+    stays under ``root`` by construction. No part is
     ``.git`` in any case (DM-63 FIX): a worktree's ``.git`` hands git its
     config and hooks -- the second line behind the schema's ``S.git-path``.
     The path need not exist; what exists of it is checked. A refusal names no

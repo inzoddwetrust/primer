@@ -97,9 +97,7 @@ def box_entries(
             made = load_primer_yaml(current_link(ctx.fs_root, stack) / "primer.yaml")
         except (ContractError, OSError):
             if strict:
-                raise Refused(
-                    f"backup: primer.yaml of {stack} cannot be read"
-                ) from None
+                raise Refused("backup-primer-yaml", {"stack": stack}) from None
             continue
         found.append((stack, made))
     return sorted(found, key=lambda item: isinstance(item[1], Product))
@@ -130,9 +128,7 @@ def database_url_named(compose: ComposeStack, *, strict: bool) -> bool:
         document = yaml.safe_load(compose.compose_file.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, yaml.YAMLError):
         if strict:
-            raise Refused(
-                f"backup: the compose of {compose.entry} cannot be read"
-            ) from None
+            raise Refused("backup-compose", {"entry": compose.entry}) from None
         return False
     services = document.get("services") if isinstance(document, dict) else None
     body = services.get(app) if isinstance(services, dict) else None
@@ -149,18 +145,18 @@ def _target(ctx: Context, entry: str) -> ComposeStack:
         if entry in made.stacks:
             compose = compose_of(ctx, stack, made, entry)
             if not has_database_url(compose):
-                raise Refused(f"db: {entry} has no DATABASE_URL in its app")
+                raise Refused("no-database-url", {"verb": "db", "entry": entry})
             return compose
-    raise Refused(f"db: the box runs no entry {entry}")
+    raise Refused("no-entry", {"verb": "db", "entry": entry})
 
 
 def _confirmed(ctx: Context, verb: str, confirm: str | None) -> None:
     """A verb that wipes data names the server, on any role."""
     passport = read_copy(ctx).passport
     if passport is None:
-        raise Refused(f"{verb}: the box has no passport to confirm against")
+        raise Refused("confirm-no-passport", {"verb": verb})
     if confirm != passport.server.name:
-        raise Refused(f"{verb}: --confirm {passport.server.name} to go on")
+        raise Refused("confirm-missing", {"verb": verb, "name": passport.server.name})
 
 
 def _dump(
@@ -170,15 +166,18 @@ def _dump(
     home = (ctx.root / BACKUPS).resolve()
     path = Path(given).resolve()
     if home not in path.parents or path.name != f"{compose.entry}.dump":
-        raise Refused(f"db restore: {given} is no dump of {compose.entry} in {home}")
+        raise Refused(
+            "dump-not-found",
+            {"given": given, "entry": compose.entry, "home": str(home)},
+        )
     manifest = read_manifest(path.with_suffix(".json"))
     if manifest is None or not path.is_file():
-        raise Refused(f"db restore: {given} has no manifest beside it")
+        raise Refused("dump-no-manifest", {"given": given})
     if (manifest.get("stack"), manifest.get("entry")) != (
         compose.stack.name,
         compose.entry,
     ):
-        raise Refused(f"db restore: {given} is a dump of another entry")
+        raise Refused("dump-of-another", {"given": given})
     return path, manifest
 
 
@@ -204,7 +203,7 @@ def _db(args: Strict, ctx: Context) -> int:
         return _connect(args, ctx, compose)
     if args.action == "dump":
         if args.dump is not None or args.confirm is not None:
-            raise Refused("db dump: takes the entry alone")
+            raise Refused("entry-alone", {"verb": "db dump"})
 
         def dump(session: Session) -> Planned:
             directory = backups_dir(session.box.root, session.run_id)
@@ -215,7 +214,7 @@ def _db(args: Strict, ctx: Context) -> int:
             ctx, verb=verb, mode="command", make=dump, args=_given(args)
         )
     if args.dump is None:
-        raise Refused("db restore: names the dump to restore")
+        raise Refused("dump-not-named")
     path, manifest = _dump(ctx, compose, args.dump)
     confirm = args.confirm
     destroys = DB.destroys({"action": args.action})  # the registry's mark
@@ -262,7 +261,7 @@ def _db(args: Strict, ctx: Context) -> int:
 def _backup(args: Strict, ctx: Context) -> int:
     passport = read_copy(ctx).passport
     if passport is None:
-        raise Refused("backup: the box has no passport to read its policy")
+        raise Refused("no-passport-policy", {"verb": "backup"})
     if not passport.policies.backup.enabled:
 
         def off(session: Session) -> Planned:
@@ -331,7 +330,7 @@ BACKUP = Verb("backup", NoArgs, _backup, group="data")
 def _role(ctx: Context, verb: str) -> str:
     passport = read_copy(ctx).passport
     if passport is None:
-        raise Refused(f"{verb}: the box has no passport to read its role")
+        raise Refused("no-passport-role", {"verb": verb})
     return passport.server.role
 
 
@@ -341,13 +340,11 @@ def _resettable(
     """``db reset``: on the role ``test`` only, the server named on any role
     (protocol 1.11), an entry with ``migrate`` -- the schema comes back."""
     if _role(ctx, verb) != "test":
-        raise Refused(f"{verb}: runs on the role test only")
+        raise Refused("test-role-only", {"verb": verb})
     if DB.destroys({"action": "reset"}):  # the registry's mark (DM-198)
         _confirmed(ctx, verb, confirm)
     if compose.stack.stacks[compose.entry].migrate is None:
-        raise Refused(
-            f"{verb}: {compose.entry} has no migrate to bring its schema back"
-        )
+        raise Refused("no-migrate-back", {"verb": verb, "entry": compose.entry})
 
 
 def _reset_steps(compose: ComposeStack, stopped: Stopped) -> list[Step]:
@@ -357,7 +354,7 @@ def _reset_steps(compose: ComposeStack, stopped: Stopped) -> list[Step]:
 
 def _reset(args: DbArgs, ctx: Context, compose: ComposeStack) -> int:
     if args.dump is not None:
-        raise Refused("db reset: takes the entry and --confirm alone")
+        raise Refused("entry-and-confirm-alone", {"verb": "db reset"})
     confirm = args.confirm
 
     def resettable(box: Box) -> None:
@@ -382,9 +379,9 @@ def _reset(args: DbArgs, ctx: Context, compose: ComposeStack) -> int:
 
 def _migrate(args: DbArgs, ctx: Context, compose: ComposeStack) -> int:
     if args.dump is not None or args.confirm is not None:
-        raise Refused("db migrate: takes the entry alone")
+        raise Refused("entry-alone", {"verb": "db migrate"})
     if compose.stack.stacks[compose.entry].migrate is None:
-        raise Refused(f"db migrate: {compose.entry} has no migrate")
+        raise Refused("no-migrate", {"verb": "db migrate", "entry": compose.entry})
 
     def make(session: Session) -> Planned:
         stopped = Stopped()
@@ -430,13 +427,6 @@ def _seed_list(ctx: Context) -> dict[str, Json]:
     return found
 
 
-NO_RESET = (
-    "seed {flag}: {owner} declares no {field} -- to wipe the whole database: "
-    "pridem db reset {entry}; to reset seeds: declare {field} in primer.yaml"
-)
-"""The refusal of a reset the product did not declare (DM-133): the machine
-never wipes a database in its place."""
-
 ALL_ROLES: frozenset[str] = frozenset({"test", "prod", "preview"})
 
 
@@ -476,7 +466,7 @@ def _seed(args: Strict, ctx: Context) -> int:
     ]
     if args.list_:
         if args.stack or args.profile or args.dry_run or resets or args.confirm:
-            raise Refused("seed --list: takes nothing else")
+            raise Refused("seed-list-alone")
         listed = _seed_list(ctx)
 
         def lists(session: Session) -> Planned:
@@ -487,28 +477,30 @@ def _seed(args: Strict, ctx: Context) -> int:
             ctx, verb="seed", mode="command", make=lists, args={"list": True}
         )
     if len(resets) > 1:
-        raise Refused(f"seed: {' and '.join(resets)} -- one reset at a time")
+        raise Refused("seed-two-resets", {"resets": " and ".join(resets)})
     if args.dry_run and (resets or args.confirm):
-        raise Refused("seed --dry-run: runs nothing, so resets nothing")
+        raise Refused("seed-dry-run-reset")
     # the registry's mark (DM-198): a reset is what the server is named to
     flags = {"reset": args.reset, "reset_only": args.reset_only}
     destroys = SEED.destroys({**flags, "reset_all": args.reset_all})
     if destroys and args.confirm is None:
-        raise Refused(f"seed {resets[0]}: --confirm <server.name> to go on")
+        raise Refused("seed-confirm-missing", {"flag": resets[0]})
     if not destroys and args.confirm is not None:
-        raise Refused("seed: --confirm goes with --reset, --reset-only or --reset-all")
+        raise Refused("seed-confirm-unasked")
     if args.reset_all:
         if args.stack is None or args.profile is not None:
-            raise Refused("seed --reset-all: names the entry, and no --profile")
+            raise Refused("seed-reset-all-form")
         return _seed_reset_all(ctx, args.stack, args.confirm)
     if args.stack is None or args.profile is None:
-        raise Refused("seed: names the entry and --profile, or --list")
+        raise Refused("seed-form")
     compose = _target(ctx, args.stack)
     seed = compose.stack.stacks[compose.entry].seeds.get(args.profile)
     if seed is None:
-        raise Refused(f"seed: {compose.entry} has no profile {args.profile}")
+        raise Refused(
+            "seed-no-profile", {"entry": compose.entry, "profile": args.profile}
+        )
     if seed.when != "command":
-        raise Refused(f"seed: {args.profile} runs at install only (when: install)")
+        raise Refused("seed-install-only", {"profile": args.profile})
     given: dict[str, Json] = {"stack": compose.entry, "profile": args.profile}
     confirm, profile, roles = args.confirm, args.profile, seed.roles
     step: Step
@@ -518,12 +510,13 @@ def _seed(args: Strict, ctx: Context) -> int:
         command = seed.reset if args.reset else seed.reset_only
         if command is None:
             raise Refused(
-                NO_RESET.format(
-                    flag=resets[0],
-                    owner=f"the profile {profile} of {compose.entry}",
-                    field=field,
-                    entry=compose.entry,
-                )
+                "seed-no-reset",
+                {
+                    "flag": resets[0],
+                    "owner": f"the profile {profile} of {compose.entry}",
+                    "field": field,
+                    "entry": compose.entry,
+                },
             )
         step = SeedReset(compose, mode, command, profile)
         given = {**given, field: True, "confirm": confirm or ""}
@@ -534,7 +527,7 @@ def _seed(args: Strict, ctx: Context) -> int:
         """The role and the confirmation under the lock (DM-24)."""
         role = _role(ctx, "seed")
         if roles is not None and role not in roles:
-            raise Refused(f"seed: {profile} is not for the role {role}")
+            raise Refused("seed-role", {"profile": profile, "role": role})
         if destroys:
             _confirmed(ctx, f"seed {resets[0]}", confirm)
 
@@ -576,12 +569,13 @@ def _seed_reset_all(ctx: Context, entry: str, confirm: str | None) -> int:
     stage = compose.stack.stacks[compose.entry]
     if stage.seeds_reset_all is None:
         raise Refused(
-            NO_RESET.format(
-                flag="--reset-all",
-                owner=compose.entry,
-                field="seeds_reset_all",
-                entry=compose.entry,
-            )
+            "seed-no-reset",
+            {
+                "flag": "--reset-all",
+                "owner": compose.entry,
+                "field": "seeds_reset_all",
+                "entry": compose.entry,
+            },
         )
     roles = _reset_all_roles(stage.seeds)
     step = SeedReset(compose, "reset-all", stage.seeds_reset_all)
@@ -590,10 +584,7 @@ def _seed_reset_all(ctx: Context, entry: str, confirm: str | None) -> int:
         """The role and the confirmation under the lock (DM-24)."""
         role = _role(ctx, "seed")
         if role not in roles:
-            raise Refused(
-                f"seed --reset-all: a seed of {compose.entry} is not for "
-                f"the role {role}"
-            )
+            raise Refused("seed-reset-all-role", {"entry": compose.entry, "role": role})
         if SEED.destroys({"reset_all": True}):  # the registry's mark (DM-198)
             _confirmed(ctx, "seed --reset-all", confirm)
 
@@ -647,17 +638,19 @@ def _values(verb: str, declared: list[str], pairs: list[str]) -> dict[str, str]:
     for pair in pairs:
         name, sep, value = pair.partition("=")
         if not sep:
-            raise Refused(f"verb {verb}: {pair!r} is not <arg>=<value>")
+            raise Refused("verb-pair", {"verb": verb, "pair": pair})
         if name not in declared:
-            raise Refused(f"verb {verb}: no argument {name}")
+            raise Refused("verb-no-argument", {"verb": verb, "name": name})
         if name in given:
-            raise Refused(f"verb {verb}: {name} is given twice")
+            raise Refused("verb-argument-twice", {"verb": verb, "name": name})
         if not value:
-            raise Refused(f"verb {verb}: {name} is empty")
+            raise Refused("verb-argument-empty", {"verb": verb, "name": name})
         given[name] = value
     missing = [name for name in declared if name not in given]
     if missing:
-        raise Refused(f"verb {verb}: {', '.join(missing)} not given")
+        raise Refused(
+            "verb-arguments-missing", {"verb": verb, "names": ", ".join(missing)}
+        )
     return given
 
 
@@ -669,16 +662,16 @@ def _verb(args: Strict, ctx: Context) -> int:
         raise TypeError("verb takes VerbArgs")
     products = [(stack, m) for stack, m in box_entries(ctx) if isinstance(m, Product)]
     if not products:
-        raise Refused("verb: the box runs no product")
+        raise Refused("verb-no-product")
     stack, made = products[0]
     declared = made.verbs.get(args.name)
     if declared is None:
-        raise Refused(f"verb: the product has no verb {args.name}")
+        raise Refused("verb-unknown", {"verb": args.name})
     values = _values(args.name, list(declared.args), args.pairs)
     # the registry's mark (DM-198): the product says which of its verbs is
     destroys = VERB.destructive.declared and declared.destructive
     if not destroys and args.confirm is not None:
-        raise Refused(f"verb {args.name}: --confirm is for a destructive verb")
+        raise Refused("verb-confirm-unasked", {"verb": args.name})
     name, confirm = args.name, args.confirm
 
     def allowed(box: Box) -> None:
@@ -686,21 +679,23 @@ def _verb(args: Strict, ctx: Context) -> int:
         (DM-24): the copy and the minted files read now."""
         role = _role(ctx, "verb")
         if declared.roles is not None and role not in declared.roles:
-            raise Refused(f"verb {name}: not for the role {role}")
+            raise Refused("verb-role", {"verb": name, "role": role})
         if destroys:
             _confirmed(ctx, f"verb {name}", confirm)
         known = box_secrets(ctx, read_copy(ctx).passport)
         if known.unread:
             stack, why = known.unread[0]
-            raise Refused(f"verb: the secrets of {stack} cannot be read ({why})")
+            raise Refused(
+                "secrets-unread", {"verb": "verb", "stack": stack, "why": why}
+            )
         for key, value in values.items():
             if value in known.every or value.strip() in known.every:
-                raise Refused(f"verb {name}: {key} is a secret of the box")
+                raise Refused("verb-secret", {"verb": name, "name": key})
 
     service = verb_service(made, args.name)
     entry = verb_entry(made, args.name)
     if service is None or entry not in made.stacks:
-        raise Refused(f"verb {args.name}: no service of the product's entry {entry}")
+        raise Refused("verb-no-service", {"verb": args.name, "entry": entry})
     compose = compose_of(ctx, stack, made, entry)
     argv = [*shlex.split(declared.run), *(values[name] for name in declared.args)]
     jobs = {job.service for job in made.stacks[entry].jobs.values()}
@@ -760,7 +755,7 @@ def _filters(pairs: list[str]) -> dict[str, str]:
     for pair in pairs:
         name, sep, value = pair.partition("=")
         if not sep or not name:
-            raise Refused(f"logs: {pair!r} is not <field>=<value>")
+            raise Refused("logs-pair", {"pair": pair})
         found[name] = value
     return found
 
@@ -791,7 +786,7 @@ def _entry(ctx: Context, entry: str) -> ComposeStack:
     for stack, made in box_entries(ctx):
         if entry in made.stacks:
             return compose_of(ctx, stack, made, entry)
-    raise Refused(f"the box runs no entry {entry}")
+    raise Refused("no-entry", {"verb": "logs", "entry": entry})
 
 
 STAMP = re.compile(r"^(\d{4}-\d\d-\d\dT\S+) (.*)$", re.S)
@@ -817,13 +812,13 @@ def _logs(args: Strict, ctx: Context) -> int:
     filters = _filters(words)
     filters_said = list(words)
     if args.tail is not None and not args.tail.isdigit():
-        raise Refused("logs: --tail is a number of lines")
+        raise Refused("logs-tail")
     tail = int(args.tail) if args.tail is not None else None
     compose = _entry(ctx, args.stack)
     known = box_secrets(ctx, read_copy(ctx).passport)
     if known.unread:
         stack, why = known.unread[0]
-        raise Refused(f"logs: the secrets of {stack} cannot be read ({why})")
+        raise Refused("secrets-unread", {"verb": "logs", "stack": stack, "why": why})
     secrets = Secrets(known.values)
     argv = ["logs", "--no-color", "--no-log-prefix", "--timestamps"]
     if args.follow:
@@ -867,7 +862,7 @@ def _logs(args: Strict, ctx: Context) -> int:
     except (Interrupted, KeyboardInterrupt):  # Ctrl-C ends -f: as it is meant to
         pass  # (DM-92: under the command's interrupt the runner raises Interrupted)
     except RunnerError as error:
-        raise Refused(f"logs: {error}") from None
+        raise Refused("logs-failed", {"error": str(error)}) from None
     if not args.follow:
         # --tail N is N lines in all, the newest by their stamps (DM-107):
         # compose gives N of each service
@@ -899,9 +894,9 @@ def _action(action: str) -> Callable[[Strict, Context], int]:
         if args.stack is not None:
             entries = [c for c in entries if c.entry == args.stack]
             if not entries:
-                raise Refused(f"{action}: the box runs no entry {args.stack}")
+                raise Refused("no-entry", {"verb": action, "entry": args.stack})
         elif args.service is not None:
-            raise Refused(f"{action}: a service is named with its entry")
+            raise Refused("service-without-entry", {"verb": action})
         if action == "stop":
             entries.reverse()
         chosen = [args.service] if args.service is not None else None
@@ -986,17 +981,17 @@ def _connect(args: DbArgs, ctx: Context, compose: ComposeStack) -> int:
     6. rejected: the machine making a role -- a write into the product's
        cluster, outside every migration."""
     if args.dump is not None:
-        raise Refused("db connect: takes the entry and --confirm alone")
+        raise Refused("entry-and-confirm-alone", {"verb": "db connect"})
     passport = read_copy(ctx).passport
     if passport is None:
-        raise Refused("db connect: the box has no passport to read its role")
+        raise Refused("no-passport-role", {"verb": "db connect"})
     if passport.server.role == "prod":
         _confirmed(ctx, "db connect on prod", args.confirm)
     elif args.confirm is not None:
-        raise Refused("db connect: --confirm is asked on prod only")
+        raise Refused("connect-confirm-unasked")
     runner = ctx.runner
     if not isinstance(runner, Interactive):
-        raise Refused("db connect: this runner hands no terminal")
+        raise Refused("connect-no-terminal")
     app = compose.app_service or ""
 
     def lines_of(argv: list[str]) -> list[str]:
@@ -1020,9 +1015,9 @@ def _connect(args: DbArgs, ctx: Context, compose: ComposeStack) -> int:
                 )
             )
         ).strip():
-            raise Refused(f"db connect: the database {found.service} does not run")
+            raise Refused("connect-database-down", {"service": found.service})
     except (RunnerError, ValueError, StepFailed) as error:
-        raise Refused(f"db connect: the database cannot be found ({error})") from None
+        raise Refused("connect-database-unknown", {"error": str(error)}) from None
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     # a path inside the database's container, not on the box
     inside = f"/tmp/pridem-connect-{stamp}.log"  # noqa: S108

@@ -1,4 +1,5 @@
-"""Verdicts of deploys in ``history/`` for the stand and the roll-back (DM-24)."""
+"""Verdicts of deploys in ``history/`` for the roll-back (DM-24) and what
+history says (DM-241: the rule of the stand is gone)."""
 
 from pathlib import Path
 
@@ -9,10 +10,8 @@ from report_support import example, load
 from pridem.events import Json, Secrets
 from pridem.plan import Stack
 from pridem.report.schema import Verdict
-from pridem.runner import FakeCall, Stream
 from pridem.stacks.passport import load_passport
 from pridem.state import Box
-from pridem.steps.git import git_env
 from pridem.steps.passport import PASSPORT_COPY, Fetched
 from pridem.verbs.plans import Source, Wanted, deploy_plan
 from pridem.verbs.run import Session
@@ -39,11 +38,10 @@ def deploy_verdict(
     result: str = "red",
     head: str | None = None,
     release: str | None = None,
-    refused: dict[str, Json] | None = None,
 ) -> Verdict:
     """A verdict of ``verb``: ``fetch_root`` of ``head`` when given, a failed
     ``build`` when red, ``finalize`` putting ``release`` in ``current`` when
-    green, ``stand`` failed by ``refused`` when given."""
+    green."""
     data = example()
     run = run_of(n)
     data["run_id"] = run
@@ -69,18 +67,7 @@ def deploy_verdict(
                 },
             }
         )
-    if refused is not None:
-        steps.append(
-            {
-                "stack": "pridem-sources",
-                "name": "stand",
-                "phase": "main",
-                "order": 3,
-                "status": "failed",
-                "reason": refused,
-            }
-        )
-    elif result == "red":
+    if result == "red":
         steps.append(
             {
                 "stack": STACK,
@@ -125,23 +112,6 @@ def history(root: Path, *verdicts: Verdict) -> Box:
         for verdict in verdicts:
             box.write_verdict(verdict)
     return box
-
-
-def log_call(fs_root: Path, commit: str, *tasks: str, code: int = 0) -> FakeCall:
-    """``git log`` of the ``Task`` trailers of ``commit`` in the bare repository."""
-    bare = fs_root / "opt" / STACK / "git"
-    argv = (
-        "git",
-        "-C",
-        str(bare),
-        "log",
-        "-1",
-        "--format=%(trailers:key=Task,valueonly,separator=%x2C)",
-        commit,
-        "--",
-    )
-    lines = () if code else ((Stream.STDOUT, ",".join(tasks)),)
-    return FakeCall(argv, code=code, lines=lines, env=git_env(fs_root))
 
 
 def deploy_verbs_box(fs_root: Path, verb: str, role: str) -> Stack:

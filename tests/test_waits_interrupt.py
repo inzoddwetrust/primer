@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 from passport_support import passport_example
+from test_steps_passport import PassportPanel, panel_steps
 
-from pridem.events import Secrets
 from pridem.interrupt import Interrupt, Interrupted
 from pridem.runner import FakeCall, FakeRunner
 from pridem.stacks.passport import PASSPORT
@@ -24,7 +24,7 @@ from pridem.steps.egress import STATE_FORMAT, Egress
 from pridem.steps.frontend import Frontend
 from pridem.steps.host import WaitHostQuiet
 from pridem.steps.keys import DeployKey
-from pridem.steps.passport import Fetched, FetchPassport, _NotRecipient
+from pridem.steps.passport import Fetched, FetchPassport
 
 Wait = Callable[[StepContext], object]
 
@@ -66,26 +66,14 @@ def _key(tmp: Path, sleep: Callable[[float], None], mp: pytest.MonkeyPatch) -> W
 def _passport(
     tmp: Path, sleep: Callable[[float], None], mp: pytest.MonkeyPatch
 ) -> Wait:
+    """Changed by DM-241: the box waits for the Panel's passport, not for
+    the ops repository -- the Panel says it holds none for the box yet."""
     ticks = count()
-    step = FetchPassport(
-        Fetched(),
-        tmp,
-        secrets=Secrets(()),
-        server="box",
-        ops=passport.OpsSource("file:///ops.git"),
-        wait_s=3,
-        poll_s=1,
-        sleep=sleep,
-    )
+    _, [step] = panel_steps(tmp, PassportPanel(tmp), wait_s=3, sleep=sleep)
+    assert isinstance(step, FetchPassport)
     step.clock = lambda: float(next(ticks))
-
-    def not_yet(*args: object) -> object:
-        raise _NotRecipient
-
-    mp.setattr(step, "_source", not_yet)
-    mp.setattr(step, "_fetch", lambda ctx: "c" * 40)
     mp.setattr(passport, "public_key", lambda ctx, key: "age1box")
-    return lambda ctx: step._wait(ctx, tmp / "t", None)
+    return lambda ctx: step._wait(ctx, tmp / "t")
 
 
 def _proxy(tmp: Path, sleep: Callable[[float], None], mp: pytest.MonkeyPatch) -> Wait:

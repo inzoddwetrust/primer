@@ -1,5 +1,6 @@
-"""The steps of ``pridem register`` (DM-139): the box's key, then its
-registration in the Panel by a one-time token (``PRIMER-PANEL-TZ-2`` 4).
+"""The steps of ``pridem register`` (DM-139): the box's key, its age key
+(``age_key``, ``pridem.steps.passport``; DM-241), then its registration in
+the Panel by a one-time token (``PRIMER-PANEL-TZ-2`` 4).
 
 ``box_key`` mints the key when the box has none (``pridem.identity``); a key
 in place is taken as it is, a damaged one refuses -- never fixed, never
@@ -7,10 +8,13 @@ minted over. A box registered with no key refuses too: a new key would not be
 the one the Panel knows.
 
 ``register`` sends ``RegisterRequest`` of contract 4 to ``<panel>/agent/v1/
-register``, unsigned -- the token is the proof (gate of DM-153) -- with the
-protocol's version in its header, and keeps the answer in
-``registration.json``. A box registered already refuses before any request
-(``already``): the token of a second registration would be spent for nothing.
+register`` -- the machine's version, the public half of the box's key and of
+its age key; the box has no passport yet (DM-241): the Panel issued the token
+for one server and answers its name. The request is unsigned -- the token is
+the proof (gate of DM-153) -- and carries the protocol's version in its
+header; the answer is kept in ``registration.json``. A box registered
+already refuses before any request (``already``): the token of a second
+registration would be spent for nothing.
 The Panel's refusals are the step's codes one to one; a Panel that does not
 answer is ``unreachable {cause}``; any other answer -- a 201 that is not a
 ``RegisterResponse`` of contract 4 (an unknown field, a ``null``, an
@@ -88,7 +92,6 @@ from pridem.protocol import (
 from pridem.steps.base import (
     CheckResult,
     Mode,
-    Role,
     Step,
     StepContext,
     StepFailed,
@@ -111,7 +114,6 @@ REFUSED: frozenset[RefusalCode] = frozenset(
         "token-used",
         "token-expired",
         "name-taken",
-        "product-mismatch",
         "protocol-too-old",
         "protocol-too-new",
     }
@@ -153,7 +155,8 @@ class PanelUnreachable(Exception):
 
 @dataclass(frozen=True)
 class Answer:
-    """The Panel's answer: its status and at most ``ANSWER_MAX + 1`` bytes."""
+    """The Panel's answer: its status and at most its transport's ``limit``
+    and one byte more."""
 
     status: int
     body: bytes
@@ -188,8 +191,11 @@ class HttpTransport:
     """``http.client`` of the standard library: TLS with the system's trust
     for ``https``, plain for the loopback's ``http``."""
 
-    def __init__(self, timeout: float = TIMEOUT_S) -> None:
+    def __init__(self, timeout: float = TIMEOUT_S, limit: int = ANSWER_MAX) -> None:
         self.timeout = timeout
+        self.limit = limit
+        """The most of an answer read: this and one byte more -- an answer
+        longer than ``limit`` is not of contract 4."""
 
     def post(self, url: str, body: bytes, headers: Mapping[str, str]) -> Answer:
         return self.request("POST", url, body, headers, self.timeout)
@@ -217,7 +223,7 @@ class HttpTransport:
         try:
             connection.request(method, parts.path, body=body, headers=dict(headers))
             response = connection.getresponse()
-            return Answer(response.status, response.read(ANSWER_MAX + 1))
+            return Answer(response.status, response.read(self.limit + 1))
         except socket.gaierror:
             raise PanelUnreachable("dns") from None
         except ssl.SSLError:
@@ -284,17 +290,6 @@ class BoxKey(Step):
         )
 
 
-@dataclass(frozen=True)
-class Applicant:
-    """What the box says of itself to the Panel: from its passport and the
-    machine."""
-
-    server_name: str
-    role: Role
-    product_repo: str
-    machine_version: str
-
-
 def _answered(answer: Answer) -> RegisterResponse:
     """The Panel's answer read: a ``RegisterResponse`` with 201, a refusal of
     a registration by its code, anything else ``answer-unread``."""
@@ -324,8 +319,8 @@ class Register(Step):
 
     name = "register"
     title = "Register the box in the Panel"
-    said = "box {box_id}"
-    order = 2
+    said = "box {box_id} as {server_name}"
+    order = 3
     modes = MODES
     codes: ClassVar[dict[str, str]] = {
         "register": "register the box in the Panel {panel}",
@@ -339,9 +334,6 @@ class Register(Step):
         "token-used": "the token is used already: a token registers one box",
         "token-expired": "the token has expired: ask the Panel for a new one",
         "name-taken": "the Panel has a server of this name already",
-        "product-mismatch": (
-            "the product's repository is not the one of the token's project"
-        ),
         "protocol-too-old": "the Panel no longer reads this machine's protocol",
         "protocol-too-new": "the Panel does not read this machine's protocol yet",
         "unreachable": "the Panel did not answer ({cause})",
@@ -354,7 +346,8 @@ class Register(Step):
         *,
         panel: str,
         token: str,
-        applicant: Applicant,
+        machine_version: str,
+        age_public: Callable[[StepContext], str],
         transport: Transport,
         owner: int,
         now: Callable[[], datetime],
@@ -362,7 +355,8 @@ class Register(Step):
         self.root = root
         self.panel = panel
         self.token = token
-        self.applicant = applicant
+        self.machine_version = machine_version
+        self.age_public = age_public
         self.transport = transport
         self.owner = owner
         self.now = now
@@ -380,11 +374,9 @@ class Register(Step):
         seed = load_seed(self.root, self.owner)  # box_key read it back before
         asked = RegisterRequest(
             token=SecretStr(self.token),
-            server_name=self.applicant.server_name,
-            role=self.applicant.role,
-            product_repo=self.applicant.product_repo,
-            machine_version=self.applicant.machine_version,
+            machine_version=self.machine_version,
             box_key_public=public_key(seed),
+            age_key_public=self.age_public(ctx),  # age_key read it back before
         )
         body = asked.model_dump_json(exclude_none=True).encode("utf-8")
         headers = {
@@ -411,6 +403,7 @@ class Register(Step):
         return Verified(
             {
                 "box_id": registration.box_id,
+                "server_name": registration.server_name,
                 "agent_url": registration.agent_url,
                 "panel": registration.panel,
                 "registered_at": registration.registered_at,

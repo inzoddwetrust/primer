@@ -266,10 +266,6 @@ def package_dir(root: Path, stack: str, package: Package) -> Path:
     return root / "opt" / stack / "releases" / package_release(package, root, stack)
 
 
-ADDRESS_KEY = "pridem.address"
-"""The key of a bare repository's git config that holds its address."""
-
-
 MARKER = ".pridem"
 """``/opt/<stack>/.pridem``: the machine's mark on the directory of a stack it
 checked out, holding the stack's name (DM-76). ``destroy`` and ``gc`` take as
@@ -350,9 +346,6 @@ class Checkout:
             self.git(ctx, "remote", "add", "origin", self.repo.url())
         else:
             self.git(ctx, "remote", "set-url", "origin", self.repo.url())
-        # the address as given: the remote holds the ssh alias, not the address
-        # (``pridem/verbs/plans.py`` reads where a box's passport comes from)
-        self.git(ctx, "config", ADDRESS_KEY, self.repo.address)
         args = ("fetch", "--quiet", "--prune", "--tags", "--force", "origin")
         by_key(
             ctx,
@@ -737,7 +730,7 @@ class CheckLock(_SourceStep):
                     "missing-tag",
                     {"service": name, "tag": entry.tag, "repo": dependency.repo},
                 )
-            if len(entry.commit) < 7 or not target.commit.startswith(entry.commit):
+            if target.commit != entry.commit:  # a full sha both (DM-241)
                 raise StepFailed(
                     "lock-commit",
                     {

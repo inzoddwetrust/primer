@@ -68,12 +68,19 @@ def run(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[Body, list[B
     yield verdict, lines
 
 
+AGE_PUBLIC = "age1lnd9qkxjp5mu39s96ddlksq2qs7f36jnxc0hyanulcmx6fnnv4zs6u9dad"
+"""A public half of an age key, as ``age-keygen`` prints it."""
+
+
 def _samples(verdict: Body, lines: list[Body]) -> dict[str, Body]:
     """A whole body of every message.
 
     Changed by DM-189, on the dispatcher's word 24.11: the token is 16
     characters or more (a ``SecretStr`` of that length), ``Command`` carries
-    ``expires_at``, required now."""
+    ``expires_at``, required now. Changed by DM-241, on the dispatcher's word
+    30.11: a registration without a passport -- the age key's public half,
+    the server's name in the answer; ``PassportDelivery``; the reason of a
+    refusal before a run."""
     envelope: Body = {
         "verdict": verdict,
         "signature": "c2lnbmF0dXJl",
@@ -84,14 +91,13 @@ def _samples(verdict: Body, lines: list[Body]) -> dict[str, Body]:
         "Refusal": {"code": "token-used"},
         "RegisterRequest": {
             "token": "one-time-token-of-the-panel",
-            "server_name": "velo-dev",
-            "role": "test",
-            "product_repo": "git@github.com:a/velo.git",
             "machine_version": "0.1.8",
             "box_key_public": "ed25519 AAAA",
+            "age_key_public": AGE_PUBLIC,
         },
         "RegisterResponse": {
             "box_id": "box-1",
+            "server_name": "velo-dev",
             "agent_url": "https://api.primer.team/agent/v1/",
             "heartbeat_s": 30,
             "full_state_s": 300,
@@ -112,7 +118,11 @@ def _samples(verdict: Body, lines: list[Body]) -> dict[str, Body]:
             "expires_at": "2026-11-24T10:10:00Z",
             "confirmed_at": "2026-11-24T10:00:00Z",
         },
-        "CommandRefusal": {"code": "args-refused"},
+        "CommandRefusal": {
+            "code": "refused-before-run",
+            "reason": {"refused": "no-entry", "params": {"verb": "db", "entry": "x"}},
+        },
+        "PassportDelivery": {"passport": "server:\n    name: ENC[AES256_GCM,data:x]\n"},
         "EventBatch": {"from_seq": 1, "events": list[Json](lines)},
         "EventsAccepted": {"last_seq": len(lines)},
         "VerdictEnvelope": envelope,
@@ -245,7 +255,7 @@ def test_the_envelope_carries_contract_2s_verdict(run: tuple[Body, list[Body]]) 
 @pytest.mark.parametrize(
     ("model", "field", "value"),
     [
-        (RegisterRequest, "role", "staging"),
+        (RegisterRequest, "age_key_public", "age1short"),
         (Command, "confirmed_at", "2026-11-24 10:00"),
     ],
 )

@@ -5,6 +5,7 @@
       "properties": {
         "commit": {
           "minLength": 1,
+          "pattern": "^[0-9a-f]{40}$",
           "title": "Commit",
           "type": "string"
         },

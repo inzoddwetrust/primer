@@ -10,6 +10,7 @@ import pytest
 import yaml
 from data_support import APP_IMAGE, SHA, STACK, blank_box
 from plan_support import ListSink
+from refusal_support import no_verdict
 from test_verbs_data import (
     _cli,
     _service,
@@ -184,7 +185,7 @@ def test_db_reset_on_test_with_the_name_makes_the_database_new(tmp_path: Path) -
     blank_box(prod, role="prod", name="box-1")
     with FakeRunner() as runner:
         code, out, err = _cli(prod, RESET, runner)
-    assert (code, out) == (1, "") and "role test only" in err
+    assert code == 1 and no_verdict(out) and "role test only" in err
 
 
 @pytest.mark.parametrize(
@@ -201,7 +202,7 @@ def test_db_reset_is_refused_before_the_run(
     blank_box(tmp_path, role=role, name="box-1")
     with FakeRunner() as runner:
         code, out, err = _cli(tmp_path, ["db", "reset", STACK, *confirm], runner)
-    assert (code, out) == (1, "")
+    assert code == 1 and no_verdict(out)
     assert said in err
 
 
@@ -214,7 +215,7 @@ def test_db_reset_of_an_entry_without_migrate_is_refused(tmp_path: Path) -> None
         code, out, err = _cli(
             tmp_path, ["db", "reset", "comms", "--confirm", "box-1"], runner
         )
-    assert (code, out) == (1, "") and "no migrate" in err
+    assert code == 1 and no_verdict(out) and "no migrate" in err
 
 
 @pytest.mark.parametrize(
@@ -629,7 +630,7 @@ def test_probe_DM_22_seed_outside_its_role_is_refused(tmp_path: Path) -> None:
     _with_seeds(tmp_path, "prod", ROLED)
     with FakeRunner() as runner:
         code, out, err = _cli(tmp_path, ["seed", STACK, "--profile", "demo"], runner)
-    assert (code, out) == (1, "") and "not for the role prod" in err
+    assert code == 1 and no_verdict(out) and "not for the role prod" in err
     other = tmp_path / "test"
     other.mkdir()
     cs = _with_seeds(other, "test", ROLED)
@@ -699,7 +700,7 @@ def test_the_verb_seed_refuses_before_the_run(
     _with_seeds(tmp_path, "test", ROLED)
     with FakeRunner() as runner:
         code, out, err = _cli(tmp_path, argv, runner)
-    assert (code, out) == (1, ""), err
+    assert code == 1 and no_verdict(out), err
     assert said in err
 
 
@@ -736,7 +737,7 @@ def test_seed_reset_runs_the_products_reset_on_the_roles_of_its_profile(
     _with_seeds(home, "prod", resettable)
     with FakeRunner() as runner:
         code, out, err = _cli(home, argv, runner)
-    assert (code, out) == (1, "") and "not for the role prod" in err
+    assert code == 1 and no_verdict(out) and "not for the role prod" in err
 
 
 def _command_call(cs: ComposeStack, *tail: str) -> FakeCall:

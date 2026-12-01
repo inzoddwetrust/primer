@@ -17,6 +17,7 @@ import yaml
 from data_support import STACK, blank_box
 from passport_support import section
 from pydantic import SecretStr
+from refusal_support import no_verdict
 from test_probe_DM_54_recover import Refusing
 from test_steps_types import OPENAPI, Container, generated, head, run, types
 from test_verbs_data import head_call, running_call
@@ -210,7 +211,7 @@ def test_a_run_with_secrets_it_cannot_read_is_refused(tmp_path: Path) -> None:
     _broken_minted(tmp_path)
     with FakeRunner() as runner:
         code, out, err = _cli(tmp_path, ["--json", "db", "migrate", STACK], runner)
-    assert (code, out) == (1, "")
+    assert code == 1 and no_verdict(out)
     assert f"the secrets of {STACK} cannot be read (minted)" in err
     assert not list((tmp_path / "opt" / "pridem" / "journal").glob("*.jsonl"))
 

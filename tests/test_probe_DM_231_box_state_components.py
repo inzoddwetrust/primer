@@ -83,10 +83,16 @@ def test_the_mirror_of_the_box_gives_the_head_and_the_tags(tmp_path: Path) -> No
 
 
 def test_a_job_s_last_good_end_is_its_record(tmp_path: Path) -> None:
+    """Changed by DM-241: a job comes with its compose service, which the
+    part says (``JobPart.service``)."""
     record = tmp_path / "opt" / "blank" / "jobs" / "blank" / "init"
     record.parent.mkdir(parents=True)
     record.write_text("hash\n")
-    found = _jobs(tmp_path, "blank", "blank", ["init", "never"])
+    found = _jobs(tmp_path, "blank", "blank", {"init": "migrator", "never": "seeder"})
+    assert [(part.job, part.service) for part in found] == [
+        ("init", "migrator"),
+        ("never", "seeder"),
+    ]
     assert found[0].job == "init" and found[0].last is not None
     assert found[0].last.result == "ok"
     assert found[1].job == "never" and found[1].last is None

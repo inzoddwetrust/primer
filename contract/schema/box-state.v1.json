@@ -233,6 +233,41 @@
       "title": "Images",
       "type": "object"
     },
+    "InstanceSet": {
+      "additionalProperties": false,
+      "description": "The run that put the instance on the server (DM-241): when it ended,\nhow it was started -- the console, a timer, the Panel -- and the Panel's\ncommand when it ran one; the person is the Panel's to name by it.",
+      "properties": {
+        "at": {
+          "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ$",
+          "title": "At",
+          "type": "string"
+        },
+        "command": {
+          "title": "Command",
+          "type": "string"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "via": {
+          "enum": [
+            "local",
+            "panel",
+            "timer"
+          ],
+          "title": "Via",
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "run_id",
+        "via"
+      ],
+      "title": "InstanceSet",
+      "type": "object"
+    },
     "JobLast": {
       "additionalProperties": false,
       "description": "The last time a job ended well (its record, contract 3 rule 75); a job\nthat never did has none -- a failure leaves no record.",
@@ -257,6 +292,7 @@
     },
     "JobPart": {
       "additionalProperties": false,
+      "description": "A one-shot job of an entry: its name, the compose service it runs as\n(DM-241: the Panel offers no \"Start\" for a job -- it is no long-running\nservice) and when it last ended well.",
       "properties": {
         "job": {
           "title": "Job",
@@ -264,10 +300,15 @@
         },
         "last": {
           "$ref": "#/$defs/JobLast"
+        },
+        "service": {
+          "title": "Service",
+          "type": "string"
         }
       },
       "required": [
-        "job"
+        "job",
+        "service"
       ],
       "title": "JobPart",
       "type": "object"
@@ -384,6 +425,9 @@
         "instance": {
           "title": "Instance",
           "type": "string"
+        },
+        "instance_set": {
+          "$ref": "#/$defs/InstanceSet"
         },
         "kind": {
           "enum": [

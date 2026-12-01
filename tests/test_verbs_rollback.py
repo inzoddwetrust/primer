@@ -40,6 +40,7 @@ from history_support import (
 )
 from passport_support import passport_example, section, write_passport
 from plan_support import plan
+from refusal_support import no_verdict
 
 from pridem.cli import run
 from pridem.events import Code, Secrets, StepRecord
@@ -50,7 +51,7 @@ from pridem.state import Box
 from pridem.steps.history import previous_releases
 from pridem.steps.migrate import Migrate
 from pridem.steps.passport import Fetched
-from pridem.steps.stand import RollbackCheck
+from pridem.steps.rollback import RollbackCheck
 from pridem.verbs import deploy as deploy_verbs
 from pridem.verbs.plans import Source, Wanted, deploy_plan
 from pridem.verbs.run import Planned, Session
@@ -139,7 +140,7 @@ def test_probe_DM_24_test_rollback_never_moves_current_past_branch(
     )
     link = tmp_path / "opt" / STACK / "current"
     code, out, err, added = _cli(tmp_path, file, FakeRunner())
-    assert code == 1 and out == ""
+    assert code == 1 and no_verdict(out)
     assert f"git revert {red} on main" in err, err
     assert added == []
     assert list((tmp_path / "opt" / "pridem" / "journal").iterdir()) == []

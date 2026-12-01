@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from refusal_support import no_verdict
 from state_support import header, run_id, state
 
 from pridem import __version__
@@ -92,7 +93,7 @@ def test_probe_DM_16_unknown_verb_or_arg_refused_before_run(
 ) -> None:
     root = tmp_path / "opt" / "pridem"
     code, out, err = _run(argv, root)
-    assert (code, out) == (1, "")
+    assert code == 1 and no_verdict(out)
     assert err.startswith("pridem: ") and err.endswith("\n")
     assert not root.exists(), "refused before anything ran"
     # the pair: the same root is created by a run that is not refused
@@ -130,7 +131,7 @@ def test_status_quarantines_a_damaged_state_json(tmp_path: Path) -> None:
     root.mkdir(mode=0o700)
     (root / "state.json").write_bytes(b"{")
     code, out, err = _run(["status"], root)
-    assert (code, out) == (1, "")
+    assert code == 1 and no_verdict(out)
     assert (
         err == "pridem: state-damaged: state.json cannot be read; nothing is changed\n"
     )
@@ -145,7 +146,7 @@ def test_status_on_a_busy_box_is_refused_without_a_verdict(tmp_path: Path) -> No
     box = Box(root)
     with box.lock("deploy"):
         code, out, err = _run(["status"], root)
-    assert (code, out) == (1, "")
+    assert code == 1 and no_verdict(out)
     assert "busy" in err
     assert len(_verdicts(root)) == 1
     assert len(list((root / "journal").iterdir())) == 1

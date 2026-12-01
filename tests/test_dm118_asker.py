@@ -217,7 +217,9 @@ def test_a_console_pauses_and_resumes_its_ticker() -> None:
 
 def test_the_plan_hands_the_asker_to_every_step_that_asks() -> None:
     """Q1: ``passport_steps`` and every ``RenderEnv`` of ``deploy_plan`` get
-    ``ask=wanted.ask`` -- the wire that was cut."""
+    the plan's ``ask`` -- the wire that was cut. Changed by DM-241, on the
+    gate's word 30.11: that ``ask`` is ``wanted.ask`` for a passport from a
+    file and nobody for the Panel's (its secrets are the Panel's)."""
     tree = ast.parse(PLANS.read_text(encoding="utf-8"))
     calls = [
         node
@@ -229,7 +231,14 @@ def test_the_plan_hands_the_asker_to_every_step_that_asks() -> None:
     assert len(calls) == 3
     for call in calls:
         given = {kw.arg: ast.unparse(kw.value) for kw in call.keywords}
-        assert given.get("ask") == "wanted.ask", ast.unparse(call)
+        assert given.get("ask") == "ask", ast.unparse(call)
+    assigned = [
+        ast.unparse(node.value)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign)
+        and [ast.unparse(target) for target in node.targets] == ["ask"]
+    ]
+    assert assigned == ["wanted.ask if panel is None else None"]
 
 
 @pytest.mark.parametrize(

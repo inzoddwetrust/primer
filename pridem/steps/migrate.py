@@ -272,7 +272,7 @@ class Migrate(Step):
 
     def target_head(self, ctx: StepContext) -> str:
         """The one alembic head of the target release's image; ``rollback``
-        measures it too (``steps/stand.py``)."""
+        measures it too (``steps/rollback.py``)."""
         found, read = self._heads(ctx)
         if not found:
             raise StepFailed("no-heads", {"stack": self.compose.entry, "lines": read})

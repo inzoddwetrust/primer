@@ -19,6 +19,7 @@ from pathlib import Path
 
 import yaml
 from data_support import STACK
+from refusal_support import no_verdict
 from test_dm110_confirm import Refusing
 from test_verbs_data import _a_dump
 from test_verbs_project import _box
@@ -144,7 +145,7 @@ def test_probe_DM_198_the_marks_of_the_registry_are_what_the_verbs_do(
                 before = _history(tmp_path)
                 with FakeRunner() as runner:  # nothing runs
                     code, out, err = _run(tmp_path, [*argv, *name], runner)
-                assert (code, out) == (1, ""), (case, argv, name, err)
+                assert code == 1 and no_verdict(out), (case, argv, name, err)
                 assert "confirm" in err, (case, argv, name, err)
                 assert _history(tmp_path) == before, (case, argv, name)
     # the pair: named, each goes on -- a verdict (every command of it refused)
@@ -175,7 +176,7 @@ def test_probe_DM_198_the_marks_of_the_registry_are_what_the_verbs_do(
         before = _history(tmp_path)
         with FakeRunner() as runner:
             code, out, err = _run(tmp_path, ["--command", "c1", *argv], runner)
-        assert (code, out) == (1, ""), (argv, err)
+        assert code == 1 and no_verdict(out), (argv, err)
         refusal = f"pridem: {words} writes no verdict: --command has nothing to carry"
         assert err.strip() == refusal, (argv, err)
         assert _history(tmp_path) == before, argv

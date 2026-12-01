@@ -69,7 +69,7 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("test_probe_DM_12_planted_dpkg_lock_waits_then_passes", "a"),
     ("test_probe_DM_12_planted_dpkg_lock_over_timeout_is_red_without_checkmark", "a"),
     ("test_probe_DM_132_swap_on_the_box_and_memory_refused", "a"),  # DM-132
-    ("test_tier3_box_decrypts_its_passport_from_the_ops_repository", "a"),
+    ("test_tier3_box_decrypts_its_passport_from_the_panel", "a"),
     ("test_tier3_passport_not_for_this_box_is_red_with_its_key", "a"),
     ("test_probe_DM_10_blank_is_fetched_by_ref_over_ssh", "a"),
     ("test_tier3_ssh_github_on_443_serves_the_pinned_keys", "a"),  # DM-188
@@ -173,6 +173,7 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("test_probe_DM_143_no_token_installs_the_machine_and_says_why", "j"),
     ("test_probe_DM_143_one_command_installs_registers_and_runs_the_agent", "j"),
     ("test_probe_DM_143_the_agent_service_survives_a_restart", "j"),
+    ("test_probe_DM_241_one_command_and_the_panel_s_passport", "j"),
     ("test_probe_DM_143_a_used_token_is_refused", "j"),
     # n -- the agent's checks with their planted defects, the Panel away in the
     # middle of a run (DM-144): after every last test in the files, a group of
@@ -259,6 +260,7 @@ CHAINS: tuple[tuple[str, ...], ...] = (
      "test_probe_DM_143_no_token_installs_the_machine_and_says_why",
      "test_probe_DM_143_one_command_installs_registers_and_runs_the_agent",
      "test_probe_DM_143_the_agent_service_survives_a_restart",
+     "test_probe_DM_241_one_command_and_the_panel_s_passport",
      "test_probe_DM_143_a_used_token_is_refused"),
 )  # fmt: skip
 """The tests that stand on each other (DM-208): the tests of a chain are in

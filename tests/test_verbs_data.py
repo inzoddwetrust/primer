@@ -12,6 +12,7 @@ import pytest
 from compose_support import current_lines
 from data_support import SHA, STACK, blank_box
 from plan_support import ListSink
+from refusal_support import no_verdict
 
 from pridem.cli import run as cli
 from pridem.events import Code, Json, PlanOutcome
@@ -561,7 +562,7 @@ def test_db_restore_asks_the_server_s_name_on_any_role(
             code, out, err = _cli(
                 tmp_path, ["db", "restore", STACK, str(path), *confirm], runner
             )
-        assert (code, out) == (1, ""), err
+        assert code == 1 and no_verdict(out), err
         assert "--confirm box-1" in err
     cs = compose(tmp_path)
     with Copying(*insurance_calls(tmp_path, cs), *_restore_calls(cs, path)) as runner:
@@ -650,7 +651,7 @@ def test_db_restore_takes_a_dump_of_db_dump_for_that_entry_alone(
                 ["db", "restore", STACK, str(given), "--confirm", "box-1"],
                 runner,
             )
-        assert (code, out) == (1, ""), given
+        assert code == 1 and no_verdict(out), given
         assert said in err, err
 
 
@@ -830,7 +831,7 @@ def test_db_dump_of_an_entry_without_a_database_or_unknown_is_refused(
     for entry, said in (("payments", "no DATABASE_URL"), ("ghost", "runs no entry")):
         with FakeRunner() as runner:
             code, out, err = _cli(tmp_path, ["db", "dump", entry], runner)
-        assert (code, out) == (1, "")
+        assert code == 1 and no_verdict(out)
         assert said in err
 
 

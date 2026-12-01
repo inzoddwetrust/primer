@@ -7,14 +7,38 @@ from pathlib import Path
 from typing import Literal, TextIO
 
 from pridem.contract import Strict
+from pridem.events import Json
 from pridem.interrupt import Interrupt
+from pridem.report.refusal import Busy, Coded, words
 from pridem.runner import Runner, SubprocessRunner
 
 BOX_ROOT = Path("/opt/pridem")
 
 
 class Refused(Exception):
-    """Refused before anything ran: exit 1, a message, no verdict."""
+    """Refused before anything ran: exit 1, a message, no verdict.
+
+    A refusal is a code of the closed list ``REFUSALS`` and its parameters
+    (DM-241): its words are the template of its code; with ``--json`` the CLI
+    prints ``refusal`` -- the object the agent hands to the Panel. A busy box
+    gives its own object (``Busy``)."""
+
+    def __init__(
+        self,
+        code: str,
+        params: Mapping[str, Json] | None = None,
+        *,
+        busy: Busy | None = None,
+    ) -> None:
+        given: dict[str, Json] = dict(params or {})
+        self.refusal: Busy | Coded = (
+            busy
+            if busy is not None
+            else Coded.model_validate({"refused": code, "params": given})
+        )
+        self.code = code
+        self.params = given
+        super().__init__(words(code, given))
 
 
 class NoArgs(Strict):
@@ -117,7 +141,7 @@ class Verb:
     its kind); ``prints_json`` -- whether ``--json`` applies, by default when
     the verb writes a verdict (``report`` prints a stored one).
 
-    Four marks say, as data, what the verb is to whoever offers or runs it --
+    Five marks say, as data, what the verb is to whoever offers or runs it --
     the console, the box's agent, the Panel -- so none of them keeps a list of
     its own (DM-198): ``group`` -- where it is shown; ``on_box`` -- whether it
     works on a box at all (``check`` reads a repository at a path; ``state``
@@ -125,7 +149,10 @@ class Verb:
     ``destructive`` -- whether the server is named to it (``destroys``);
     ``no_verdict`` -- the values of an argument with which a verb that writes
     a verdict writes none (``ssl status``, ``db connect``: ``verdict`` is of
-    the whole verb, ``writes_verdict`` -- of a run of it).
+    the whole verb, ``writes_verdict`` -- of a run of it); ``queued`` --
+    whether the Panel offers it as a command of its queue (DM-241: ``register``
+    is the box's own first contact, never a button -- the Panel keeps no list
+    of such verbs).
     """
 
     name: str
@@ -142,6 +169,7 @@ class Verb:
     on_box: bool = True
     destructive: Destructive = Destructive()
     no_verdict: Values = ()
+    queued: bool = True
 
     @property
     def takes_json(self) -> bool:

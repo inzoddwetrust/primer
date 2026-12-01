@@ -210,7 +210,7 @@ def _services(
         "aivis",
         {
             "primer.yaml": product(tmp, dependency=True),
-            "primer.lock": lock(head[:7], "3.0.0"),
+            "primer.lock": lock(head, "3.0.0"),
         },
     )
     root = tmp / "box"

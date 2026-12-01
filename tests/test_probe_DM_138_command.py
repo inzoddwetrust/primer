@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 from data_support import blank_box
 from plan_support import Journal, ScriptedStep
+from refusal_support import no_verdict
 from test_box_held import LEFT, _gone
 
 from pridem.cli import run
@@ -172,7 +173,7 @@ def test_probe_DM_138_a_busy_box_refuses_with_its_holder(
         assert "the box is busy" in err and holder.run_id in err
     assert (sorted(history.iterdir()) if history.exists() else []) == before
     code, out, err = _cli(tmp_path, ["update"])
-    assert (code, out) == (1, "") and "the box is busy" in err
+    assert code == 1 and no_verdict(out) and "the box is busy" in err
 
 
 # --- around the probes ------------------------------------------------------------
@@ -277,7 +278,7 @@ def test_a_command_is_refused_before_the_lock(
     home = tmp_path / "opt" / "pridem"
     before = sorted(home.rglob("*"))
     code, out, err = _cli(tmp_path, argv)
-    assert (code, out) == (1, "") and said in err, err
+    assert code == 1 and no_verdict(out) and said in err, err
     assert sorted(home.rglob("*")) == before
 
 

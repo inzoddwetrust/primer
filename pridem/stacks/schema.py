@@ -98,7 +98,7 @@ RULES = {
     "R3.lock-set": (3, "primer.lock pins exactly the dependencies of primer.yaml"),
     "R3.lock-range": (3, "the locked version lies in the declared range"),
     "R3.lock-tag": (3, "a dependency is a release tag vX.Y.Z equal to its version"),
-    "R3.lock-commit": (3, "the locked commit is a lowercase hex sha of 7-40 chars"),
+    "R3.lock-commit": (3, "the locked commit is the full lowercase hex sha, 40 chars"),
     "R4.route-domain": (4, "a route is declared only for a name in host.domains"),
     "R4.route-path-closed": (
         4,

@@ -262,6 +262,170 @@
       "title": "BrandComponent",
       "type": "object"
     },
+    "Busy": {
+      "additionalProperties": false,
+      "description": "The box is busy (DM-138): its holder, or why it cannot be named.",
+      "properties": {
+        "holder": {
+          "$ref": "#/$defs/LockHolder"
+        },
+        "holder_unread": {
+          "enum": [
+            "starting",
+            "unreadable"
+          ],
+          "title": "Holder Unread",
+          "type": "string"
+        },
+        "processes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Processes",
+          "type": "array"
+        },
+        "refused": {
+          "const": "box-busy",
+          "title": "Refused",
+          "type": "string"
+        }
+      },
+      "required": [
+        "refused",
+        "processes"
+      ],
+      "title": "Busy",
+      "type": "object"
+    },
+    "Coded": {
+      "additionalProperties": false,
+      "description": "Any other refusal: its code and its parameters (DM-241).",
+      "properties": {
+        "params": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Json"
+          },
+          "title": "Params",
+          "type": "object"
+        },
+        "refused": {
+          "enum": [
+            "agent-arguments",
+            "agent-base-mismatch",
+            "agent-key-damaged",
+            "agent-not-registered",
+            "agent-registration-damaged",
+            "agent-running",
+            "backup-compose",
+            "backup-primer-yaml",
+            "check-not-a-directory",
+            "check-package-directory",
+            "check-pair",
+            "check-slot-unknown",
+            "command-and-timer",
+            "command-id",
+            "command-line",
+            "composition-collision",
+            "confirm-missing",
+            "confirm-no-passport",
+            "confirm-on-terminal",
+            "confirm-wrong",
+            "connect-confirm-unasked",
+            "connect-database-down",
+            "connect-database-unknown",
+            "connect-no-terminal",
+            "contract-invalid",
+            "dump-no-manifest",
+            "dump-not-found",
+            "dump-not-named",
+            "dump-of-another",
+            "entry-alone",
+            "entry-and-confirm-alone",
+            "given-twice",
+            "interrupted",
+            "invalid-arguments",
+            "journal-damaged",
+            "logs-failed",
+            "logs-pair",
+            "logs-tail",
+            "needs-value",
+            "no-database-url",
+            "no-entry",
+            "no-migrate",
+            "no-migrate-back",
+            "no-passport",
+            "no-passport-policy",
+            "no-passport-role",
+            "no-passport-source",
+            "no-verdict-command",
+            "no-verdict-json",
+            "not-a-timer-verb",
+            "not-confirmed",
+            "os-error",
+            "registration-damaged",
+            "report-no-verdict",
+            "report-verdict-damaged",
+            "restore-not-clean",
+            "restore-not-dumps",
+            "rollback-no-current",
+            "rollback-no-previous",
+            "rollback-test",
+            "run-id-taken",
+            "secrets-unread",
+            "seed-confirm-missing",
+            "seed-confirm-unasked",
+            "seed-dry-run-reset",
+            "seed-form",
+            "seed-install-only",
+            "seed-list-alone",
+            "seed-no-profile",
+            "seed-no-reset",
+            "seed-reset-all-form",
+            "seed-reset-all-role",
+            "seed-role",
+            "seed-two-resets",
+            "service-without-entry",
+            "short-secret",
+            "state-damaged",
+            "state-schema",
+            "test-role-only",
+            "token-missing",
+            "token-short",
+            "try-twice",
+            "unexpected-arguments",
+            "unknown-option",
+            "unknown-verb",
+            "unread",
+            "update-and-try",
+            "update-brand-none",
+            "update-brand-version",
+            "update-not-installed",
+            "update-product-version",
+            "update-service-role",
+            "verb-argument-empty",
+            "verb-argument-twice",
+            "verb-arguments-missing",
+            "verb-confirm-unasked",
+            "verb-no-argument",
+            "verb-no-product",
+            "verb-no-service",
+            "verb-pair",
+            "verb-role",
+            "verb-secret",
+            "verb-unknown",
+            "verdict-damaged"
+          ],
+          "title": "Refused",
+          "type": "string"
+        }
+      },
+      "required": [
+        "refused",
+        "params"
+      ],
+      "title": "Coded",
+      "type": "object"
+    },
     "Command": {
       "additionalProperties": false,
       "description": "``GET commands/next``: a verb of the machine and its arguments, as the\nconsole would run it; ``expires_at`` -- after it the command is not taken\n(``PRIMER-PANEL-TZ-2`` 6: the Panel expires it); ``confirmed_at`` -- when a\nperson confirmed a destructive one, before ``expires_at``. The agent checks\nit against the verb's own schema. The confirmation is bound to the server\nby the verb itself: a destructive verb of the machine names the server in\nits ``--confirm``.",
@@ -373,7 +537,7 @@
     },
     "CommandRefusal": {
       "additionalProperties": false,
-      "description": "``POST commands/<id>/refusal``: the agent refused the command before\nany run -- so there is no journal and no verdict to say it.",
+      "description": "``POST commands/<id>/refusal``: the agent refused the command before\nany run -- so there is no journal and no verdict to say it. ``reason`` --\nwith ``refused-before-run`` alone: the machine's own refusal as ``--json``\nprinted it (``cli-refusal.v1``: its code and parameters, the words are the\ncatalog's; DM-241). An agent of an older machine sends none.",
       "properties": {
         "code": {
           "enum": [
@@ -385,6 +549,17 @@
           ],
           "title": "Code",
           "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Busy"
+            },
+            {
+              "$ref": "#/$defs/Coded"
+            }
+          ],
+          "title": "Reason"
         }
       },
       "required": [
@@ -1014,6 +1189,41 @@
       "title": "Images",
       "type": "object"
     },
+    "InstanceSet": {
+      "additionalProperties": false,
+      "description": "The run that put the instance on the server (DM-241): when it ended,\nhow it was started -- the console, a timer, the Panel -- and the Panel's\ncommand when it ran one; the person is the Panel's to name by it.",
+      "properties": {
+        "at": {
+          "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ$",
+          "title": "At",
+          "type": "string"
+        },
+        "command": {
+          "title": "Command",
+          "type": "string"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "via": {
+          "enum": [
+            "local",
+            "panel",
+            "timer"
+          ],
+          "title": "Via",
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "run_id",
+        "via"
+      ],
+      "title": "InstanceSet",
+      "type": "object"
+    },
     "Interrupted": {
       "additionalProperties": false,
       "properties": {
@@ -1053,6 +1263,7 @@
     },
     "JobPart": {
       "additionalProperties": false,
+      "description": "A one-shot job of an entry: its name, the compose service it runs as\n(DM-241: the Panel offers no \"Start\" for a job -- it is no long-running\nservice) and when it last ended well.",
       "properties": {
         "job": {
           "title": "Job",
@@ -1060,10 +1271,15 @@
         },
         "last": {
           "$ref": "#/$defs/JobLast"
+        },
+        "service": {
+          "title": "Service",
+          "type": "string"
         }
       },
       "required": [
-        "job"
+        "job",
+        "service"
       ],
       "title": "JobPart",
       "type": "object"
@@ -1274,6 +1490,43 @@
         "again"
       ],
       "title": "KeyNeededNotice",
+      "type": "object"
+    },
+    "LockHolder": {
+      "additionalProperties": false,
+      "description": "What the lock's file says of the command that holds the box (DM-138):\nits run, its verb, who ran it, since when, and the Panel's command when\nit came from the queue. One line of JSON, written under the lock.",
+      "properties": {
+        "actor": {
+          "$ref": "#/$defs/Actor"
+        },
+        "command": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+          "title": "Command",
+          "type": "string"
+        },
+        "run_id": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z-[0-9a-f]{4}$",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "since": {
+          "format": "date-time",
+          "title": "Since",
+          "type": "string"
+        },
+        "verb": {
+          "minLength": 1,
+          "title": "Verb",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "verb",
+        "actor",
+        "since"
+      ],
+      "title": "LockHolder",
       "type": "object"
     },
     "LogLineLine": {
@@ -1561,6 +1814,23 @@
       "title": "NoticeLine",
       "type": "object"
     },
+    "PassportDelivery": {
+      "additionalProperties": false,
+      "description": "``GET passport`` (DM-241): the box's passport as the Panel keeps it --\na ``sops`` YAML document whose recipients are the Panel, the owner and\nthis box (``age_key_public`` of the registration). The box decrypts it\nwith its own age key; the Panel never sends it in the clear. No passport\nencrypted for the box yet: ``Refusal {passport-none}``.",
+      "properties": {
+        "passport": {
+          "maxLength": 1048576,
+          "minLength": 1,
+          "title": "Passport",
+          "type": "string"
+        }
+      },
+      "required": [
+        "passport"
+      ],
+      "title": "PassportDelivery",
+      "type": "object"
+    },
     "PassportPart": {
       "additionalProperties": false,
       "description": "The version of the box's passport copy; nothing else of it -- no\nvalue of ``asked`` -- is in the form.",
@@ -1583,6 +1853,9 @@
         "instance": {
           "title": "Instance",
           "type": "string"
+        },
+        "instance_set": {
+          "$ref": "#/$defs/InstanceSet"
         },
         "kind": {
           "enum": [
@@ -1646,10 +1919,6 @@
           "title": "Kind",
           "type": "string"
         },
-        "path": {
-          "title": "Path",
-          "type": "string"
-        },
         "wait_s": {
           "title": "Wait S",
           "type": "number"
@@ -1673,13 +1942,13 @@
             "token-used",
             "token-expired",
             "name-taken",
-            "product-mismatch",
             "protocol-too-old",
             "protocol-too-new",
             "clock-skew",
             "signature-bad",
             "box-unknown",
-            "run-foreign"
+            "run-foreign",
+            "passport-none"
           ],
           "title": "Code",
           "type": "string"
@@ -1693,8 +1962,13 @@
     },
     "RegisterRequest": {
       "additionalProperties": false,
-      "description": "``POST register``: the one-time token and what the Panel checks it with\n-- the server's name, free in the whole Panel; the product's repository,\nthe project's; the public half of the box's key. The token is a secret:\nhidden in ``repr`` and in the text of any error, given by its JSON form\nalone.",
+      "description": "``POST register``: the one-time token, the machine's version, the\npublic half of the box's key (the agent's signatures) and the public half\nof its age key (DM-241). The box registers before it has a passport: the\nPanel issued the token for one server, whose passport it holds, and adds\n``age_key_public`` to that passport's recipients -- the box learns its\nname from the answer. The token is a secret: hidden in ``repr`` and in the\ntext of any error, given by its JSON form alone.",
       "properties": {
+        "age_key_public": {
+          "pattern": "^age1[02-9ac-hj-np-z]{58}$",
+          "title": "Age Key Public",
+          "type": "string"
+        },
         "box_key_public": {
           "minLength": 1,
           "title": "Box Key Public",
@@ -1703,25 +1977,6 @@
         "machine_version": {
           "minLength": 1,
           "title": "Machine Version",
-          "type": "string"
-        },
-        "product_repo": {
-          "minLength": 1,
-          "title": "Product Repo",
-          "type": "string"
-        },
-        "role": {
-          "enum": [
-            "test",
-            "prod",
-            "preview"
-          ],
-          "title": "Role",
-          "type": "string"
-        },
-        "server_name": {
-          "minLength": 1,
-          "title": "Server Name",
           "type": "string"
         },
         "token": {
@@ -1734,18 +1989,16 @@
       },
       "required": [
         "token",
-        "server_name",
-        "role",
-        "product_repo",
         "machine_version",
-        "box_key_public"
+        "box_key_public",
+        "age_key_public"
       ],
       "title": "RegisterRequest",
       "type": "object"
     },
     "RegisterResponse": {
       "additionalProperties": false,
-      "description": "The box's ``box_id``, where the agent goes from now on, and its\nintervals: a light heartbeat, the full state, the long-poll.",
+      "description": "The box's ``box_id``, its server's name (the passport the token was\nissued for: ``fetch_passport`` takes no passport of another name,\nDM-241), where the agent goes from now on, and its intervals: a light\nheartbeat, the full state, the long-poll.",
       "properties": {
         "agent_url": {
           "pattern": "^https://(?:[a-z0-9-]+\\.)*[a-z0-9-]+/agent/v1/$",
@@ -1774,10 +2027,16 @@
           "minimum": 5,
           "title": "Poll S",
           "type": "integer"
+        },
+        "server_name": {
+          "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+          "title": "Server Name",
+          "type": "string"
         }
       },
       "required": [
         "box_id",
+        "server_name",
         "agent_url",
         "heartbeat_s",
         "full_state_s",

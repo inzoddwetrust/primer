@@ -48,11 +48,13 @@ What a stack needs and when it is known:
 - ``edge``, ``frontend``, ``finalize`` -- deferred on the product; ``write_key``
   and ``types`` in the root stack, after ``finalize`` (DM-63).
 
-Where the passport comes from (contract 1 section 3): ``--passport <file>``,
-or ``--ops <url> --server <name>``; without either, from the box -- the
-address its ops repository was fetched from (``pridem.address`` in the bare
-repository's git config) and ``server.name`` of the copy, or the copy itself on
-a box installed from a file.
+Where the passport comes from (contract 1 section 3, DM-241): ``--passport
+<file>`` -- the Panel's own server (R-25); else a box registered in the Panel
+takes it from the Panel (``fetch_passport``: ``GET passport``, the copy when
+the Panel is away); else a box that holds a copy and no registration -- the
+Panel's server again -- works on the copy as on a file; else the run is
+refused before the lock (``no-passport-source``). The Panel's passport is
+asked of nobody: with it ``ask`` is ``None`` in every step.
 
 The directory of the product on the box, ``/opt/<name>``, is named from its
 repository (``<name>.git``): ``primer.yaml`` is read from git, after the
@@ -68,12 +70,14 @@ The product's ``render_env`` takes a seam's value once the provider's
 health; the product's ``up`` still comes after the provider's.
 """
 
-import configparser
-from collections.abc import Mapping, Sequence
+import os
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 
 from pridem import __version__
+from pridem.identity import Registration, RegistrationDamaged, read_registration
 from pridem.plan import Deferred, Stack, StackSteps
 from pridem.stacks import names as machine
 from pridem.stacks.env import own_entry
@@ -103,19 +107,22 @@ from pridem.steps.gc import GC_STACK, gc_steps
 from pridem.steps.git import repo
 from pridem.steps.host import EnsureNetwork, host_steps
 from pridem.steps.host_policy import host_policy_steps
+from pridem.steps.identity import HttpTransport, Requests
 from pridem.steps.keys import DeployKey, FreshKeys, WriteKey
 from pridem.steps.migrate import Migrate, StartStopped, StopForMigrate, Stopped
 from pridem.steps.nginx import Nginx
 from pridem.steps.packages import Packages
 from pridem.steps.passport import (
-    OPS_STACK,
+    BOX_HOME,
+    PASSPORT_ANSWER_MAX,
     PASSPORT_COPY,
     Ask,
     Fetched,
-    OpsSource,
+    PanelSource,
     passport_steps,
 )
 from pridem.steps.points import PairNetworks
+from pridem.steps.rollback import ROLLBACK_CHECK, RollbackCheck
 from pridem.steps.services import (
     DataCopy,
     DataItem,
@@ -123,7 +130,6 @@ from pridem.steps.services import (
     data_items,
 )
 from pridem.steps.sources import (
-    ADDRESS_KEY,
     CheckLock,
     FetchPackages,
     FetchRoot,
@@ -133,7 +139,6 @@ from pridem.steps.sources import (
     source_steps,
 )
 from pridem.steps.ssl import Ssl, TlsFiles
-from pridem.steps.stand import ROLLBACK_CHECK, RollbackCheck, Stand
 from pridem.steps.tests import TestReport, Tests
 from pridem.steps.timers import timer_steps
 from pridem.steps.types import Types
@@ -147,54 +152,33 @@ PRODUCT = machine.PRODUCT
 
 @dataclass(frozen=True)
 class Source:
-    """Where the passport comes from: a file, or the ops repository and the
-    server's name in it."""
+    """Where the passport comes from: a file, or the Panel the box is
+    registered in."""
 
     file: Path | None = None
-    ops: str | None = None
-    server: str | None = None
+    panel: Registration | None = None
 
 
-def ops_address(fs_root: Path) -> str | None:
-    """The address the box's ops repository was fetched from, if it was."""
-    config = fs_root / "opt" / OPS_STACK / "git" / "config"
-    if not config.is_file():
-        return None
-    parser = configparser.ConfigParser(interpolation=None, strict=False)
-    try:
-        parser.read_string(config.read_text(encoding="utf-8"))
-    except configparser.Error:
-        return None
-    section, _, key = ADDRESS_KEY.partition(".")
-    return parser.get(section, key, fallback=None) or None
+def panel_requests() -> Requests:
+    """How ``fetch_passport`` reaches the Panel: ``http.client``, an answer
+    as long as a passport -- a test puts its own Panel here."""
+    return HttpTransport(limit=PASSPORT_ANSWER_MAX)
 
 
-def source_of(
-    fs_root: Path,
-    copy: Fetched,
-    *,
-    file: Path | None,
-    ops: str | None,
-    server: str | None,
-) -> Source:
-    """The passport's source: as given, else the box's own; ``Refused`` when
-    neither says where."""
-    if file is not None and (ops is not None or server is not None):
-        raise Refused("--passport and --ops/--server: one source, not both")
+def source_of(fs_root: Path, copy: Fetched, *, file: Path | None) -> Source:
+    """The passport's source (see the module); ``Refused`` when nothing says
+    where it is."""
     if file is not None:
         return Source(file=file)
-    if (ops is None) != (server is None):
-        raise Refused("--ops and --server go together")
-    if ops is not None:
-        return Source(ops=ops, server=server)
-    address = ops_address(fs_root)
-    if address is not None and copy.passport is not None:
-        return Source(ops=address, server=copy.passport.server.name)
+    try:
+        registration = read_registration(fs_root / BOX_HOME)
+    except RegistrationDamaged:
+        raise Refused("registration-damaged") from None
+    if registration is not None:
+        return Source(panel=registration)
     if copy.passport is not None:
         return Source(file=fs_root / PASSPORT_COPY)
-    raise Refused(
-        "where is the passport? --passport <file>, or --ops <url> --server <name>"
-    )
+    raise Refused("no-passport-source")
 
 
 @dataclass
@@ -239,7 +223,10 @@ class Wanted:
     """``update <component>`` (DM-237): what stays as the box runs it."""
     ask: Ask | None = None
     """Who the steps ask what the passport lacks (contract 1 rule 3): the
-    person at the terminal; ``None`` -- nobody (the Panel, ``doctor``)."""
+    person at the terminal; ``None`` -- nobody (``doctor``, and a passport of
+    the Panel: its secrets are the Panel's, DM-241)."""
+    requests: Callable[[], Requests] = panel_requests
+    """How ``fetch_passport`` reaches the Panel."""
 
 
 def _derives(stack: Product | Service) -> bool:
@@ -259,12 +246,6 @@ def _domains(passport: Passport | None) -> list[str]:
     return sorted(set(passport.domains.values()))
 
 
-def _guards_stand(wanted: Wanted, role: str) -> bool:
-    """``stand`` runs in ``update`` and ``deploy`` on a test box (TZ 9.3):
-    ``install`` and ``reinstall`` are the way off a blocked stand."""
-    return wanted.mode == "deploy" and role == "test" and not wanted.rollback
-
-
 def deploy_plan(
     session: Session, fs_root: Path, wanted: Wanted, preread: Passport | None
 ) -> Planned:
@@ -274,14 +255,19 @@ def deploy_plan(
     known = _Known(fresh=FreshKeys(root))
     host, final = host_steps(root, domains=_domains(preread), network=False)
     source = wanted.source
+    panel = (
+        None
+        if source.panel is None
+        else PanelSource(
+            source.panel,
+            owner=os.geteuid(),
+            requests=wanted.requests(),
+            now=lambda: datetime.now(UTC),
+        )
+    )
+    ask = wanted.ask if panel is None else None  # the Panel's: nobody is asked
     fetched, first = passport_steps(
-        root,
-        secrets=secrets,
-        server=source.server,
-        ops=OpsSource(source.ops) if source.ops is not None else None,
-        file=source.file,
-        fresh=known.fresh,
-        ask=wanted.ask,
+        root, secrets=secrets, panel=panel, file=source.file, ask=ask
     )
 
     def sources() -> Sequence[StackSteps] | None:
@@ -319,8 +305,6 @@ def deploy_plan(
         for step in steps:
             if isinstance(step, FetchRoot | FetchPackages):
                 own.append(step)
-            if isinstance(step, FetchRoot) and _guards_stand(wanted, role):
-                own.append(Stand(step, box, root))  # right after it: DM-24
         key = DeployKey(passport.product.repo, root, fresh=known.fresh)  # file:// none
         # a package of the passport from its own repository: its key, as a
         # product's or a service's, in a stack of its slot -- one key a stack
@@ -513,7 +497,7 @@ def deploy_plan(
             secrets=secrets,
             memory=known.memory,
             root=root,
-            ask=wanted.ask,
+            ask=ask,
         )
         first = own_entry(service)
         names = [first, *(n for n in service.stacks if n != first)]
@@ -639,7 +623,7 @@ def deploy_plan(
             secrets=secrets,
             memory=known.memory,
             root=root,
-            ask=wanted.ask,
+            ask=ask,
         )
         first = own_entry(product)
         names = [first, *(n for n in product.stacks if n != first)]
@@ -872,7 +856,7 @@ def deploy_plan(
         StackSteps(machine.HOST, host),
         StackSteps(machine.PASSPORT, first),
         # policies.host once the passport is read, before destroy of reinstall
-        # and the first build: the host ladder has no passport with --ops (DM-132)
+        # and the first build: the host ladder has no passport from the Panel
         StackSteps(machine.HOST_POLICY, host_policy_steps(root, fetched=fetched)),
     ]
     if wanted.mode == "reinstall":

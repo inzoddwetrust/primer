@@ -1,8 +1,13 @@
 """Probes of DM-188 (REVIEW-0006, S10), tier 1: GitHub's ssh on both of its
 hosts -- ``github.com`` on 22 and ``ssh.github.com`` on 443 -- is checked
-against the machine's own copy of GitHub's host keys; the ops repository on
-any other host is refused before a key is minted, a file written or a command
-run. On a strict ``FakeRunner``: a command the scenario does not name fails.
+against the machine's own copy of GitHub's host keys. On a strict
+``FakeRunner``: a command the scenario does not name fails.
+
+Changed by DM-241, on the dispatcher's word 30.11: the ops repository is no
+source of a passport any more (the Panel gives it), so its probe
+``test_probe_DM_188_ops_host_off_github_is_refused_before_any_key`` and the
+code ``ops_key:host-unpinned`` are gone; the pinning of GitHub's hosts, which
+every repository of a box still goes by, keeps its probe.
 """
 
 from collections.abc import Mapping, Sequence
@@ -10,10 +15,9 @@ from datetime import UTC, datetime
 from itertools import count
 from pathlib import Path
 
-import pytest
 from plan_support import ListSink
 
-from pridem.events import Code, PlanMode, PlanOutcome, Secrets
+from pridem.events import PlanMode, PlanOutcome
 from pridem.files import temp_of
 from pridem.plan import Plan, StackSteps
 from pridem.report.codes import ExitCode
@@ -28,7 +32,6 @@ from pridem.steps.keys import (
     ssh_config,
     write_ssh_config,
 )
-from pridem.steps.passport import OpsSource, passport_steps
 
 ON_443 = "ssh://git@ssh.github.com:443/primer/primer-ops.git"
 PUBLIC = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDM188PUBLIC pridem"
@@ -84,17 +87,6 @@ def _run(
             clock=lambda: float(next(ticks)),
             now=lambda: datetime(2026, 11, 25, tzinfo=UTC),
         ).run()
-
-
-def _ops_key(root: Path, address: str) -> DeployKey:
-    """The ``ops_key`` of the passport's ladder, with no real pause."""
-    _, steps = passport_steps(
-        root, secrets=Secrets(()), server="box-1", ops=OpsSource(address)
-    )
-    [key] = [step for step in steps if step.name == "ops_key"]
-    assert isinstance(key, DeployKey)
-    key.wait_s, key.clock, key.sleep = 100, lambda: 0.0, lambda s: None
-    return key
 
 
 def _key(root: Path, address: str) -> DeployKey:
@@ -158,46 +150,3 @@ def test_probe_DM_188_ssh_github_on_443_is_held_to_the_machine_copy(
         block = ssh_config(tmp_path, [repo(other)])
         assert "  StrictHostKeyChecking accept-new\n" in block, other
         assert f"  UserKnownHostsFile {keys / 'known_hosts'}\n" in block, other
-
-
-@pytest.mark.parametrize(
-    "address",
-    [
-        "git@gitlab.com:primer/primer-ops.git",
-        "ssh://git@ops.example:2222/primer/primer-ops",
-        "ssh://git@ssh.github.com:22/primer/primer-ops",
-        "ssh://git@github.com:443/primer/primer-ops",
-    ],
-)
-def test_probe_DM_188_ops_host_off_github_is_refused_before_any_key(
-    tmp_path: Path, address: str
-) -> None:
-    """The ops repository on a host whose key the machine does not keep is
-    ``ops_key:host-unpinned`` in ``check`` -- in ``doctor`` and in
-    ``install`` -- with an empty scenario: no ``ssh-keygen``, no
-    ``ls-remote``, nothing under ``keys/``. No key comes from the passport:
-    it is needed before the passport is read (the gate of DM-188). The pair:
-    the ops repository on ``github.com`` and on ``ssh.github.com:443`` goes
-    on to its key, the box's own ``file://`` needs none, and a product's
-    repository on that same other host still goes to its key (DM-188 closes
-    the ops host only)."""
-    refused = Code("ops_key:host-unpinned", {"repo": address})
-    for mode in ("doctor", "install"):
-        outcome = _run(tmp_path, _ops_key(tmp_path, address), [], mode=mode)
-        assert outcome.code is ExitCode.FAILED, outcome.steps
-        assert outcome.steps[0].status == "failed"
-        assert outcome.steps[0].reason == refused
-        assert not (tmp_path / KEYS).exists()
-    # the pair: GitHub's ssh on either host -- the ceremony
-    for good in ("git@github.com:primer/primer-ops.git", ON_443):
-        root = tmp_path / repo(good).alias
-        outcome = _run(root, _ops_key(root, good), _ceremony(root, good))
-        assert outcome.code is ExitCode.OK, outcome.steps
-        assert outcome.steps[0].verify["host_keys"] == PINNED
-    local = tmp_path / "local"
-    outcome = _run(local, _ops_key(local, "file:///srv/primer-ops.git"), [])
-    assert outcome.code is ExitCode.OK, outcome.steps
-    product = tmp_path / "product"
-    outcome = _run(product, _key(product, address), _ceremony(product, address))
-    assert outcome.code is ExitCode.OK, outcome.steps
-    assert outcome.steps[0].verify["host_keys"] == "accept-new"

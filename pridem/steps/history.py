@@ -1,4 +1,4 @@
-"""What the box's ``history/`` says of its releases and its stand (TZ 7.3).
+"""What the box's ``history/`` says of its releases (TZ 7.3).
 
 Decisions about releases are taken from ``history/``, never from
 ``state.json``: a record of the box, not a basis of decisions. Two readers
@@ -10,13 +10,16 @@ share this module, so that they never disagree:
   end of a deploy since DM-63).
   ``gc`` keeps that release's images and worktree; ``rollback`` on prod goes
   back to it (DM-24), so the release it goes to is one ``gc`` kept.
-- ``stand_block`` -- a red stand blocks the stand (TZ 9.3, DM-24): the newest
-  verdict of a deploy (``install``, ``reinstall``, ``update``, ``deploy``) that
-  says which commit of the root stack it put on the stand decides; red -- the
-  stand is blocked by that commit. A verdict with no such commit (a ref the
-  remote has not, a run cut before ``fetch_root``) put no code on the stand and
-  is passed over, as is a ``deploy`` refused by ``stand`` itself: counting the
-  refusal would hand the block to the task it refused.
+- ``last_deployed`` -- the newest verdict of a deploy (``install``,
+  ``reinstall``, ``update``, ``deploy``) that says which commit of the root
+  stack it fetched: ``rollback`` on test names it as the commit to revert. A
+  verdict with no such commit (a ref the remote has not, a run cut before
+  ``fetch_root``) is passed over. A red deploy blocks nothing: the rule of the
+  stand is gone from the machine (the owner's decision of 30.11, DM-241).
+- ``instance_set`` -- when and by which run the instance of a test server came
+  to stand (DM-241): the newest verdict that went live (``finalize`` ok) and
+  whose ``fetch_passport`` says it set that instance (``instance_set``). Who
+  pressed the button is the Panel's to say, by the run's ``command``.
 
 A damaged verdict is passed over and counted; history is append-only, so it
 stays where it is.
@@ -29,10 +32,7 @@ from pridem.report.schema import Verdict
 from pridem.state import Box, VerdictDamaged
 
 DEPLOYS = frozenset({"install", "reinstall", "update", "deploy"})
-"""The verbs whose verdicts put a commit of the root stack on the stand."""
-
-STAND = "stand"
-"""The name of the step that refuses a deploy on a blocked stand."""
+"""The verbs whose verdicts put a commit of the root stack on the box."""
 
 
 def finalized(verdict: Verdict) -> dict[str, str] | None:
@@ -104,37 +104,63 @@ def target_commit(verdict: Verdict) -> str | None:
     return None
 
 
-def _refused_by_stand(verdict: Verdict) -> bool:
-    return any(s.name == STAND and s.status == "failed" for s in verdict.steps)
-
-
 @dataclass(frozen=True)
 class Deployed:
-    """The deploy that decides the stand: its run, its commit and its colour."""
+    """The newest deploy that fetched a commit of the root stack: its run and
+    its commit."""
 
     run_id: str
     sha: str
-    red: bool
 
 
 def last_deployed(box: Box) -> Deployed | None:
-    """The newest verdict of a deploy that put a commit of the root stack on
-    the stand; ``None`` -- there is none."""
+    """The newest verdict of a deploy that fetched a commit of the root stack;
+    ``None`` -- there is none."""
     for run_id in reversed(box.history_ids()):
         try:
             verdict = box.read_verdict(run_id)
         except VerdictDamaged:
             continue
-        if verdict.verb not in DEPLOYS or _refused_by_stand(verdict):
+        if verdict.verb not in DEPLOYS:
             continue
         sha = target_commit(verdict)
         if sha is None:
             continue
-        return Deployed(run_id, sha, verdict.result == "red")
+        return Deployed(run_id, sha)
     return None
 
 
-def stand_block(box: Box) -> Deployed | None:
-    """The red deploy that blocks the stand; ``None`` -- the stand is free."""
-    deployed = last_deployed(box)
-    return deployed if deployed is not None and deployed.red else None
+@dataclass(frozen=True)
+class InstanceSet:
+    """The run that put an instance on the server (DM-241): when it ended, how
+    it was started, and the Panel's command when it ran one."""
+
+    run_id: str
+    at: str
+    via: str
+    command: str | None
+
+
+def instance_set(box: Box, instance: str) -> InstanceSet | None:
+    """The newest run that went live and set ``instance``; ``None`` -- none
+    did (the instance came with a run that never went live, or history holds
+    no such run)."""
+    for run_id in reversed(box.history_ids()):
+        try:
+            verdict = box.read_verdict(run_id)
+        except VerdictDamaged:
+            continue
+        if verdict.verb not in DEPLOYS or finalized(verdict) is None:
+            continue
+        for step in verdict.steps:
+            fact = step.verify
+            if step.name != "fetch_passport" or step.status != "ok" or fact is None:
+                continue
+            if fact.get("instance") == instance and fact.get("instance_set") is True:
+                return InstanceSet(
+                    run_id,
+                    verdict.finished.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    verdict.actor.via,
+                    verdict.command,
+                )
+    return None

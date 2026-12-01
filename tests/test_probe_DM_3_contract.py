@@ -62,8 +62,9 @@ def test_probe_DM_3_routes_unknown_knob_is_red(tmp_path: Path) -> None:
 
 def test_probe_DM_3_lock_outside_range_is_red(tmp_path: Path) -> None:
     lock = example("primer.lock")
+    full = "b27c57c0f1e2d3c4b5a69788796a5b4c3d2e1f00"  # DM-241: a full sha
     node(lock, "dependencies", "comms").update(
-        version="4.0.0", tag="v4.0.0", commit="b27c57c"
+        version="4.0.0", tag="v4.0.0", commit=full
     )
     assert lock_problems(tmp_path, example("product.yaml"), lock) == [
         ("dependencies.comms.version", "R3.lock-range")

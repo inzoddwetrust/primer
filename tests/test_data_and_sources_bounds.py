@@ -338,8 +338,9 @@ def test_a_damaged_repository_is_repo_damaged_not_no_primer_yaml(
 
 def test_a_new_passport_on_the_same_releases_is_written(tmp_path: Path) -> None:
     """The releases are the same, the passport is new: ``finalize`` writes
-    ``state.json`` and ``verify`` reads the version and the ops commit back.
-    Each part alone: an older version, another ops commit."""
+    ``state.json`` and ``verify`` reads the version back: an older version is
+    acted on. Changed by DM-241: the ops commit is gone with the ops
+    repository; the version is the one part."""
     box = Box(tmp_path / "pridem")
     step, _ = finalize(tmp_path, box)
     passport = step.fetched.passport
@@ -360,13 +361,10 @@ def test_a_new_passport_on_the_same_releases_is_written(tmp_path: Path) -> None:
         with pytest.raises(StepFailed) as stale:
             step.verify(ctx, step.check(ctx))
         assert stale.value.reason.code == "state-passport"
-        box.write_state(written)
-        step.fetched.ops_commit = "a" * 40
-        assert step.check(ctx).needed
         step.act(ctx, step.check(ctx))
         fact = step.verify(ctx, step.check(ctx)).fact
         state = box.read_state()
-    assert state is not None and state.ops_commit == "a" * 40
+    assert state is not None and state.passport_version == passport.version
     assert fact["passport_version"] == passport.version
 
 

@@ -1,14 +1,21 @@
-"""The passport steps (DM-13) on real ``age``, ``sops`` and ``git``.
+"""The passport steps (DM-13, DM-241) on real ``age`` and ``sops``.
 
-The ops repository is a bare repository in ``tmp_path`` reached by
-``file://``; passports are encrypted by ``sops`` for age keys minted here, so
-"not a recipient", a tampered file and a passport for another server are what
-sops and the loader say, not what a script says. The box is ``tmp_path/box``.
-Every command goes through a runner that records argv and environment and
-then runs it. A file passport runs on an empty strict ``FakeRunner``: no
-command at all.
+The Panel is ``PassportPanel``: the Panel's side of ``GET passport``
+(contract 4) -- it checks the request's signature by the box's key and
+answers the passport it holds, a ``sops`` document encrypted here for age
+keys minted here, so "not a recipient", a tampered file and a passport for
+another server are what sops and the loader say, not what a script says. The
+box is ``tmp_path/box``, registered (``registered``). Every command goes
+through a runner that records argv and environment and then runs it. A file
+passport runs on an empty strict ``FakeRunner``: no command at all.
+
+Changed by DM-241, on the dispatcher's word 30.11: the ops repository is no
+source of a passport any more -- its tests are the Panel's now; the probes of
+DM-13 keep what they hold (not a recipient, the version, the file with no
+command, the key's mode, the questions of a file).
 """
 
+import base64
 import io
 import os
 import stat
@@ -17,16 +24,27 @@ from datetime import UTC, datetime
 from itertools import count
 from pathlib import Path
 from typing import ClassVar
+from urllib.parse import urlsplit
 
 import pytest
 import yaml
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from passport_support import passport_example
 from plan_support import ListSink
+from pydantic import ValidationError
 from state_support import state
 
+from pridem import identity
 from pridem.events import ConsoleSink, Event, Json, PlanOutcome, Secrets
+from pridem.identity import Registration
 from pridem.interrupt import Interrupt
 from pridem.plan import Plan, StackSteps
+from pridem.protocol import (
+    PassportDelivery,
+    Refusal,
+    signed_headers,
+    signing_string,
+)
 from pridem.report.catalog import ENGLISH, with_steps
 from pridem.report.codes import ExitCode
 from pridem.report.schema import Verdict, build_verdict
@@ -45,15 +63,17 @@ from pridem.steps.base import (
 )
 from pridem.steps.env import RenderEnv
 from pridem.steps.git import KEYS
+from pridem.steps.identity import Answer, Cause, PanelUnreachable
 from pridem.steps.nginx import Nginx
 from pridem.steps.passport import (
     AGE_KEY,
+    BOX_HOME,
     PASSPORT_COPY,
     AgeKey,
     Ask,
     Fetched,
     FetchPassport,
-    OpsSource,
+    PanelSource,
     copy_data,
     passport_steps,
     rewrite_copy,
@@ -164,29 +184,72 @@ def encrypt(tmp: Path, data: Data, *publics: str) -> str:
         plain.unlink()
 
 
-class Ops:
-    """A bare ops repository with ``passports/`` on ``main``."""
+PANEL = "https://panel.test"
 
-    def __init__(self, tmp: Path) -> None:
-        self.tmp = tmp
-        self.work = tmp / "ops-work"
-        self.bare = tmp / "ops.git"
-        self.work.mkdir()
-        git(self.work, "init", "-q", "-b", "main")
-        self.address = f"file://{self.bare}"
 
-    def put(self, name: str, text: str) -> str:
-        """Commit ``passports/<name>.yaml`` and push it; the new head."""
-        file = self.work / "passports" / f"{name}.yaml"
-        file.parent.mkdir(exist_ok=True)
-        file.write_text(text)
-        git(self.work, "add", "-A")
-        git(self.work, "commit", "-q", "--allow-empty", "-m", f"{name}")
-        if not self.bare.exists():
-            git(self.tmp, "clone", "-q", "--bare", str(self.work), str(self.bare))
-        else:
-            git(self.work, "push", "-q", str(self.bare), "main")
-        return git(self.work, "rev-parse", "HEAD")
+def registered(root: Path, server: str = SERVER) -> Registration:
+    """The box at ``root`` registered in ``PANEL`` as ``server``: its key and
+    its registration, as ``pridem register`` leaves them."""
+    home = root / BOX_HOME
+    if not identity.key_path(home).exists():
+        identity.mint_key(home)
+    registration = Registration(
+        box_id="box-1",
+        server_name=server,
+        agent_url=f"{PANEL}/agent/v1/",
+        heartbeat_s=30,
+        full_state_s=300,
+        poll_s=60,
+        panel=PANEL,
+        registered_at="2026-10-27T00:00:00Z",
+    )
+    if identity.read_registration(home) is None:
+        identity.write_registration(home, registration)
+    return registration
+
+
+class PassportPanel:
+    """The Panel's side of ``GET passport`` for the box at ``root``: the
+    signature checked by the box's public half, then the passport it holds
+    (``put``), ``passport-none`` when it holds none, or what a test planted --
+    an answer of its own (``answer``) or no answer (``away``)."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.passport: str | None = None
+        self.answer: Answer | None = None
+        self.away: Cause | None = None
+        self.asked: list[tuple[str, str]] = []
+
+    def put(self, text: str) -> None:
+        self.passport = text
+
+    def request(
+        self,
+        method: str,
+        url: str,
+        body: bytes,
+        headers: Mapping[str, str],
+        timeout: float,
+    ) -> Answer:
+        self.asked.append((method, url))
+        if self.away is not None:
+            raise PanelUnreachable(self.away)
+        seed = identity.load_seed(self.root / BOX_HOME, os.geteuid())
+        found = signed_headers(headers)
+        message = signing_string(method, urlsplit(url).path, found.time, body)
+        public = base64.b64decode(identity.public_key(seed))
+        Ed25519PublicKey.from_public_bytes(public).verify(
+            base64.b64decode(found.signature), message.encode("utf-8")
+        )
+        assert found.box == "box-1" and urlsplit(url).path == "/agent/v1/passport"
+        if self.answer is not None:
+            return self.answer
+        if self.passport is None:
+            refusal = Refusal(code="passport-none").model_dump_json()
+            return Answer(404, refusal.encode())
+        delivery = PassportDelivery(passport=self.passport).model_dump_json()
+        return Answer(200, delivery.encode())
 
 
 def run(
@@ -206,39 +269,40 @@ def run(
     return outcome, sink
 
 
-def ops_steps(
+def panel_steps(
     root: Path,
-    ops: Ops,
+    panel: PassportPanel,
     *,
     server: str = SERVER,
-    ask: Ask | None = None,
     wait_s: float = 0,
     sleep: Callable[[float], None] = lambda s: None,
     secrets: Secrets | None = None,
 ) -> tuple[Fetched, list[Step]]:
+    """``fetch_passport`` of a box registered in ``panel`` as ``server``."""
     fetched = Fetched()
     fetch = FetchPassport(
         fetched,
         root,
         secrets=Secrets(()) if secrets is None else secrets,
-        server=server,
-        ops=OpsSource(ops.address),
-        ask=ask,
+        panel=PanelSource(
+            registered(root, server),
+            owner=os.geteuid(),
+            requests=panel,
+            now=lambda: datetime.now(UTC),
+        ),
         wait_s=wait_s,
         poll_s=1,
         clock=iter(range(10**6)).__next__,
         sleep=sleep,
     )
-    return fetched, [AgeKey(root), fetch]
+    return fetched, [fetch]
 
 
 def file_steps(
-    root: Path, file: Path, *, ask: Ask | None = None, server: str | None = SERVER
+    root: Path, file: Path, *, ask: Ask | None = None
 ) -> tuple[Fetched, list[Step]]:
     fetched = Fetched()
-    fetch = FetchPassport(
-        fetched, root, secrets=Secrets(()), server=server, file=file, ask=ask
-    )
+    fetch = FetchPassport(fetched, root, secrets=Secrets(()), file=file, ask=ask)
     return fetched, [fetch]
 
 
@@ -301,44 +365,49 @@ def never_ask(field: str, schema: Mapping[str, Json]) -> str | None:
 def test_probe_DM_13_passport_not_for_this_key_is_red_with_reason(
     tmp_path: Path,
 ) -> None:
+    """Changed by DM-241: the passport comes from the Panel; not encrypted for
+    the box's key, it is waited for and then red -- the box's key named, and
+    shown. The pair: encrypted for the box as well, the same step is green."""
     root = tmp_path / "box"
     public = box_key(root)
     other = mint(tmp_path / "owner.key")
-    ops = Ops(tmp_path)
-    ops.put(SERVER, encrypt(tmp_path, passport(), other))
+    panel = PassportPanel(root)
+    panel.put(encrypt(tmp_path, passport(), other))
 
-    _, steps = ops_steps(root, ops)
+    _, steps = panel_steps(root, panel)
     outcome, sink = run(steps, Recording())
 
     code, params = failed(outcome)
     assert code == "fetch_passport:not-recipient"
-    assert params == {"server": SERVER, "public_key": public, "wait_s": 0}
-    assert public in printed(sink)  # the owner is shown what to add
+    assert params == {"public_key": public, "wait_s": 0}
+    assert public in printed(sink)  # the box's key is shown
     assert not (root / PASSPORT_COPY).exists()
     # the pair: encrypted for the box as well, the same step is green
-    ops.put(SERVER, encrypt(tmp_path, passport(), other, public))
-    _, steps = ops_steps(root, ops)
+    panel.put(encrypt(tmp_path, passport(), other, public))
+    _, steps = panel_steps(root, panel)
     outcome, _ = run(steps, Recording())
     assert outcome.code is ExitCode.OK, outcome.steps
+    assert fact(outcome, "fetch_passport")["source"] == "panel"
 
 
 def test_probe_DM_13_verdict_version_is_the_passport_field_ops_commit_in_state(
     tmp_path: Path,
 ) -> None:
+    """Changed by DM-241: the ops repository and its commit are gone; the
+    version of the verdict and of ``state.json`` is still the passport's own
+    field, and the state carries no ``ops_commit``."""
     root = tmp_path / "box"
     public = box_key(root)
-    ops = Ops(tmp_path)
-    ops.put("someone-else", "x: 1\n")  # history longer than one commit
-    head = ops.put(SERVER, encrypt(tmp_path, passport(version=9), public))
-    assert git(ops.bare, "rev-list", "--count", "main") == "2"
+    panel = PassportPanel(root)
+    panel.put(encrypt(tmp_path, passport(version=9), public))
     assert state().passport_version != 9  # the version comes from the passport
 
-    fetched, steps = ops_steps(root, ops)
+    fetched, steps = panel_steps(root, panel)
     outcome, _ = run(steps, Recording())
 
     assert outcome.code is ExitCode.OK, outcome.steps
     assert fact(outcome, "fetch_passport")["version"] == 9
-    assert fact(outcome, "fetch_passport")["ops_commit"] == head
+    assert "ops_commit" not in fact(outcome, "fetch_passport")
     verdict = verdict_of(outcome, steps, fetched)
     assert verdict.passport_version == 9
     box = Box(tmp_path / "pridem")
@@ -346,10 +415,13 @@ def test_probe_DM_13_verdict_version_is_the_passport_field_ops_commit_in_state(
         box.write_state(with_passport(state(), fetched))
         written = box.read_state()
     assert written is not None
-    assert (written.passport_version, written.ops_commit) == (9, head)
+    assert written.passport_version == 9
+    assert "ops_commit" not in written.model_dump_json()
 
 
 def test_probe_DM_13_file_path_bypasses_ops_repo(tmp_path: Path) -> None:
+    """A passport given as a file runs no command. Changed by DM-241: the pair
+    is the Panel's passport -- it takes ``sops``, and nothing of git."""
     root = tmp_path / "box"
     given = write_file(tmp_path, passport(version=4))
 
@@ -359,20 +431,17 @@ def test_probe_DM_13_file_path_bypasses_ops_repo(tmp_path: Path) -> None:
 
     assert outcome.code is ExitCode.OK, outcome.steps
     assert fact(outcome, "fetch_passport")["source"] == "file"
-    assert "ops_commit" not in fact(outcome, "fetch_passport")
     assert mode_of(root / PASSPORT_COPY) == oct(0o600)
-    assert fetched.passport is not None and fetched.ops_commit is None
-    recorded = with_passport(state(), fetched)
-    assert "ops_commit" not in recorded.model_dump_json()
-    # the pair: from the ops repository the same passport takes git and sops
+    assert fetched.passport is not None
+    # the pair: from the Panel the same passport takes sops, never git
     public = box_key(root)
-    ops = Ops(tmp_path)
-    ops.put(SERVER, encrypt(tmp_path, passport(version=4), public))
+    panel = PassportPanel(root)
+    panel.put(encrypt(tmp_path, passport(version=4), public))
     recording = Recording()
-    _, steps = ops_steps(root, ops)
+    _, steps = panel_steps(root, panel)
     outcome, _ = run(steps, recording)
     assert outcome.code is ExitCode.OK, outcome.steps
-    assert {"git", "sops"} <= set(recording.programs())
+    assert "sops" in recording.programs() and "git" not in recording.programs()
 
 
 def test_a_copy_with_another_mode_is_red_and_left_as_it_is(tmp_path: Path) -> None:
@@ -443,17 +512,17 @@ def test_probe_DM_13_install_asks_only_missing_fields(tmp_path: Path) -> None:
 
 
 def test_probe_DM_13_private_key_mode_0600_or_refuse(tmp_path: Path) -> None:
+    """Changed by DM-241: the age key is minted at the registration
+    (``age_key`` in the plan of ``register``); its mode is checked there --
+    refused, never re-moded. The pair: 0600 is used as it is, no new key."""
     root = tmp_path / "box"
     box_key(root)
     key = root / AGE_KEY
     key.chmod(0o644)
     before = key.read_bytes()
-    ops = Ops(tmp_path)
-    ops.put(SERVER, "x: 1\n")
 
-    _, steps = ops_steps(root, ops)
     recording = Recording()
-    outcome, _ = run(steps, recording)
+    outcome, _ = run([AgeKey(root)], recording, mode="command")
 
     code, params = failed(outcome)
     assert code == "age_key:key-mode"
@@ -463,7 +532,7 @@ def test_probe_DM_13_private_key_mode_0600_or_refuse(tmp_path: Path) -> None:
     # the pair: 0600 is used as it is, no new key
     key.chmod(0o600)
     recording = Recording()
-    outcome, _ = run([AgeKey(root)], recording)
+    outcome, _ = run([AgeKey(root)], recording, mode="command")
     assert fact(outcome, "age_key")["key_mode"] == oct(0o600)
     assert key.read_bytes() == before
     assert not recording.has("-o")
@@ -473,21 +542,22 @@ def test_probe_DM_13_private_key_mode_0600_or_refuse(tmp_path: Path) -> None:
 
 
 def test_age_key_is_minted_once_and_its_public_part_printed(tmp_path: Path) -> None:
+    """Changed by DM-241: the key is minted at the registration and its public
+    half goes to the Panel with it -- printed once, as the age-keygen of the
+    mint says; nobody adds it by hand, so no block asks for it."""
     root = tmp_path / "box"
     recording = Recording()
-    outcome, sink = run([AgeKey(root)], recording)
+    outcome, _ = run([AgeKey(root)], recording, mode="command")
     key = root / AGE_KEY
     public = fact(outcome, "age_key")["public_key"]
     assert isinstance(public, str) and public.startswith("age1")
-    assert public in printed(sink)
     assert mode_of(key) == oct(0o600) and mode_of(key.parent) == oct(0o700)
     assert recording.has("age-keygen", "-o")
     first = key.read_bytes()
     recording = Recording()
-    outcome, sink = run([AgeKey(root)], recording)
+    outcome, _ = run([AgeKey(root)], recording, mode="command")
     assert fact(outcome, "age_key")["public_key"] == public
     assert key.read_bytes() == first and not recording.has("-o")
-    assert "age key of this box:" not in printed(sink)  # nothing to add again
 
 
 def test_age_key_bytes_are_fsynced_before_its_name(
@@ -509,7 +579,7 @@ def test_age_key_bytes_are_fsynced_before_its_name(
     monkeypatch.setattr(os, "fsync", watch_fsync)
     monkeypatch.setattr(os, "replace", watch_replace)
     root = tmp_path / "box"
-    outcome, _ = run([AgeKey(root)], Recording())
+    outcome, _ = run([AgeKey(root)], Recording(), mode="command")
     assert fact(outcome, "age_key")["key_mode"] == oct(0o600)
     at = order.index(f"replace {AGE_KEY.name}")
     assert order[at - 1 : at + 2] == ["fsync", f"replace {AGE_KEY.name}", "fsync dir"]
@@ -521,7 +591,7 @@ def test_age_key_that_is_not_a_key_is_red(tmp_path: Path) -> None:
     key.parent.mkdir(parents=True)
     key.write_text("")
     key.chmod(0o600)
-    outcome, _ = run([AgeKey(root)], Recording())
+    outcome, _ = run([AgeKey(root)], Recording(), mode="command")
     assert failed(outcome) == ("age_key:key-unreadable", {"path": str(key)})
     assert key.read_text() == ""
 
@@ -530,32 +600,47 @@ def test_age_key_that_is_not_a_key_is_red(tmp_path: Path) -> None:
 
 
 def test_waits_until_the_owner_adds_the_box(tmp_path: Path) -> None:
+    """Changed by DM-241: the Panel adds the box's key (the registration gave
+    it) -- until then the box waits, its key shown; a Panel that holds no
+    passport for it yet is waited for the same way."""
     root = tmp_path / "box"
     public = box_key(root)
     owner = mint(tmp_path / "owner.key")
-    ops = Ops(tmp_path)
-    ops.put(SERVER, encrypt(tmp_path, passport(), owner))
+    panel = PassportPanel(root)
+    panel.put(encrypt(tmp_path, passport(), owner))
     polls: list[float] = []
 
-    def owner_adds_the_box(seconds: float) -> None:
+    def panel_adds_the_box(seconds: float) -> None:
         polls.append(seconds)
-        ops.put(SERVER, encrypt(tmp_path, passport(), owner, public))
+        panel.put(encrypt(tmp_path, passport(), owner, public))
 
-    fetched, steps = ops_steps(root, ops, wait_s=100, sleep=owner_adds_the_box)
+    _, steps = panel_steps(root, panel, wait_s=100, sleep=panel_adds_the_box)
     outcome, sink = run(steps, Recording())
     assert outcome.code is ExitCode.OK, outcome.steps
     assert polls == [1]
     assert public in printed(sink)
-    assert fetched.ops_commit == git(ops.bare, "rev-parse", "main")
+    assert len(panel.asked) == 3  # check, act, act again after the pause
+    # no passport at all yet: waited for as well
+    second = tmp_path / "second"
+    public = box_key(second)
+    empty = PassportPanel(second)
+
+    def panel_gets_it(seconds: float) -> None:
+        empty.put(encrypt(tmp_path, passport(), public))
+
+    _, steps = panel_steps(second, empty, wait_s=100, sleep=panel_gets_it)
+    outcome, _ = run(steps, Recording())
+    assert outcome.code is ExitCode.OK, outcome.steps
+    assert fact(outcome, "fetch_passport")["source"] == "panel"
 
 
 def test_no_value_of_the_passport_leaves_the_step(tmp_path: Path) -> None:
     root = tmp_path / "box"
     public = box_key(root)
-    ops = Ops(tmp_path)
-    ops.put(SERVER, encrypt(tmp_path, passport(), public))
+    panel = PassportPanel(root)
+    panel.put(encrypt(tmp_path, passport(), public))
     recording = Recording()
-    fetched, steps = ops_steps(root, ops)
+    fetched, steps = panel_steps(root, panel)
     outcome, sink = run(steps, recording)
     seen = printed(sink) + verdict_of(outcome, steps, fetched).model_dump_json()
     seen += repr(recording.calls)
@@ -569,16 +654,18 @@ def test_no_value_of_the_passport_leaves_the_step(tmp_path: Path) -> None:
 def test_sops_runs_with_the_machines_whole_environment(tmp_path: Path) -> None:
     root = tmp_path / "box"
     public = box_key(root)
-    ops = Ops(tmp_path)
-    ops.put(SERVER, encrypt(tmp_path, passport(), public))
+    panel = PassportPanel(root)
+    panel.put(encrypt(tmp_path, passport(), public))
     recording = Recording()
-    _, steps = ops_steps(root, ops)
+    _, steps = panel_steps(root, panel)
     run(steps, recording)
-    [env] = [env for argv, env in recording.calls if argv[0] == "sops"]
-    assert env is not None
-    assert env["HOME"] == str(root / KEYS)  # never root's ~/.ssh
-    assert env["SOPS_AGE_KEY_FILE"] == str(root / AGE_KEY)
-    assert set(env) == {"PATH", "LANG", "LC_ALL", "HOME", "SOPS_AGE_KEY_FILE"}
+    found = [env for argv, env in recording.calls if argv[0] == "sops"]
+    assert len(found) == 2  # DM-241: check decrypts too, then act
+    for env in found:
+        assert env is not None
+        assert env["HOME"] == str(root / KEYS)  # never root's ~/.ssh
+        assert env["SOPS_AGE_KEY_FILE"] == str(root / AGE_KEY)
+        assert set(env) == {"PATH", "LANG", "LC_ALL", "HOME", "SOPS_AGE_KEY_FILE"}
     sops = [argv for argv, _ in recording.calls if argv[0] == "sops"][0]
     assert "--output" in sops and str(root / AGE_KEY) not in sops
 
@@ -588,11 +675,7 @@ def test_sops_runs_with_the_machines_whole_environment(tmp_path: Path) -> None:
     [
         ("server", "name-mismatch"),
         ("rule", "invalid"),
-        ("absent", "not-in-ops"),
-        (
-            "symlink",
-            "path-outside",
-        ),  # DM-78: git makes it a symlink, sops reads its target
+        ("older", "version-back"),
         ("tampered", "damaged"),
         ("plain", "damaged"),
     ],
@@ -600,14 +683,17 @@ def test_sops_runs_with_the_machines_whole_environment(tmp_path: Path) -> None:
 def test_a_bad_passport_leaves_the_copy_as_it_was(
     tmp_path: Path, change: str, code: str
 ) -> None:
+    """Changed by DM-241: a passport of the Panel -- not in an ops repository
+    (``not-in-ops`` and ``path-outside`` are gone with it); a version older
+    than the copy is refused (``version-back``)."""
     root = tmp_path / "box"
     public = box_key(root)
-    ops = Ops(tmp_path)
-    ops.put(SERVER, encrypt(tmp_path, passport(version=7), public))
-    _, steps = ops_steps(root, ops)
+    panel = PassportPanel(root)
+    panel.put(encrypt(tmp_path, passport(version=7), public))
+    _, steps = panel_steps(root, panel)
     assert run(steps, Recording())[0].code is ExitCode.OK
     copy = (root / PASSPORT_COPY).read_bytes()
-    bad = passport(version=8)
+    bad = passport(version=6 if change == "older" else 8)
     if change == "server":
         bad = passport(version=8, server="box-two")
     if change == "rule":
@@ -619,21 +705,9 @@ def test_a_bad_passport_leaves_the_copy_as_it_was(
         text = text.replace("data:", "data:A", 1)
     if change == "plain":
         text = yaml.safe_dump(bad)
-    if change == "absent":
-        (ops.work / "passports" / f"{SERVER}.yaml").unlink()
-        git(ops.work, "add", "-A")
-        ops.put("other-box", "x: 1\n")
-    elif change == "symlink":
-        mine = ops.work / "passports" / f"{SERVER}.yaml"
-        mine.unlink()
-        (ops.work / "elsewhere.yaml").write_text(text)
-        mine.symlink_to("../elsewhere.yaml")
-        git(ops.work, "add", "-A")
-        ops.put("other-box", "x: 1\n")
-    else:
-        ops.put(SERVER, text)
+    panel.put(text)
 
-    _, steps = ops_steps(root, ops)
+    _, steps = panel_steps(root, panel)
     outcome, _ = run(steps, Recording())
 
     assert failed(outcome)[0] == f"fetch_passport:{code}"
@@ -645,13 +719,13 @@ def test_a_bad_passport_leaves_the_copy_as_it_was(
 def test_a_new_version_replaces_the_copy_and_names_the_previous(tmp_path: Path) -> None:
     root = tmp_path / "box"
     public = box_key(root)
-    ops = Ops(tmp_path)
-    ops.put(SERVER, encrypt(tmp_path, passport(version=7), public))
-    _, steps = ops_steps(root, ops)
+    panel = PassportPanel(root)
+    panel.put(encrypt(tmp_path, passport(version=7), public))
+    _, steps = panel_steps(root, panel)
     first = run(steps, Recording())[0]
     assert "previous" not in fact(first, "fetch_passport")
-    ops.put(SERVER, encrypt(tmp_path, passport(version=8), public))
-    fetched, steps = ops_steps(root, ops)
+    panel.put(encrypt(tmp_path, passport(version=8), public))
+    fetched, steps = panel_steps(root, panel)
     outcome, _ = run(steps, Recording())
     assert fact(outcome, "fetch_passport")["previous"] == 7
     assert fact(outcome, "fetch_passport")["version"] == 8
@@ -659,41 +733,46 @@ def test_a_new_version_replaces_the_copy_and_names_the_previous(tmp_path: Path) 
 
 
 def test_the_same_passport_again_needs_no_act(tmp_path: Path) -> None:
+    """Changed by DM-241: the Panel is asked and the answer decrypted in
+    ``check``; the same passport -- no ``act``, so one request."""
     root = tmp_path / "box"
     public = box_key(root)
-    ops = Ops(tmp_path)
-    ops.put(SERVER, encrypt(tmp_path, passport(), public))
-    _, steps = ops_steps(root, ops)
+    panel = PassportPanel(root)
+    panel.put(encrypt(tmp_path, passport(), public))
+    _, steps = panel_steps(root, panel)
     run(steps, Recording())
+    panel.asked.clear()
     recording = Recording()
-    _, steps = ops_steps(root, ops)
+    _, steps = panel_steps(root, panel)
     outcome, _ = run(steps, recording)
     assert outcome.code is ExitCode.OK, outcome.steps
-    assert not recording.has("fetch")
-    assert recording.has("ls-remote") and recording.has("sops", "--decrypt")
+    assert len(panel.asked) == 1 and recording.has("sops", "--decrypt")
 
 
-def test_doctor_moves_no_head_of_the_ops_repository(tmp_path: Path) -> None:
+def test_doctor_writes_no_copy(tmp_path: Path) -> None:
+    """Replaces ``test_doctor_moves_no_head_of_the_ops_repository`` (DM-241):
+    ``doctor`` reads the Panel's newer passport and names the fetch, the copy
+    stays; the pair: install writes it."""
     root = tmp_path / "box"
     public = box_key(root)
-    ops = Ops(tmp_path)
-    first = ops.put(SERVER, encrypt(tmp_path, passport(version=7), public))
-    _, steps = ops_steps(root, ops)
+    panel = PassportPanel(root)
+    panel.put(encrypt(tmp_path, passport(version=7), public))
+    _, steps = panel_steps(root, panel)
     run(steps, Recording())
-    bare = root / "opt" / "pridem" / "ops" / "git"
-    second = ops.put(SERVER, encrypt(tmp_path, passport(version=8), public))
+    before = (root / PASSPORT_COPY).read_bytes()
+    panel.put(encrypt(tmp_path, passport(version=8), public))
 
-    _, steps = ops_steps(root, ops)
+    _, steps = panel_steps(root, panel)
     outcome, _ = run(steps, Recording(), mode="doctor")
 
     assert [item.reason.code for item in outcome.doctor_diff] == [
         "fetch_passport:fetch"
     ]
-    assert git(bare, "rev-parse", "main") == first
-    # the pair: install moves it
-    _, steps = ops_steps(root, ops)
+    assert (root / PASSPORT_COPY).read_bytes() == before
+    # the pair: install writes it
+    _, steps = panel_steps(root, panel)
     run(steps, Recording())
-    assert git(bare, "rev-parse", "main") == second
+    assert yaml.safe_load((root / PASSPORT_COPY).read_text())["version"] == 8
 
 
 def test_missing_open_mapping_is_red_without_a_question(tmp_path: Path) -> None:
@@ -728,20 +807,22 @@ def test_an_empty_answer_is_red(tmp_path: Path) -> None:
 
 
 def test_box_state_reads_without_the_ops_commit() -> None:
+    """Changed by DM-241: ``state.json`` has no ``ops_commit`` at all -- one
+    written with it is not of this machine's form."""
     raw = state().model_dump_json()
     assert "ops_commit" not in raw
-    assert BoxState.model_validate_json(raw).ops_commit is None
+    assert "ops_commit" not in BoxState.model_fields
+    with pytest.raises(ValidationError):
+        BoxState.model_validate_json(raw[:-1] + ', "ops_commit": "' + "a" * 40 + '"}')
 
 
-def test_passport_steps_from_a_file_are_the_fetch_only(tmp_path: Path) -> None:
-    _, steps = passport_steps(
-        tmp_path, secrets=Secrets(()), server=None, file=tmp_path / "p.yaml"
-    )
+def test_passport_steps_are_the_fetch_only(tmp_path: Path) -> None:
+    """From a file or from the Panel: ``fetch_passport`` alone (DM-241: the
+    age key is the registration's, the ops repository's key is gone)."""
+    _, steps = passport_steps(tmp_path, secrets=Secrets(()), file=tmp_path / "p.yaml")
     assert [step.name for step in steps] == ["fetch_passport"]
-    _, steps = passport_steps(
-        tmp_path, secrets=Secrets(()), server=SERVER, ops=OpsSource("file:///x")
-    )
-    assert [step.name for step in steps] == ["age_key", "ops_key", "fetch_passport"]
+    _, steps = panel_steps(tmp_path, PassportPanel(tmp_path))
+    assert [step.name for step in steps] == ["fetch_passport"]
     modes: set[Mode] = {"install", "deploy", "reinstall"}
     assert all(step.modes == modes for step in steps)
 
@@ -751,22 +832,14 @@ def test_sops_128_with_a_key_that_does_not_read_is_not_waited_for(
 ) -> None:
     root = tmp_path / "box"
     owner = mint(tmp_path / "owner.key")
-    ops = Ops(tmp_path)
-    ops.put(SERVER, encrypt(tmp_path, passport(), owner))
+    panel = PassportPanel(root)
+    panel.put(encrypt(tmp_path, passport(), owner))
     key = root / AGE_KEY
     key.parent.mkdir(parents=True)
     key.write_text("not a key\n")
     key.chmod(0o600)
-    fetched = Fetched()
-    fetch = FetchPassport(
-        fetched,
-        root,
-        secrets=Secrets(()),
-        server=SERVER,
-        ops=OpsSource(ops.address),
-        wait_s=100,
-    )
-    outcome, _ = run([fetch], Recording())
+    _, steps = panel_steps(root, panel, wait_s=100)
+    outcome, _ = run(steps, Recording())
     assert failed(outcome) == ("fetch_passport:key-unreadable", {"path": str(key)})
 
 
@@ -798,17 +871,18 @@ class _ModeAfterSops(Recording):
 def test_the_decrypted_file_is_0600_from_the_start(tmp_path: Path) -> None:
     root = tmp_path / "box"
     public = box_key(root)
-    ops = Ops(tmp_path)
-    ops.put(SERVER, encrypt(tmp_path, passport(), public))
+    panel = PassportPanel(root)
+    panel.put(encrypt(tmp_path, passport(), public))
     old = os.umask(0o022)
     try:
         runner = _ModeAfterSops()
-        _, steps = ops_steps(root, ops)
+        _, steps = panel_steps(root, panel)
         outcome, _ = run(steps, runner)
     finally:
         os.umask(old)
     assert outcome.code is ExitCode.OK, outcome.steps
-    assert runner.modes == [oct(0o600)]
+    # DM-241: decrypted in check and in act, 0600 both times
+    assert runner.modes == [oct(0o600)] * 2
 
 
 def test_fetch_passport_puts_the_passports_secrets_in_the_runs_set(
@@ -818,11 +892,11 @@ def test_fetch_passport_puts_the_passports_secrets_in_the_runs_set(
     ``verify`` of ``fetch_passport`` on; every later line is cleaned of them."""
     root = tmp_path / "box"
     public = box_key(root)
-    ops = Ops(tmp_path)
-    ops.put(SERVER, encrypt(tmp_path, passport(), public))
+    panel = PassportPanel(root)
+    panel.put(encrypt(tmp_path, passport(), public))
     secrets = Secrets(())
     assert all(secrets.text(secret) == secret for secret in SECRETS)
-    _, steps = ops_steps(root, ops, secrets=secrets)
+    _, steps = panel_steps(root, panel, secrets=secrets)
     outcome, _ = run(steps, Recording())
     assert outcome.code is ExitCode.OK, outcome.steps
     assert all(secrets.text(secret) == "[redacted]" for secret in SECRETS)
@@ -871,7 +945,6 @@ def test_fetch_passport_puts_the_passports_tls_in_the_runs_set(tmp_path: Path) -
         fetched,
         tmp_path / "box",
         secrets=secrets,
-        server=SERVER,
         file=write_file(tmp_path, data),
     )
     steps: list[Step] = [fetch, _Echo()]
@@ -955,10 +1028,10 @@ def _web_passport(version: int, api: str) -> Data:
 
 
 def _ladder(
-    root: Path, ops: Ops, secrets: Secrets, depth: int = 3
+    root: Path, panel: PassportPanel, secrets: Secrets, depth: int = 3
 ) -> tuple[Fetched, list[StackSteps]]:
     """The first ``depth`` stacks of passport -> render_env -> nginx."""
-    fetched, first = ops_steps(root, ops, secrets=secrets)
+    fetched, first = panel_steps(root, panel, secrets=secrets)
     made = _web_product()
     render = RenderEnv(
         made,
@@ -997,14 +1070,12 @@ def test_doctor_after_fetch_passport_records_no_exception(tmp_path: Path) -> Non
     ``fetch_passport`` does, so the steps after it check, not crash."""
     root = tmp_path / "box"
     public = box_key(root)
-    ops = Ops(tmp_path)
-    ops.put(
-        SERVER, encrypt(tmp_path, _web_passport(7, "api.blank.example.org"), public)
-    )
-    _, stacks = _ladder(root, ops, Secrets(()), depth=1)
+    panel = PassportPanel(root)
+    panel.put(encrypt(tmp_path, _web_passport(7, "api.blank.example.org"), public))
+    _, stacks = _ladder(root, panel, Secrets(()), depth=1)
     assert _plan(stacks, "install").code is ExitCode.OK  # the copy is on the box
 
-    fetched, stacks = _ladder(root, ops, Secrets(()))
+    fetched, stacks = _ladder(root, panel, Secrets(()))
     outcome = _plan(stacks, "doctor")
 
     assert [r for r in outcome.steps if r.reason is not None] == []
@@ -1016,26 +1087,18 @@ def test_doctor_after_fetch_passport_records_no_exception(tmp_path: Path) -> Non
 
 
 def test_doctor_sees_the_newer_ops_passport_not_the_copy(tmp_path: Path) -> None:
-    """The pair: a newer passport in the ops repository, already in the box's
-    bare (not yet applied): doctor renders what install would -- the new one."""
+    """The pair: a newer passport in the Panel (not yet applied): doctor
+    renders what install would -- the new one. Changed by DM-241: from the
+    Panel, not the ops repository."""
     root = tmp_path / "box"
     public = box_key(root)
-    ops = Ops(tmp_path)
-    ops.put(
-        SERVER, encrypt(tmp_path, _web_passport(7, "api.blank.example.org"), public)
-    )
-    _, stacks = _ladder(root, ops, Secrets(()), depth=2)
+    panel = PassportPanel(root)
+    panel.put(encrypt(tmp_path, _web_passport(7, "api.blank.example.org"), public))
+    _, stacks = _ladder(root, panel, Secrets(()), depth=2)
     assert _plan(stacks, "install").code is ExitCode.OK  # copy and .env of v7
-    ops.put(SERVER, encrypt(tmp_path, _web_passport(8, "api.new.example.org"), public))
-    git(
-        root / "opt" / "pridem" / "ops" / "git",
-        "fetch",
-        "-q",
-        ops.address,
-        "+refs/heads/*:refs/heads/*",
-    )
+    panel.put(encrypt(tmp_path, _web_passport(8, "api.new.example.org"), public))
 
-    fetched, stacks = _ladder(root, ops, Secrets(()), depth=2)
+    fetched, stacks = _ladder(root, panel, Secrets(()), depth=2)
     outcome = _plan(stacks, "doctor")
 
     assert [r for r in outcome.steps if r.reason is not None] == []
@@ -1052,12 +1115,12 @@ def test_doctor_without_a_decryption_is_red_by_code_not_by_exception(
     tmp_path: Path,
 ) -> None:
     """``check`` that reaches no decryption leaves ``Fetched`` empty: the steps
-    after it are red with their own code."""
+    after it are red with their own code. Changed by DM-241: the Panel holds
+    no passport for the box yet."""
     root = tmp_path / "box"
     box_key(root)
-    ops = Ops(tmp_path)
-    ops.put(SERVER, "x: 1\n")
-    _, stacks = _ladder(root, ops, Secrets(()))
+    panel = PassportPanel(root)
+    _, stacks = _ladder(root, panel, Secrets(()))
     outcome = _plan(stacks, "doctor")  # nothing fetched, no copy yet
     codes = [r.reason.code for r in outcome.steps if r.reason is not None]
     assert codes == ["render_env:no-passport", "nginx:no-passport"]
@@ -1109,7 +1172,6 @@ def test_doctor_cleans_the_passports_secrets_read_in_check(tmp_path: Path) -> No
         fetched,
         tmp_path / "box",
         secrets=secrets,
-        server=SERVER,
         file=write_file(tmp_path, data),
     )
     steps: list[Step] = [fetch, _PrintsInCheck(fetched)]
@@ -1152,7 +1214,7 @@ def test_doctor_cleans_the_passports_secrets_read_in_check(tmp_path: Path) -> No
     assert all(piece in printed(raw) for piece in (*SECRETS, TLS_KEY_BODY))
 
 
-# --- DM-52: the server's name is checked before git or sops ---------------------
+# --- DM-52: the server's name ---------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -1161,41 +1223,32 @@ def test_doctor_cleans_the_passports_secrets_read_in_check(tmp_path: Path) -> No
 def test_a_server_name_that_is_not_a_label_is_refused_before_any_command(
     tmp_path: Path, server: str
 ) -> None:
-    with pytest.raises(ValueError, match="not a server name"):
-        FetchPassport(
-            Fetched(),
-            tmp_path,
-            secrets=Secrets(()),
-            server=server,
-            ops=OpsSource("git@github.com:o/ops.git"),
-        )
-    with pytest.raises(ValueError, match="not a server name"):
-        passport_steps(
-            tmp_path, secrets=Secrets(()), server=server, file=tmp_path / "f"
-        )
+    """Changed by DM-241: the name is the registration's -- one that is not a
+    label is no registration (the model refuses it), and no step is made."""
+    with pytest.raises(ValidationError):
+        registered(tmp_path, server)
 
 
 @pytest.mark.parametrize("server", ["box-one", "a", "a" * 63, "0", "aivis-test"])
 def test_a_label_is_a_server_name(tmp_path: Path, server: str) -> None:
-    fetch = FetchPassport(
-        Fetched(),
-        tmp_path,
-        secrets=Secrets(()),
-        server=server,
-        ops=OpsSource("git@github.com:o/ops.git"),
-    )
-    assert fetch.server == server
-    # the pair: no name at all is a passport from a file, as before
+    _, [fetch] = panel_steps(tmp_path, PassportPanel(tmp_path), server=server)
+    assert isinstance(fetch, FetchPassport) and fetch.panel is not None
+    assert fetch.panel.registration.server_name == server
+    # the pair: a passport from a file names no server beforehand
     assert (
         FetchPassport(
-            Fetched(), tmp_path, secrets=Secrets(()), server=None, file=tmp_path / "f"
-        ).server
+            Fetched(), tmp_path, secrets=Secrets(()), file=tmp_path / "f"
+        ).panel
         is None
     )
 
 
-def test_fetch_passport_declares_the_code_of_a_remote_commit() -> None:
-    assert "not-a-commit" in FetchPassport.codes
+def test_fetch_passport_declares_the_codes_of_the_panel() -> None:
+    """Changed by DM-241: was the code of a remote commit of the ops
+    repository; the Panel's codes now."""
+    for code in ("panel-unreachable", "passport-none", "version-back"):
+        assert code in FetchPassport.codes
+    assert "not-a-commit" not in FetchPassport.codes
 
 
 def test_age_key_directory_found_wider_is_made_0700(tmp_path: Path) -> None:
@@ -1203,7 +1256,7 @@ def test_age_key_directory_found_wider_is_made_0700(tmp_path: Path) -> None:
     root = tmp_path / "box"
     (root / AGE_KEY).parent.mkdir(parents=True)
     (root / AGE_KEY).parent.chmod(0o755)
-    outcome, _ = run([AgeKey(root)], Recording())
+    outcome, _ = run([AgeKey(root)], Recording(), mode="command")
     assert fact(outcome, "age_key")["key_mode"] == oct(0o600)
     assert mode_of((root / AGE_KEY).parent) == oct(0o700)
 

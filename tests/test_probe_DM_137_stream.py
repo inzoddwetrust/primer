@@ -66,7 +66,7 @@ class Talking(ScriptedStep):
             )
         )
         ctx.on_line(Stream.STDOUT, self.secret[half:] + " end", False)
-        ctx.notice(RecipientNeeded(key="age1pridemtestrecipient", path=None, wait_s=0))
+        ctx.notice(RecipientNeeded(key="age1pridemtestrecipient", wait_s=0))
         for number in range(self.lines):
             ctx.on_line(Stream.STDERR, f"line {number} " + "x" * 80, False)
 

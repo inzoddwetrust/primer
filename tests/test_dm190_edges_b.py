@@ -29,7 +29,7 @@ from pridem.steps.base import StepContext, StepFailed
 from pridem.steps.git import git_env, repo
 from pridem.steps.host import HOST_PACKAGES, ProvisionHost, apt_env
 from pridem.steps.keys import DeployKey, has_access
-from pridem.steps.passport import PASSPORT_COPY, FetchPassport
+from pridem.steps.passport import PASSPORT_COPY
 from pridem.steps.sources import CheckLock, FetchPackages, FetchRoot, FetchServices
 from pridem.verbs.base import Context
 from pridem.verbs.check import _manifest
@@ -93,14 +93,15 @@ def test_a_journal_that_failed_a_write_writes_nothing_more(tmp_path: Path) -> No
 
 @pytest.mark.parametrize(
     "step",
-    [DeployKey, FetchRoot, CheckLock, FetchServices, FetchPackages, FetchPassport],
+    [DeployKey, FetchRoot, CheckLock, FetchServices, FetchPackages],
 )
 def test_every_step_that_goes_to_a_repository_by_a_key_has_its_codes(
     step: type,
 ) -> None:
     """``by_key`` waits for a fresh key in each of these steps, and
     ``has_access`` can say ``unreachable`` or ``host-key-mismatch`` there:
-    both are codes of the step (E4)."""
+    both are codes of the step (E4). Changed by DM-241: ``fetch_passport``
+    goes to the Panel, not to a repository -- it is no longer one of them."""
     codes = step.codes  # type: ignore[attr-defined]
     assert {"unreachable", "host-key-mismatch"} <= set(codes)
 

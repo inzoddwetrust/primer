@@ -8,6 +8,7 @@ Every path is under ``/agent/v1/`` on the Panel's API:
 request                                body                  answer
 =====================================  ====================  ==================
 ``POST register``                      ``RegisterRequest``   ``RegisterResponse``
+``GET passport``                       --                    ``PassportDelivery``
 ``POST heartbeat``                     ``Heartbeat``         empty
 ``GET commands/next`` (long-poll)      --                    ``Command`` / 204
 ``POST commands/<id>/refusal``         ``CommandRefusal``    empty
@@ -83,9 +84,10 @@ from pydantic import (
 )
 from pydantic.json_schema import models_json_schema
 
-from pridem.contract import SCHEMA_DIR, ContractSchema, Strict, schema_text
+from pridem.contract import SCHEMA_DIR, SERVER_NAME, ContractSchema, Strict, schema_text
 from pridem.events import Json
 from pridem.report.box_snapshot import BoxSnapshot, Moment
+from pridem.report.refusal import AnyRefusal as CliRefusal
 from pridem.report.schema import CommandId, RunId, Text, Verdict
 from pridem.state import JournalLine
 
@@ -121,6 +123,12 @@ AGENT_URL = r"^https://(?:[a-z0-9-]+\.)*[a-z0-9-]+/agent/v1/$"
 -- with no user, no port, no query, at ``/agent/v1/``. The host is the one
 the box registered with: ``register`` holds the two the same."""
 AgentUrl = Annotated[str, Field(pattern=AGENT_URL)]
+AGE_PUBLIC = r"^age1[02-9ac-hj-np-z]{58}$"
+"""The public half of an age X25519 key: ``age1`` and 58 characters of
+bech32."""
+PASSPORT_MAX = 1024 * 1024
+"""The longest passport the Panel sends, in characters: a passport is a few
+kilobytes, a wildcard certificate and its key among its values included."""
 Base64 = Annotated[str, Field(min_length=1, pattern=r"^[A-Za-z0-9+/]+={0,2}$")]
 
 RefusalCode = Literal[
@@ -128,17 +136,18 @@ RefusalCode = Literal[
     "token-used",
     "token-expired",
     "name-taken",
-    "product-mismatch",
     "protocol-too-old",
     "protocol-too-new",
     "clock-skew",
     "signature-bad",
     "box-unknown",
     "run-foreign",
+    "passport-none",
 ]
 """Why the Panel refuses a request: registration (``PRIMER-PANEL-TZ-2`` 4),
 the time of the signature (3), the version (11), a signature that does not
-hold, a box the Panel does not know, a run of another box (7, 8)."""
+hold, a box the Panel does not know, a run of another box (7, 8); the Panel
+holds no passport encrypted for this box yet (DM-241: ``GET passport``)."""
 
 CommandRefusalCode = Literal[
     "verb-unknown",
@@ -152,7 +161,7 @@ a verb the machine does not have, arguments the verb's schema refuses, a
 destructive command without ``confirmed_at``, a command past its
 ``expires_at``; the machine itself refused it before a run -- its own check
 of the box or of the arguments, no journal (DM-231: the Panel waited on
-"taken" for ever)."""
+"taken" for ever) -- and says why by ``CommandRefusal.reason`` (DM-241)."""
 
 
 class Refusal(Strict):
@@ -165,20 +174,20 @@ class Refusal(Strict):
 
 
 class RegisterRequest(Strict):
-    """``POST register``: the one-time token and what the Panel checks it with
-    -- the server's name, free in the whole Panel; the product's repository,
-    the project's; the public half of the box's key. The token is a secret:
-    hidden in ``repr`` and in the text of any error, given by its JSON form
-    alone."""
+    """``POST register``: the one-time token, the machine's version, the
+    public half of the box's key (the agent's signatures) and the public half
+    of its age key (DM-241). The box registers before it has a passport: the
+    Panel issued the token for one server, whose passport it holds, and adds
+    ``age_key_public`` to that passport's recipients -- the box learns its
+    name from the answer. The token is a secret: hidden in ``repr`` and in the
+    text of any error, given by its JSON form alone."""
 
     model_config = ConfigDict(hide_input_in_errors=True)
 
     token: Annotated[SecretStr, Field(min_length=16)]
-    server_name: Text
-    role: Literal["test", "prod", "preview"]
-    product_repo: Text
     machine_version: Text
     box_key_public: Text
+    age_key_public: Annotated[str, Field(pattern=AGE_PUBLIC)]
 
     @field_serializer("token", when_used="json")
     def _token_on_the_wire(self, token: SecretStr) -> str:
@@ -186,14 +195,30 @@ class RegisterRequest(Strict):
 
 
 class RegisterResponse(Strict):
-    """The box's ``box_id``, where the agent goes from now on, and its
-    intervals: a light heartbeat, the full state, the long-poll."""
+    """The box's ``box_id``, its server's name (the passport the token was
+    issued for: ``fetch_passport`` takes no passport of another name,
+    DM-241), where the agent goes from now on, and its intervals: a light
+    heartbeat, the full state, the long-poll."""
 
     box_id: Text
+    server_name: Annotated[str, Field(pattern=SERVER_NAME)]
     agent_url: AgentUrl
     heartbeat_s: Annotated[int, Field(ge=HEARTBEAT_S[0], le=HEARTBEAT_S[1])]
     full_state_s: Annotated[int, Field(ge=FULL_STATE_S[0], le=FULL_STATE_S[1])]
     poll_s: Annotated[int, Field(ge=POLL_S[0], le=POLL_S[1])]
+
+
+# --- the passport -----------------------------------------------------------------
+
+
+class PassportDelivery(Strict):
+    """``GET passport`` (DM-241): the box's passport as the Panel keeps it --
+    a ``sops`` YAML document whose recipients are the Panel, the owner and
+    this box (``age_key_public`` of the registration). The box decrypts it
+    with its own age key; the Panel never sends it in the clear. No passport
+    encrypted for the box yet: ``Refusal {passport-none}``."""
+
+    passport: Annotated[str, Field(min_length=1, max_length=PASSPORT_MAX)]
 
 
 # --- heartbeat --------------------------------------------------------------------
@@ -239,9 +264,19 @@ class Command(Strict):
 
 class CommandRefusal(Strict):
     """``POST commands/<id>/refusal``: the agent refused the command before
-    any run -- so there is no journal and no verdict to say it."""
+    any run -- so there is no journal and no verdict to say it. ``reason`` --
+    with ``refused-before-run`` alone: the machine's own refusal as ``--json``
+    printed it (``cli-refusal.v1``: its code and parameters, the words are the
+    catalog's; DM-241). An agent of an older machine sends none."""
 
     code: CommandRefusalCode
+    reason: CliRefusal | None = Field(default=None, exclude_if=_absent)
+
+    @model_validator(mode="after")
+    def _reason_of_the_machine(self) -> "CommandRefusal":
+        if self.reason is not None and self.code != "refused-before-run":
+            raise ValueError("a reason is the machine's: refused-before-run alone")
+        return self
 
 
 # --- a run ------------------------------------------------------------------------
@@ -378,6 +413,7 @@ MESSAGES: tuple[type[Strict], ...] = (
     Refusal,
     RegisterRequest,
     RegisterResponse,
+    PassportDelivery,
     Heartbeat,
     Command,
     CommandRefusal,

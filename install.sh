@@ -22,12 +22,13 @@
 #   curl -fsSLO <install.sh> && PRIDEM_REGISTER_TOKEN=<t> PRIDEM_PANEL=<api> bash install.sh
 # The token comes in the environment alone: this script never reads it into a
 # variable, never prints it, never passes it as an argument -- `pridem
-# register` takes it from the environment it inherits. With the token and the
-# box's passport copy the box registers and its agent becomes a service; without
-# the token, or before the product is installed (no passport copy: the Panel
-# knows the server by its passport), the machine is all there is, said why --
-# the same command again after `pridem install` registers. A box registered
-# already keeps its registration and has its service made sure of.
+# register` takes it from the environment it inherits. With the token the box
+# registers -- before it has a passport (DM-241): the Panel issued the token
+# for the server whose passport it holds, gets the box's age key with the
+# registration and puts `install` in the box's queue once the passport is
+# encrypted for it -- and its agent becomes a service; without the token the
+# machine is all there is, said why. A box registered already keeps its
+# registration and has its service made sure of.
 #
 # The screen gets this script's own lines, 1/6 ... 6/6, and nothing else: what
 # apt, git, curl and pip print goes to the install's log,
@@ -179,15 +180,14 @@ ln -sfn "$HOME_DIR/current/venv/bin/pridem" "$BIN/pridem"
 say "5/6 links: $HOME_DIR/current -> $TARGET, $BIN/pridem"
 
 # 6. The agent (DM-143): registered already -- its service made sure of; else
-#    with a token and the passport copy -- register, then the service; else
-#    the machine alone, said why. The token stays in the environment.
+#    with a token -- register, then the service: the Panel installs the
+#    product by a command (DM-241); else the machine alone, said why. The
+#    token stays in the environment.
 if [[ -f $HOME_DIR/agent/registration.json ]]; then
     "$BIN/pridem" agent install || fail "the agent's service did not start: see above"
     say "6/6 agent: registered already; its service runs"
 elif [[ -z ${PRIDEM_REGISTER_TOKEN:-} ]]; then
     say "6/6 agent: not registered -- no PRIDEM_REGISTER_TOKEN; the machine works without the Panel"
-elif [[ ! -f $HOME_DIR/passport.yaml ]]; then
-    say "6/6 agent: not registered -- no passport copy yet: pridem install, then this command again"
 else
     panel=()
     if [[ -n ${PRIDEM_PANEL:-} ]]; then
@@ -195,5 +195,5 @@ else
     fi
     "$BIN/pridem" register "${panel[@]}" || fail "the box is not registered: see above"
     "$BIN/pridem" agent install || fail "the agent's service did not start: see above"
-    say "6/6 agent: registered; its service runs"
+    say "6/6 agent: registered; its service runs -- the Panel installs the product"
 fi

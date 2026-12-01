@@ -29,7 +29,7 @@ class SslArgs(Strict):
 def _status(ctx: Context) -> int:
     """``ssl status``: read, as ``state`` -- no lock, no journal, no verdict."""
     if ctx.timer:
-        raise Refused("ssl status is not run by a timer: --timer does not apply")
+        raise Refused("not-a-timer-verb", {"verb": "ssl status"})
     ssl = ssl_part(ctx)
     if ctx.json:
         ctx.out.write(ssl.model_dump_json(indent=2) + "\n")

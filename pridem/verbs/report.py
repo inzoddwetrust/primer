@@ -16,7 +16,9 @@ from collections.abc import Iterator
 from pridem.contract import Strict
 from pridem.events import LogLine, Secrets
 from pridem.report.catalog import ENGLISH, Catalog, with_steps
+from pridem.report.refusal import REFUSALS
 from pridem.report.render import render_json, render_llm, render_report
+from pridem.stacks.passport import passport_catalog
 from pridem.state import Box, JournalDamaged, VerdictDamaged
 from pridem.steps.base import Step
 from pridem.verbs import plans  # noqa: F401 -- every step class of a plan, loaded
@@ -35,13 +37,17 @@ def _classes(base: type[object]) -> Iterator[type[object]]:
 
 
 def machine_catalog() -> Catalog:
-    """The machine's texts and every step's codes."""
+    """The machine's texts, every step's codes, every refusal before
+    execution (``refused/<code>``) and every code a passport is refused by
+    (``passport/<code>``) -- DM-241: the Panel says a refusal's reason and a
+    passport's fault in its own words from the same keys."""
     steps: list[tuple[str, dict[str, str]]] = []
     for found in _classes(Step):
         name, codes = getattr(found, "name", None), getattr(found, "codes", None)
         if isinstance(name, str) and isinstance(codes, dict):
             steps.append((name, {str(k): str(v) for k, v in codes.items()}))
-    return with_steps(ENGLISH, steps)
+    refusals = {f"refused/{code}": text for code, text in REFUSALS.items()}
+    return {**with_steps(ENGLISH, steps), **refusals, **passport_catalog()}
 
 
 def _run(args: Strict, ctx: Context) -> int:
@@ -49,11 +55,11 @@ def _run(args: Strict, ctx: Context) -> int:
         raise TypeError("report takes ReportArgs")
     box = Box(ctx.root)
     if args.run_id not in box.history_ids():
-        raise Refused(f"no verdict of {args.run_id} in history")
+        raise Refused("report-no-verdict", {"run_id": args.run_id})
     try:
         verdict = box.read_verdict(args.run_id)
     except VerdictDamaged as damaged:
-        raise Refused(f"the verdict is damaged: {damaged}") from None
+        raise Refused("report-verdict-damaged", {"error": str(damaged)}) from None
     if ctx.json:
         ctx.out.write(render_json(verdict) + "\n")
         return 0

@@ -89,7 +89,6 @@ STATUS: dict[RefusalCode, int] = {
     "token-used": 410,
     "token-expired": 410,
     "name-taken": 409,
-    "product-mismatch": 409,
 }
 WINDOW_S = 300
 EXPIRE_AFTER = timedelta(minutes=10)
@@ -141,6 +140,8 @@ class AgentPanel:
     given: dict[str, dict[str, Json]] = field(default_factory=dict)
     """``command id -> what was given`` (taken)."""
     refusals: dict[str, str] = field(default_factory=dict)
+    reasons: dict[str, dict[str, Json]] = field(default_factory=dict)
+    """The machine's reason of a refusal before a run, by command (DM-241)."""
     beats: list[Heartbeat] = field(default_factory=list)
     lines: dict[str, dict[int, Json]] = field(default_factory=dict)
     verdicts: dict[str, Kept] = field(default_factory=dict)
@@ -265,6 +266,8 @@ class AgentPanel:
         if self.owners.get(number) != box:
             return refused("run-foreign")
         self.refusals[number] = refusal.code
+        if refusal.reason is not None:
+            self.reasons[number] = json.loads(refusal.reason.model_dump_json())
         return Answer(204, b"")
 
     def _owned(self, box: str, run_id: str) -> bool:

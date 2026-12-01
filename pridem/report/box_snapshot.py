@@ -93,7 +93,12 @@ class JobLast(Strict):
 
 
 class JobPart(Strict):
+    """A one-shot job of an entry: its name, the compose service it runs as
+    (DM-241: the Panel offers no "Start" for a job -- it is no long-running
+    service) and when it last ended well."""
+
     job: str
+    service: str
     last: JobLast | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
@@ -209,12 +214,28 @@ class Remote(Strict):
     tags: list[RemoteTag]
 
 
+class InstanceSet(Strict):
+    """The run that put the instance on the server (DM-241): when it ended,
+    how it was started -- the console, a timer, the Panel -- and the Panel's
+    command when it ran one; the person is the Panel's to name by it."""
+
+    at: Moment
+    run_id: str
+    via: Literal["local", "panel", "timer"]
+    command: str | None = Field(default=None, exclude_if=lambda v: v is None)
+
+
 class ProductComponent(Strict):
     stack: str
     release: str | Unmeasured
     ref: str
     kind: Literal["branch", "tag"]
     instance: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    instance_set: InstanceSet | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    """DM-241: the run that put ``instance`` on the server; absent -- none
+    that went live says so."""
     remote: Remote | Unmeasured
 
 

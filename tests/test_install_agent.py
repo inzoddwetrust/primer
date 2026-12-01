@@ -46,16 +46,16 @@ def test_no_token_installs_the_machine_and_says_why(tmp_path: Path) -> None:
     assert _calls(tmp_path) == []
 
 
-def test_no_passport_copy_yet_registers_nothing_and_says_why(tmp_path: Path) -> None:
-    """A bare box: the token waits for the product -- the same command again
-    after ``pridem install``."""
+def test_a_bare_box_registers_and_the_panel_installs(tmp_path: Path) -> None:
+    """Changed by DM-241, on the dispatcher's word 30.11: a bare box registers
+    -- it has no passport and needs none: the Panel issued the token for the
+    server whose passport it holds, and installs the product by a command."""
     code, screen, errors, _ = _install(tmp_path, PRIDEM_REGISTER_TOKEN=TOKEN)
     assert code == 0, errors
     assert screen[-1] == (
-        "6/6 agent: not registered -- no passport copy yet: pridem install, "
-        "then this command again"
+        "6/6 agent: registered; its service runs -- the Panel installs the product"
     )
-    assert _calls(tmp_path) == []
+    assert _calls(tmp_path) == ["register", "agent install"]
 
 
 def test_a_token_and_a_passport_register_then_run_the_service(tmp_path: Path) -> None:
@@ -68,7 +68,9 @@ def test_a_token_and_a_passport_register_then_run_the_service(tmp_path: Path) ->
         "register --panel http://127.0.0.1:8080",
         "agent install",
     ]
-    assert screen[-1] == "6/6 agent: registered; its service runs"
+    assert screen[-1] == (  # DM-241: the product is the Panel's command
+        "6/6 agent: registered; its service runs -- the Panel installs the product"
+    )
 
 
 def test_without_a_panel_the_machine_s_own_is_asked(tmp_path: Path) -> None:

@@ -10,6 +10,7 @@ import pytest
 import yaml
 from data_support import STACK, blank_box
 from passport_support import section
+from refusal_support import no_verdict
 from test_verbs_data import _cli, _verdict, compose, running_call
 
 from pridem.events import Json
@@ -93,7 +94,7 @@ def test_probe_DM_22_project_verb_outside_role_is_refused(tmp_path: Path) -> Non
     _box(tmp_path, role="preview")
     with FakeRunner() as runner:
         code, out, err = _cli(tmp_path, ["verb", "count-settings"], runner)
-    assert (code, out) == (1, "") and "not for the role preview" in err
+    assert code == 1 and no_verdict(out) and "not for the role preview" in err
     other = tmp_path / "test"
     other.mkdir()
     cs = _box(other)
@@ -138,7 +139,7 @@ def test_probe_DM_22_project_verb_bad_args_refused_before_run(
     argv = ["verb", "set-setting", *pairs, "--confirm", "box-1"]
     with FakeRunner() as runner:
         code, out, err = _cli(tmp_path, argv, runner)
-    assert (code, out) == (1, ""), err
+    assert code == 1 and no_verdict(out), err
     assert said in err
 
 
@@ -161,7 +162,7 @@ def test_probe_DM_22_project_verb_secret_arg_refused_before_run(
     argv = ["verb", "set-setting", "key=k", f"value={secret}", "--confirm", "box-1"]
     with FakeRunner() as runner:
         code, out, err = _cli(tmp_path, argv, runner)
-    assert (code, out) == (1, "")
+    assert code == 1 and no_verdict(out)
     assert "value is a secret of the box" in err
     assert secret.strip() not in err
     assert not (tmp_path / "opt" / "pridem" / "journal").exists() or not any(
@@ -191,7 +192,7 @@ def test_probe_DM_22_destructive_verb_asks_the_server_s_name_on_any_role(
             code, out, err = _cli(
                 tmp_path, ["verb", "set-setting", "key=k", "value=v", *confirm], runner
             )
-        assert (code, out) == (1, "") and "--confirm box-1" in err
+        assert code == 1 and no_verdict(out) and "--confirm box-1" in err
     calls = [running_call(cs, "app", "c-app"), _exec(cs, "app", *SET, "k", "v")]
     with FakeRunner(*calls) as runner:
         code, out, _ = _cli(
@@ -266,7 +267,7 @@ def test_the_verb_verb_refuses_before_the_run(
     _box(tmp_path)
     with FakeRunner() as runner:
         code, out, err = _cli(tmp_path, argv, runner)
-    assert (code, out) == (1, "") and said in err
+    assert code == 1 and no_verdict(out) and said in err
 
 
 def test_the_minted_secrets_of_every_stack_of_the_box_count(tmp_path: Path) -> None:
@@ -288,7 +289,7 @@ def test_the_minted_secrets_of_every_stack_of_the_box_count(tmp_path: Path) -> N
     argv = ["verb", "set-setting", "key=k", f"value={other}", "--confirm", "box-1"]
     with FakeRunner() as runner:
         code, out, err = _cli(tmp_path, argv, runner)
-    assert (code, out) == (1, "") and "value is a secret of the box" in err
+    assert code == 1 and no_verdict(out) and "value is a secret of the box" in err
 
 
 # --- the loader and compose ---------------------------------------------------
@@ -430,5 +431,5 @@ def test_a_minted_file_that_cannot_be_read_refuses_the_verb_before_it_runs(
     argv = ["verb", "set-setting", "key=k", "value=v", "--confirm", "box-1"]
     with FakeRunner() as runner:
         code, out, err = _cli(tmp_path, argv, runner)
-    assert (code, out) == (1, "")
+    assert code == 1 and no_verdict(out)
     assert f"the secrets of {STACK} cannot be read (minted)" in err

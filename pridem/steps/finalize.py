@@ -7,13 +7,13 @@ green step of the run once more (``plan.py``); one red fails it, and
 ``finalize`` switches ``current`` of every stack to its release --
 ``/opt/<stack>/current`` is a symlink replaced atomically (a temporary symlink
 and ``rename``, then fsync of the directory) -- and writes ``state.json``, the
-only writer of it in a plan: the composition, the passport's version and ops
-commit, ``current``. A red gate anywhere before stops the plan before this
+only writer of it in a plan: the composition, the passport's version,
+``current``. A red gate anywhere before stops the plan before this
 step: ``current`` still names the release that ran. The final check runs
 before the switch: a release that did not pass it is never recorded as
 current (the containers it runs on are up; ``doctor`` shows ``current`` behind
 them). ``check`` acts whenever ``state.json`` is not the state this run
-would write -- the passport's version and ops commit too: a new passport on
+would write -- the passport's version too: a new passport on
 the same releases is applied by the run, and ``state.json`` says so (DM-81);
 ``verify`` reads both back (``state-passport``).
 
@@ -90,8 +90,7 @@ class Finalize(Step):
         "switch": "switch current of {stacks}",
         "not-switched": "current of {stack} names {found}, not {release}",
         "state": "state.json does not name {stack} at {release}",
-        "state-passport": "state.json does not name passport v{passport_version} "
-        "from {ops_commit}",
+        "state-passport": "state.json does not name passport v{passport_version}",
         "env": "env/.env of {stack} is not the environment of its release",
         "override": "the override of {stack} {entry} is not the one of its release",
         "secret-files": "{count} secret files of {stack} no override names are left",
@@ -132,8 +131,6 @@ class Finalize(Step):
             "current": self._wanted(),
             "last_run": old.last_run if old is not None else {},
         }
-        if self.fetched.ops_commit is not None:
-            fields["ops_commit"] = self.fetched.ops_commit
         return BoxState.model_validate(fields)
 
     def _behind(self) -> list[str]:
@@ -184,13 +181,11 @@ class Finalize(Step):
                 state.composition,
                 state.current,
                 state.passport_version,
-                state.ops_commit,
             )
             == (
                 self.composition,
                 self._wanted(),
                 passport.version,
-                self.fetched.ops_commit,
             )
         )
         if not behind and same:
@@ -267,15 +262,8 @@ class Finalize(Step):
         passport = self.fetched.passport
         if passport is None:
             raise StepFailed("no-passport")
-        ops = self.fetched.ops_commit
-        if state is None or (state.passport_version, state.ops_commit) != (
-            passport.version,
-            ops,
-        ):
-            raise StepFailed(
-                "state-passport",
-                {"passport_version": passport.version, "ops_commit": ops or "none"},
-            )
+        if state is None or state.passport_version != passport.version:
+            raise StepFailed("state-passport", {"passport_version": passport.version})
         current: dict[str, Json] = dict[str, Json](wanted)
         return Verified(
             {

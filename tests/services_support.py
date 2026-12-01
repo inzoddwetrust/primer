@@ -170,7 +170,7 @@ def remotes(
         "schema": 1,
         "resolved_at": datetime(2026, 11, 5, tzinfo=UTC),
         "dependencies": {
-            name: {"version": "1.0.0", "tag": TAG, "commit": head[:7]}
+            name: {"version": "1.0.0", "tag": TAG, "commit": head}
             for name, head in heads.items()
         },
     }

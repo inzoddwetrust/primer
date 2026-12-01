@@ -98,8 +98,9 @@ def test_every_ladder_of_every_verb_is_made_whole(
 ) -> None:
     """``Plan`` takes the whole ladder: no stack holds two steps of one order
     or one name. The pair -- the ladder is the whole one: the product's
-    entries, ``finalize`` at the end, ``stand`` where it stands, and
-    ``rollback`` only in the plan of ``rollback``."""
+    entries, ``finalize`` at the end, and ``rollback`` only in the plan of
+    ``rollback``. Changed by DM-241, on the dispatcher's word 30.11: the rule
+    of the stand is gone from the machine -- no ladder holds ``stand``."""
     plan, stacks = _made(tmp_path, verb, role, rollback)
     assert plan is not None
     names = [stack.name for stack in stacks]
@@ -109,5 +110,5 @@ def test_every_ladder_of_every_verb_is_made_whole(
     assert names[-1] == "pridem-finalize"
     assert ("pridem-rollback" in names) is rollback
     [sources] = [stack for stack in stacks if stack.name == "pridem-sources"]
-    stands = verb in ("update", "deploy") and role == "test"
-    assert ("stand" in [step.name for step in sources.steps]) is stands
+    assert "stand" not in [step.name for step in sources.steps]
+    assert "fetch_root" in [step.name for step in sources.steps]

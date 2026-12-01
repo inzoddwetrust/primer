@@ -43,7 +43,7 @@ GIT_ENV = {
     "GIT_CONFIG_NOSYSTEM": "1",
 }
 TASKS = "--format=%(trailers:key=Task,valueonly,separator=%x2C)"
-"""What ``stand`` (DM-24) reads of a commit, literally."""
+"""The values of a commit's ``Task`` trailers, comma-separated."""
 
 
 def generated(document: str) -> bytes:
@@ -247,11 +247,12 @@ def test_probe_DM_63_types_are_made_by_the_products_command(tmp_path: Path) -> N
     ``openapi`` prints the document, its ``generate`` writes the types -- both
     in a throwaway container of the app on the deploy's files -- and one commit
     of ``out`` lands on top of the deployed commit, by the product's bot, with
-    the deployed commit's ``Task`` and the machine's trailer. The pair: types
-    that did not change -- no commit.
+    the machine's trailer. The pair: types that did not change -- no commit.
 
     Changed by DM-183, on the dispatcher's word 24.11: generate is a throwaway
-    ``docker run`` without the app's network and env."""
+    ``docker run`` without the app's network and env. Changed by DM-241, on the
+    dispatcher's word 30.11: the machine reads no ``Task`` of the product's
+    commits -- the types commit carries none, the deployed one has one."""
     root = tmp_path / "changed"
     step, remote, deployed = types(root, "test", message="Add the API\n\nTask: DM-5")
     with Container() as runner:
@@ -268,11 +269,10 @@ def test_probe_DM_63_types_are_made_by_the_products_command(tmp_path: Path) -> N
     assert git("--git-dir", str(remote), "log", "-1", "--format=%B", after) == [
         f"Regenerate {OUT}",
         "",
-        "Task: DM-5",
         f"Primer-Machine: types {RUN_ID}",
         "",
     ]
-    assert git("--git-dir", str(remote), "log", "-1", TASKS, after) == ["DM-5"]
+    assert git("--git-dir", str(remote), "log", "-1", TASKS, after) == [""]
     project = [
         "docker", "compose", "-p", "blank",
         "--env-file", f"{root}/opt/blank/env/next.env",
@@ -335,12 +335,14 @@ def test_probe_DM_19_types_commit_only_on_test_and_only_types_out(
 # --- the rest -------------------------------------------------------------------
 
 
-def test_every_task_of_the_deployed_commit_and_none_more_is_carried(
+def test_no_task_of_the_deployed_commit_is_carried(
     tmp_path: Path,
 ) -> None:
-    """No ``Task`` on the deployed commit: none on the types commit -- the set
-    ``stand`` reads is empty for both; two of them: both, one line each, in
-    the one paragraph of trailers.
+    """No ``Task`` on the types commit, whatever the deployed commit holds:
+    the machine reads no ``Task`` of the product's commits (DM-241, on the
+    dispatcher's word 30.11 -- was: every ``Task`` of the deployed commit
+    carried for the rule of the stand, gone). The pair: the deployed commit
+    of the second case holds two.
 
     Changed by DM-183: generate is a throwaway ``docker run`` without the app's
     network and env -- the planted container (``Container``) and the step's
@@ -354,7 +356,8 @@ def test_every_task_of_the_deployed_commit_and_none_more_is_carried(
     )
     with Container() as runner:
         run(step, runner)
-    assert git("--git-dir", str(remote), "log", "-1", TASKS, REF) == ["DM-5,DM-7"]
+    assert git("--git-dir", str(remote), "log", "-1", TASKS, REF) == [""]
+    assert git("--git-dir", str(remote), "log", "-1", TASKS, f"{REF}^") == ["DM-5,DM-7"]
 
 
 def test_a_branch_moved_meanwhile_is_left_undone_never_forced(

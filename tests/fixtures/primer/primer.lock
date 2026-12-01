@@ -1,6 +1,6 @@
-# Contract 3 v1.4, section 5, verbatim.
+# Contract 3 v1.4, section 5; the commits full, 40 hex (DM-241).
 schema: 1
 resolved_at: 2026-10-22T10:00:00Z
 dependencies:
-  comms:    { version: "3.0.0", tag: v3.0.0, commit: b27c57c }
-  payments: { version: "1.0.2", tag: v1.0.2, commit: 6cddb08 }
+  comms:    { version: "3.0.0", tag: v3.0.0, commit: b27c57c0f1e2d3c4b5a69788796a5b4c3d2e1f00 }
+  payments: { version: "1.0.2", tag: v1.0.2, commit: 6cddb08a1b2c3d4e5f60718293a4b5c6d7e8f901 }

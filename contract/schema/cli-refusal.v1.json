@@ -36,6 +36,198 @@
       "title": "Actor",
       "type": "object"
     },
+    "Busy": {
+      "additionalProperties": false,
+      "description": "The box is busy (DM-138): its holder, or why it cannot be named.",
+      "properties": {
+        "holder": {
+          "$ref": "#/$defs/LockHolder"
+        },
+        "holder_unread": {
+          "enum": [
+            "starting",
+            "unreadable"
+          ],
+          "title": "Holder Unread",
+          "type": "string"
+        },
+        "processes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Processes",
+          "type": "array"
+        },
+        "refused": {
+          "const": "box-busy",
+          "title": "Refused",
+          "type": "string"
+        }
+      },
+      "required": [
+        "refused",
+        "processes"
+      ],
+      "title": "Busy",
+      "type": "object"
+    },
+    "Coded": {
+      "additionalProperties": false,
+      "description": "Any other refusal: its code and its parameters (DM-241).",
+      "properties": {
+        "params": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Json"
+          },
+          "title": "Params",
+          "type": "object"
+        },
+        "refused": {
+          "enum": [
+            "agent-arguments",
+            "agent-base-mismatch",
+            "agent-key-damaged",
+            "agent-not-registered",
+            "agent-registration-damaged",
+            "agent-running",
+            "backup-compose",
+            "backup-primer-yaml",
+            "check-not-a-directory",
+            "check-package-directory",
+            "check-pair",
+            "check-slot-unknown",
+            "command-and-timer",
+            "command-id",
+            "command-line",
+            "composition-collision",
+            "confirm-missing",
+            "confirm-no-passport",
+            "confirm-on-terminal",
+            "confirm-wrong",
+            "connect-confirm-unasked",
+            "connect-database-down",
+            "connect-database-unknown",
+            "connect-no-terminal",
+            "contract-invalid",
+            "dump-no-manifest",
+            "dump-not-found",
+            "dump-not-named",
+            "dump-of-another",
+            "entry-alone",
+            "entry-and-confirm-alone",
+            "given-twice",
+            "interrupted",
+            "invalid-arguments",
+            "journal-damaged",
+            "logs-failed",
+            "logs-pair",
+            "logs-tail",
+            "needs-value",
+            "no-database-url",
+            "no-entry",
+            "no-migrate",
+            "no-migrate-back",
+            "no-passport",
+            "no-passport-policy",
+            "no-passport-role",
+            "no-passport-source",
+            "no-verdict-command",
+            "no-verdict-json",
+            "not-a-timer-verb",
+            "not-confirmed",
+            "os-error",
+            "registration-damaged",
+            "report-no-verdict",
+            "report-verdict-damaged",
+            "restore-not-clean",
+            "restore-not-dumps",
+            "rollback-no-current",
+            "rollback-no-previous",
+            "rollback-test",
+            "run-id-taken",
+            "secrets-unread",
+            "seed-confirm-missing",
+            "seed-confirm-unasked",
+            "seed-dry-run-reset",
+            "seed-form",
+            "seed-install-only",
+            "seed-list-alone",
+            "seed-no-profile",
+            "seed-no-reset",
+            "seed-reset-all-form",
+            "seed-reset-all-role",
+            "seed-role",
+            "seed-two-resets",
+            "service-without-entry",
+            "short-secret",
+            "state-damaged",
+            "state-schema",
+            "test-role-only",
+            "token-missing",
+            "token-short",
+            "try-twice",
+            "unexpected-arguments",
+            "unknown-option",
+            "unknown-verb",
+            "unread",
+            "update-and-try",
+            "update-brand-none",
+            "update-brand-version",
+            "update-not-installed",
+            "update-product-version",
+            "update-service-role",
+            "verb-argument-empty",
+            "verb-argument-twice",
+            "verb-arguments-missing",
+            "verb-confirm-unasked",
+            "verb-no-argument",
+            "verb-no-product",
+            "verb-no-service",
+            "verb-pair",
+            "verb-role",
+            "verb-secret",
+            "verb-unknown",
+            "verdict-damaged"
+          ],
+          "title": "Refused",
+          "type": "string"
+        }
+      },
+      "required": [
+        "refused",
+        "params"
+      ],
+      "title": "Coded",
+      "type": "object"
+    },
+    "Json": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "integer"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "items": {
+            "$ref": "#/$defs/Json"
+          },
+          "type": "array"
+        },
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/Json"
+          },
+          "type": "object"
+        }
+      ]
+    },
     "LockHolder": {
       "additionalProperties": false,
       "description": "What the lock's file says of the command that holds the box (DM-138):\nits run, its verb, who ran it, since when, and the Panel's command when\nit came from the queue. One line of JSON, written under the lock.",
@@ -75,37 +267,13 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "additionalProperties": false,
-  "description": "A refusal before execution (contract 2): its code, and what it knows.",
-  "properties": {
-    "holder": {
-      "$ref": "#/$defs/LockHolder"
+  "anyOf": [
+    {
+      "$ref": "#/$defs/Busy"
     },
-    "holder_unread": {
-      "enum": [
-        "starting",
-        "unreadable"
-      ],
-      "title": "Holder Unread",
-      "type": "string"
-    },
-    "processes": {
-      "items": {
-        "type": "string"
-      },
-      "title": "Processes",
-      "type": "array"
-    },
-    "refused": {
-      "const": "box-busy",
-      "title": "Refused",
-      "type": "string"
+    {
+      "$ref": "#/$defs/Coded"
     }
-  },
-  "required": [
-    "refused",
-    "processes"
   ],
-  "title": "cli refusal v1",
-  "type": "object"
+  "title": "cli refusal v1"
 }

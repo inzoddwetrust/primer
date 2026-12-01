@@ -10,7 +10,9 @@ from pathlib import Path
 import pytest
 from passport_support import passport_example, section, write_passport
 from plan_support import Journal, ScriptedStep, plan
+from refusal_support import no_verdict
 from state_support import header, run_id
+from test_steps_passport import registered
 
 from pridem.cli import run
 from pridem.events import Secrets
@@ -23,14 +25,13 @@ from pridem.runner import (
     FakeRunner,
     OnLine,
     Result,
-    SubprocessRunner,
 )
 from pridem.stacks.passport import load_passport
 from pridem.state import Box, JournalSink
-from pridem.steps.passport import PASSPORT_COPY, Fetched
+from pridem.steps.passport import BOX_HOME, PASSPORT_COPY, Fetched
 from pridem.steps.sources import FetchRoot
 from pridem.verbs.base import Refused
-from pridem.verbs.plans import Source, Wanted, deploy_plan, ops_address, source_of
+from pridem.verbs.plans import Source, Wanted, deploy_plan, source_of
 from pridem.verbs.run import Session
 
 NO_SECRETS = Secrets(())
@@ -102,55 +103,28 @@ def _history(tmp: Path) -> list[Path]:
 
 
 def test_the_source_is_as_given_else_the_boxs(tmp_path: Path) -> None:
+    """Changed by DM-241, on the dispatcher's word 30.11: ``--passport`` -- a
+    file; else a box registered in the Panel -- the Panel; else a copy -- the
+    copy (the Panel's own server); else refused before the lock. ``--ops`` is
+    gone."""
     copy = Fetched(passport=load_passport(_passport(tmp_path / "p")))
     none = Fetched()
     file = tmp_path / "x.yaml"
-    assert source_of(tmp_path, none, file=file, ops=None, server=None) == Source(
-        file=file
-    )
-    assert source_of(tmp_path, none, file=None, ops="git@h:o/ops.git", server="b") == (
-        Source(ops="git@h:o/ops.git", server="b")
-    )
-    for given in ({"ops": "a", "server": None}, {"ops": None, "server": "b"}):
-        with pytest.raises(Refused, match="go together"):
-            source_of(tmp_path, none, file=None, **given)
-    with pytest.raises(Refused, match="one source"):
-        source_of(tmp_path, none, file=file, ops="a", server="b")
+    assert source_of(tmp_path, none, file=file) == Source(file=file)
     with pytest.raises(Refused, match="where is the passport"):
-        source_of(tmp_path, none, file=None, ops=None, server=None)
-    # a box installed from a file: its copy
-    assert source_of(tmp_path, copy, file=None, ops=None, server=None) == Source(
-        file=tmp_path / PASSPORT_COPY
-    )
-
-
-def test_a_box_of_an_ops_repository_names_its_address_and_server(
-    tmp_path: Path,
-) -> None:
-    """The address is read from the git config git itself wrote (``pridem.
-    address`` beside the ssh alias of the remote); the server is the copy's."""
-    bare = tmp_path / "opt" / "pridem" / "ops" / "git"
-    runner = SubprocessRunner()
-    lines: list[str] = []
-
-    def keep(stream: object, line: str, cut: bool) -> None:
-        lines.append(line)
-
-    runner.run(
-        ["git", "init", "--quiet", "--bare", str(bare)], timeout=30, on_line=keep
-    )
-    for args in (
-        ["remote", "add", "origin", "pridem-github.com-o-ops:o/ops.git"],
-        ["config", "pridem.address", "git@github.com:o/ops.git"],
-    ):
-        runner.run(["git", "-C", str(bare), *args], timeout=30, on_line=keep)
-    assert ops_address(tmp_path) == "git@github.com:o/ops.git"
-    copy = Fetched(passport=load_passport(_passport(tmp_path / "p", name="box-1")))
-    assert source_of(tmp_path, copy, file=None, ops=None, server=None) == Source(
-        ops="git@github.com:o/ops.git", server="box-1"
-    )
-    # the pair: no bare repository -- no address
-    assert ops_address(tmp_path / "other") is None
+        source_of(tmp_path, none, file=None)
+    # a box installed from a file, not registered: its copy
+    assert source_of(tmp_path, copy, file=None) == Source(file=tmp_path / PASSPORT_COPY)
+    # registered: the Panel, the copy notwithstanding; a file given still wins
+    registration = registered(tmp_path)
+    assert source_of(tmp_path, copy, file=None) == Source(panel=registration)
+    assert source_of(tmp_path, none, file=None) == Source(panel=registration)
+    assert source_of(tmp_path, copy, file=file) == Source(file=file)
+    # a registration that does not read: refused, never guessed
+    (tmp_path / BOX_HOME / "agent" / "registration.json").chmod(0o600)
+    (tmp_path / BOX_HOME / "agent" / "registration.json").write_text("{")
+    with pytest.raises(Refused, match="registration"):
+        source_of(tmp_path, copy, file=None)
 
 
 # --- the refs of the plan ------------------------------------------------------------
@@ -237,7 +211,7 @@ def test_a_deferred_stack_not_known_yet_is_a_difference_in_doctor() -> None:
         (["update", "--try", "comms=^3"], "invalid arguments"),
         (["update", "--try", "comms=3.1.0", "--try", "comms=3.2.0"], "given twice"),
         (["update", "--passport"], "needs a value"),
-        (["doctor", "--ops", "git@h:o/ops.git"], "go together"),
+        (["doctor", "--ops", "git@h:o/ops.git"], "unknown option --ops"),
         (["install"], "where is the passport"),
         (["deploy"], "invalid arguments"),
     ],
@@ -247,7 +221,7 @@ def test_a_wrong_command_line_is_refused_before_the_run(
 ) -> None:
     runner = Refusing()
     code, out, err = _cli(tmp_path, argv, runner)
-    assert (code, out) == (1, "") and says in err, err
+    assert code == 1 and no_verdict(out) and says in err, err
     assert runner.argvs == [] and _history(tmp_path) == []
 
 
@@ -435,7 +409,7 @@ def test_the_machine_makes_the_whole_ladder_of_protocol_6(
     Changed by DM-132: ``pridem-host-policy`` -- swap, memory, the login by
     password of ``policies.host`` -- stands right after the passport is read,
     before ``destroy`` of ``reinstall`` and the first build: the host ladder
-    has no passport with ``--ops``."""
+    has no passport on a first install from the Panel."""
     box = Box(tmp_path / "opt" / "pridem")
     wanted = Wanted(mode=mode, source=Source(file=tmp_path / "x"))
     planned = deploy_plan(

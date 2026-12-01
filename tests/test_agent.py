@@ -39,7 +39,7 @@ from test_probe_DM_135_protocol import STATE
 
 from pridem import __version__
 from pridem.agent import service
-from pridem.agent.client import BaseMismatch, PanelClient, agent_base
+from pridem.agent.client import BaseMismatch, PanelClient
 from pridem.agent.command import NotArgv, argv_of, checked
 from pridem.agent.history import read_cursor
 from pridem.agent.service import (
@@ -52,7 +52,7 @@ from pridem.agent.service import (
 )
 from pridem.cli import _arguments, run
 from pridem.events import Json, Secrets
-from pridem.identity import Registration, key_path, read_registration
+from pridem.identity import Registration, agent_base, key_path, read_registration
 from pridem.protocol import Command
 from pridem.report.box_snapshot import BoxSnapshot
 from pridem.report.schema import Verdict
@@ -199,6 +199,7 @@ def _gone(pid: int) -> None:
 def _registration(panel: str, agent_url: str) -> Registration:
     return Registration(
         box_id="box-1",
+        server_name="box-one",
         agent_url=agent_url,
         heartbeat_s=30,
         full_state_s=300,
@@ -270,9 +271,9 @@ SAMPLES: dict[str, tuple[dict[str, Json], list[str]]] = {
         {"path": "/srv/aivis", "packages": ["skin=/srv/skin"]},
         ["/srv/aivis", "skin=/srv/skin"],
     ),
-    "install": (
-        {"server": "velo-dev"},
-        ["--server", "velo-dev"],
+    "install": (  # DM-241: --server is gone with the ops repository
+        {"restore": "/srv/dumps"},
+        ["--restore", "/srv/dumps"],
     ),
     "update": (
         {"tries": ["comms=4.2.0", "payments=1.0.3"]},

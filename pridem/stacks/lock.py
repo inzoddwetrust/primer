@@ -1,10 +1,11 @@
 """Contract 3 section 5: ``primer.lock`` -- model and the check against ``primer.yaml``.
 
 Rule 3: dependencies are ranges in ``primer.yaml``; ``primer.lock`` pins each to
-a release: version ``X.Y.Z``, tag ``vX.Y.Z`` equal to it, commit sha. Remote
-dependencies are pinned too (the machine compares the pin with ``/health.release``
-of the live service). That tags exist and point at the commits is checked
-against git later, not here.
+a release: version ``X.Y.Z``, tag ``vX.Y.Z`` equal to it, the commit the tag
+names -- its full sha, 40 hex (DM-241: a short sha names a commit only until
+another one shares its prefix). That tags exist and point at the commits is
+checked against git -- by ``fetch_services`` on a box, by ``pridem check`` in
+the product's CI -- not here.
 
 ``python -m pridem.stacks.lock --export`` writes the JSON Schema of
 ``primer.lock`` to ``contract/schema/``.
@@ -42,13 +43,16 @@ from pridem.stacks.schema import (
     problem_at,
 )
 
-_COMMIT = re.compile(r"[0-9a-f]{7,40}")
+COMMIT = r"^[0-9a-f]{40}$"
+"""A commit of the lock: its full sha, lower case."""
+_COMMIT = re.compile(COMMIT)
 
 
 class LockEntry(Strict):
     version: Annotated[str, Field(pattern=r"^\d+\.\d+\.\d+$")]
     tag: Name
-    commit: Name
+    commit: Annotated[Name, Field(json_schema_extra={"pattern": COMMIT})]
+    """Checked by ``entry_problems`` (``R3.lock-commit``), with the path."""
 
 
 class Lock(Strict):
@@ -61,7 +65,7 @@ PRIMER_LOCK: TypeAdapter[Lock] = TypeAdapter(Lock)
 
 
 def entry_problems(lock: Lock) -> list[Problem]:
-    """Rule 3 within the lock: tag equals ``v{version}``; commit is a hex sha."""
+    """Rule 3 within the lock: tag equals ``v{version}``; commit is a full sha."""
     out: list[Problem] = []
     for name, entry in lock.dependencies.items():
         if entry.tag != f"v{entry.version}":

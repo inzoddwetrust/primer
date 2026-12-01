@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 from data_support import STACK
+from refusal_support import no_verdict
 from test_verbs_data import _cli, _verdict, config_call
 from test_verbs_seeds_and_reset import _command_call, _with_seeds, image_calls
 
@@ -122,7 +123,7 @@ def test_probe_DM_133_no_reset_refuses_and_never_wipes(tmp_path: Path) -> None:
     ):
         with FakeRunner() as runner:
             code, out, err = _cli(tmp_path, ["seed", STACK, *flags, *CONFIRM], runner)
-        assert (code, out) == (1, ""), err
+        assert code == 1 and no_verdict(out), err
         assert f"declares no {field}" in err, err
         assert f"pridem db reset {STACK}" in err, err
         assert f"declare {field} in primer.yaml" in err, err
@@ -175,7 +176,7 @@ def test_probe_DM_133_reset_all_runs_the_products_command(tmp_path: Path) -> Non
             ["seed", STACK, "--profile", "demo", "--reset-all", *CONFIRM],
             runner,
         )
-    assert (code, out) == (1, "") and "no --profile" in err
+    assert code == 1 and no_verdict(out) and "no --profile" in err
 
 
 # --- around the probes -----------------------------------------------------------
@@ -231,7 +232,7 @@ def test_reset_all_runs_on_the_roles_of_every_profile(
     if allowed:
         assert code == 0, err
     else:
-        assert (code, out) == (1, "") and f"not for the role {role}" in err, err
+        assert code == 1 and no_verdict(out) and f"not for the role {role}" in err, err
 
 
 @pytest.mark.parametrize(
@@ -259,7 +260,7 @@ def test_resets_are_refused_before_the_run(
         full = [*full, *CONFIRM]
     with FakeRunner() as runner:
         code, out, err = _cli(tmp_path, full, runner)
-    assert (code, out) == (1, ""), err
+    assert code == 1 and no_verdict(out), err
     assert said in err, err
 
 
@@ -272,7 +273,7 @@ def test_a_reset_names_the_server(tmp_path: Path, flag: str) -> None:
     argv = ["seed", STACK, *profile, flag, "--confirm", "box-2"]
     with FakeRunner() as runner:
         code, out, err = _cli(tmp_path, argv, runner)
-    assert (code, out) == (1, "") and "--confirm box-1 to go on" in err, err
+    assert code == 1 and no_verdict(out) and "--confirm box-1 to go on" in err, err
 
 
 def test_a_reset_outside_the_profiles_roles_is_refused(tmp_path: Path) -> None:
@@ -289,7 +290,7 @@ def test_a_reset_outside_the_profiles_roles_is_refused(tmp_path: Path) -> None:
             code, out, err = _cli(
                 tmp_path, ["seed", STACK, "--profile", "demo", flag, *CONFIRM], runner
             )
-        assert (code, out) == (1, "") and "not for the role prod" in err, err
+        assert code == 1 and no_verdict(out) and "not for the role prod" in err, err
 
 
 def test_a_red_reset_is_past_the_point_of_no_return(tmp_path: Path) -> None:

@@ -4,12 +4,13 @@ the Panel by a one-time token (``PRIMER-PANEL-TZ-2`` 4, DM-139).
 The token comes from the environment, ``PRIDEM_REGISTER_TOKEN``, never from
 the command line: argv is anyone's to read in ``ps``, a root process's
 environment is root's. It is a secret of the run (``Secrets``): never in the
-verdict's ``args``, cleaned from the journal and the console. The request
-tells the Panel the server's name, its role and the product's repository from
-the box's passport copy -- a box without one, or without a token of a
-secret's length, is refused before the lock, with no verdict.
+verdict's ``args``, cleaned from the journal and the console. A box without a
+token of a secret's length is refused before the lock, with no verdict. The
+box registers before it has a passport (DM-241): the Panel issued the token for
+one server, answers its name, and adds the box's age key to that server's
+passport.
 
-Under the lock one stack, ``pridem-identity``: ``box_key``, then
+Under the lock one stack, ``pridem-identity``: ``box_key``, ``age_key``, then
 ``register`` (``pridem/steps/identity.py``). A verdict always: the agent and
 the Panel read the registration's outcome from ``history/`` as any other.
 Re-registering a registered box is not this verb's: ``register:already``.
@@ -30,14 +31,13 @@ from pridem.state import Box
 from pridem.steps.base import Step
 from pridem.steps.identity import (
     DEFAULT_PANEL,
-    Applicant,
     BoxKey,
     HttpTransport,
     Register,
     Transport,
     panel_origin,
 )
-from pridem.steps.passport import Fetched
+from pridem.steps.passport import AgeKey, Fetched
 from pridem.verbs.base import Context, Refused, Verb
 from pridem.verbs.run import one_stack, read_copy, run_plan_verb
 
@@ -63,28 +63,12 @@ def make_register(
             raise TypeError("register takes RegisterArgs")
         token = os.environ.get(TOKEN_ENV, "")
         if not token:
-            raise Refused(
-                f"register: no token -- set {TOKEN_ENV} to the one-time token "
-                "of the Panel"
-            )
+            raise Refused("token-missing", {"env": TOKEN_ENV})
         if len(token) < SECRET_MIN_LENGTH:
             raise Refused(
-                f"register: {TOKEN_ENV} is shorter than {SECRET_MIN_LENGTH} "
-                "characters: not a token of the Panel"
+                "token-short", {"env": TOKEN_ENV, "length": SECRET_MIN_LENGTH}
             )
         copy = read_copy(ctx)
-        passport = copy.passport
-        if passport is None:
-            raise Refused(
-                "register: the box has no passport copy -- the Panel is told "
-                "the server's name, role and product from it; install first"
-            )
-        applicant = Applicant(
-            server_name=passport.server.name,
-            role=passport.server.role,
-            product_repo=passport.product.repo,
-            machine_version=__version__,
-        )
         root = ctx.root
 
         def steps(
@@ -92,13 +76,16 @@ def make_register(
         ) -> Sequence[Step]:
             secrets.add([SecretStr(token)])  # before any line could carry it
             uid = owner()
+            age = AgeKey(ctx.fs_root)
             return [
                 BoxKey(root, uid),
+                age,
                 Register(
                     root,
                     panel=args.panel,
                     token=token,
-                    applicant=applicant,
+                    machine_version=__version__,
+                    age_public=age.public,
                     transport=transport(),
                     owner=uid,
                     now=now,
@@ -120,6 +107,7 @@ def make_register(
         _run,
         options={"--panel": ("panel", "value")},
         group="server",
+        queued=False,  # the box's first contact, never a command of the queue
     )
 
 

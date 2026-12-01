@@ -13,6 +13,7 @@ import json
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import ClassVar
 
 from data_support import blank_box
 from history_support import deploy_verdict, sha
@@ -37,8 +38,16 @@ from pridem.report.catalog import ENGLISH
 from pridem.report.render import closing, said_args
 from pridem.report.schema import Verdict
 from pridem.runner import FakeCall, FakeRunner, Stream
-from pridem.steps.base import Step
+from pridem.steps.base import (
+    CheckResult,
+    Mode,
+    Step,
+    StepContext,
+    Verified,
+    local_code,
+)
 from pridem.steps.keys import keys_page
+from pridem.steps.passport import AGE_KEY
 
 TEN = datetime(2026, 11, 16, 10, 0, 0)
 SECRET = "s3cr3t-value-that-is-long-enough-0001"  # noqa: S105 -- a test value
@@ -392,16 +401,15 @@ def test_the_key_step_hands_the_console_its_block(tmp_path: Path) -> None:
 
 
 def test_the_box_s_age_key_is_a_block_once_and_a_sentence_after(tmp_path: Path) -> None:
-    """DM-107 FIX: the box's public age key is what the owner adds to its
-    passport's recipients (contract 1 section 3). Minted: a block -- the key
-    and where it goes; every later run: no block, the key in the step's line
-    (``said``), so a person sees it on each run (the probe of tier 3)."""
+    """DM-107 FIX, changed by DM-241 on the dispatcher's word 30.11: the box's
+    public age key goes to the Panel with the registration -- nobody adds it by
+    hand, so minting it shows no block; every run says the key in the step's
+    line (``said``)."""
     from itertools import count
 
     from plan_support import ListSink
     from test_steps_passport import Recording
 
-    from pridem.events import RecipientNeeded
     from pridem.plan import Plan, StackSteps
     from pridem.steps.passport import AgeKey
 
@@ -412,8 +420,8 @@ def test_the_box_s_age_key_is_a_block_once_and_a_sentence_after(tmp_path: Path) 
         out = io.StringIO()
         ticks = count()
         plan = Plan(
-            [StackSteps("pridem-passport", [AgeKey(root)], root=True)],
-            mode="install",
+            [StackSteps("pridem-identity", [AgeKey(root)], root=True)],
+            mode="command",
             role="test",
             runner=Recording(),
             sink=ListSink(),
@@ -427,50 +435,44 @@ def test_the_box_s_age_key_is_a_block_once_and_a_sentence_after(tmp_path: Path) 
         return got, out.getvalue()
 
     got, printed = once()
-    [notice] = got
-    assert isinstance(notice, RecipientNeeded) and notice.key.startswith("age1")
-    assert (notice.path, notice.wait_s) == (None, 0)
-    assert f"public key {notice.key}" in printed
+    key = (root / AGE_KEY).read_text().split("public key: ")[1].split()[0]
+    assert got == [] and f"public key {key}" in printed
     again, printed = once()
-    assert again == [] and f"public key {notice.key}" in printed
+    assert again == [] and f"public key {key}" in printed
 
 
 def test_the_recipient_block_says_where_the_key_goes() -> None:
+    """Changed by DM-241: the block says the Panel gives the passport; the
+    pair -- no wait, no waiting line."""
     out = io.StringIO()
-    _console(out).notice(RecipientNeeded("age1abc", "passports/velo-dev.yaml", 1800))
+    _console(out).notice(RecipientNeeded("age1abc", 1800))
     printed = out.getvalue()
-    assert "Passport key of this box — add it to the ops repository" in printed
+    assert "Passport of this box — the Panel gives it" in printed
     assert "\nage1abc\n" in printed
+    assert "drop the server's passport into the Panel" in printed
+    assert "ops repository" not in printed
     assert (
-        "Add it as a recipient of passports/velo-dev.yaml in the ops repository and "
-        "encrypt the passport again (sops with age)."
-    ) in printed
-    assert (
-        "Waiting for passports/velo-dev.yaml to be encrypted for this box, up to 30m00s"
-        in printed
+        "Waiting for the Panel to give this box its passport, up to 30m00s" in printed
     )
     out = io.StringIO()
-    _console(out).notice(RecipientNeeded("age1abc", None, 0))
-    assert "this box's passport, passports/<server name>.yaml," in out.getvalue()
+    _console(out).notice(RecipientNeeded("age1abc", 0))
     assert "Waiting" not in out.getvalue()
 
 
 def test_the_wait_for_the_passport_s_recipient_is_a_block(tmp_path: Path) -> None:
-    """DM-107 FIX: ``fetch_passport`` waits for the owner to encrypt the
-    passport for this box -- it tells the console the box's key, the passport's
-    file and how long it waits, once; the pair: a box already a recipient
-    tells nothing."""
+    """DM-107 FIX, changed by DM-241: ``fetch_passport`` waits for the Panel to
+    give the box its passport -- it tells the console the box's key and how
+    long it waits, once; the pair: a passport there tells nothing."""
     from itertools import count
 
     from plan_support import ListSink
     from test_steps_passport import (
-        SERVER,
-        Ops,
+        PassportPanel,
         Recording,
         box_key,
         encrypt,
         mint,
-        ops_steps,
+        panel_steps,
         passport,
     )
 
@@ -491,34 +493,53 @@ def test_the_wait_for_the_passport_s_recipient_is_a_block(tmp_path: Path) -> Non
     root = tmp_path / "box"
     public = box_key(root)
     owner = mint(tmp_path / "owner.key")
-    ops = Ops(tmp_path)
-    ops.put(SERVER, encrypt(tmp_path, passport(), owner))
+    panel = PassportPanel(root)
+    panel.put(encrypt(tmp_path, passport(), owner))
 
-    def owner_adds_the_box(seconds: float) -> None:
-        ops.put(SERVER, encrypt(tmp_path, passport(), owner, public))
+    def panel_adds_the_box(seconds: float) -> None:
+        panel.put(encrypt(tmp_path, passport(), owner, public))
 
-    _, steps = ops_steps(root, ops, wait_s=100, sleep=owner_adds_the_box)
+    _, steps = panel_steps(root, panel, wait_s=100, sleep=panel_adds_the_box)
     got: list[object] = []
     run(list(steps), got)
     waited = [n for n in got if isinstance(n, RecipientNeeded) and n.wait_s]
-    assert waited == [
-        RecipientNeeded(key=public, path=f"passports/{SERVER}.yaml", wait_s=100)
-    ]
-    _, steps = ops_steps(root, ops)
+    assert waited == [RecipientNeeded(key=public, wait_s=100)]
+    _, steps = panel_steps(root, panel)
     again: list[object] = []
     run(list(steps), again)
     assert [n for n in again if isinstance(n, RecipientNeeded) and n.wait_s] == []
 
 
+class _Waits(Step):
+    """A step that waits for the Panel's passport: the block, as
+    ``fetch_passport`` gives it (DM-241)."""
+
+    name = "wait_passport"
+    title = "Wait for the passport"
+    order = 3
+    modes: frozenset[Mode] = frozenset({"install", "deploy"})
+    codes: ClassVar[dict[str, str]] = {"wait": "wait for the passport"}
+
+    def check(self, ctx: StepContext) -> CheckResult:
+        return CheckResult(True, local_code("wait"))
+
+    def act(self, ctx: StepContext, check: CheckResult) -> None:
+        ctx.notice(RecipientNeeded(key="age1pridemconsolekey", wait_s=0))
+
+    def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
+        return Verified({"version": 1})
+
+
 def _as_tier3_builds_it(root: Path, catalog: dict[str, str] | None = None) -> str:
     """A plan built as the scripts of tier 3 build it -- not through
-    ``run.py``: a console with no catalog, no ``notice`` given (DM-107 FIX 2)."""
+    ``run.py``: a console with no catalog, no ``notice`` given (DM-107 FIX 2).
+    Changed by DM-241: the step that shows the block is the wait for the
+    Panel's passport (``_Waits``); the age key shows none."""
     from itertools import count
 
     from test_steps_passport import Recording
 
     from pridem.plan import Plan, StackSteps
-    from pridem.steps.passport import AgeKey
 
     out = io.StringIO()
     ticks = count()
@@ -528,7 +549,7 @@ def _as_tier3_builds_it(root: Path, catalog: dict[str, str] | None = None) -> st
         else ConsoleSink(out, Secrets(()), catalog, now=lambda: TEN)
     )
     Plan(
-        [StackSteps("passport", [AgeKey(root)], root=True)],
+        [StackSteps("passport", [_Waits()], root=True)],
         mode="install",
         role="test",
         runner=Recording(),
@@ -540,43 +561,32 @@ def _as_tier3_builds_it(root: Path, catalog: dict[str, str] | None = None) -> st
 
 def test_a_plan_built_as_tier_3_builds_it_attaches_its_console(tmp_path: Path) -> None:
     """F1 (DM-107 FIX 2): the plan connects its console itself -- its catalog
-    (the title, ``said``) and ``notice``: minted, the block and the key in the
-    step's line; again, the key in the line and no block."""
-    root = tmp_path / "box"
-    first = _as_tier3_builds_it(root)
-    key = (
-        (root / "opt" / "pridem" / "keys" / "age.key")
-        .read_text()
-        .split("public key: ")[1]
-        .split()[0]
-    )
-    assert "Passport key of this box — add it to the ops repository" in first
-    assert f"\n{key}\n" in first
-    assert f"[10:00:00] ✓ Passport key · 1 s · public key {key}" in first
-    again = _as_tier3_builds_it(root)
-    assert f"[10:00:00] ✓ Passport key · 1 s · public key {key}" in again
-    assert "Passport key of this box" not in again
+    (the title) and ``notice``: the block and the key, then the step's line."""
+    first = _as_tier3_builds_it(tmp_path / "box")
+    assert "Passport of this box — the Panel gives it" in first
+    assert "\nage1pridemconsolekey\n" in first
+    assert "[10:00:00] ✓ Wait for the passport · 1 s" in first
 
 
 def test_a_catalog_given_to_the_console_is_kept(tmp_path: Path) -> None:
     """F3: the plan attaches its catalog only to a console given none."""
     printed = _as_tier3_builds_it(
-        tmp_path / "box", {**ENGLISH, "@title.age_key": "MINE"}
+        tmp_path / "box", {**ENGLISH, "@title.wait_passport": "MINE"}
     )
-    assert "✓ MINE" in printed and "Passport key ·" not in printed
+    assert "✓ MINE" in printed and "Wait for the passport ·" not in printed
 
 
 def test_the_cli_s_console_is_attached_through_its_sinks(
     tmp_path: Path, monkeypatch: object
 ) -> None:
     """F4: through ``run.py`` -- the journal and the console in one sink --
-    the console gets the plan's catalog and the block."""
+    the console gets the plan's catalog and the block. Changed by DM-241: the block
+    comes from the wait for the Panel's passport."""
     import pytest as _pytest
     from test_steps_passport import Recording
 
     from pridem.cli import run
     from pridem.plan import StackSteps
-    from pridem.steps.passport import AgeKey
     from pridem.verbs import deploy as deploy_verbs
     from pridem.verbs.run import Planned
 
@@ -584,7 +594,7 @@ def test_the_cli_s_console_is_attached_through_its_sinks(
     blank_box(tmp_path)
 
     def make(*_: object) -> Planned:
-        return Planned([StackSteps("pridem-passport", [AgeKey(tmp_path)], root=True)])
+        return Planned([StackSteps("pridem-passport", [_Waits()], root=True)])
 
     monkeypatch.setattr(deploy_verbs, "deploy_plan", make)
     out, err = io.StringIO(), io.StringIO()
@@ -597,8 +607,9 @@ def test_the_cli_s_console_is_attached_through_its_sinks(
         fs_root=tmp_path,
     )
     assert code == 0, err.getvalue()
-    assert "Passport key of this box — add it to the ops repository" in out.getvalue()
-    assert "✓ Passport key ·" in out.getvalue() and "public key age1" in out.getvalue()
+    assert "Passport of this box — the Panel gives it" in out.getvalue()
+    assert "✓ Wait for the passport ·" in out.getvalue()
+    assert "\nage1pridemconsolekey\n" in out.getvalue()
 
 
 def _doctor(diff: list[Json]) -> Verdict:

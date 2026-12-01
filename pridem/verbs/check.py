@@ -3,8 +3,9 @@ project checked by the machine, for the project's CI (protocol 10.1; contract
 3 section 6).
 
 It checks what the machine checks on a box, by the same functions, and writes
-nothing -- no journal, no ``history/``, no file -- with no box, no docker
-daemon and no network. One step each, in this order (``CHECKS``):
+nothing -- no journal, no ``history/``, no file -- with no box and no docker
+daemon; the network only for the tags of a lock (``primer_lock``). One step
+each, in this order (``CHECKS``):
 
 - ``primer_yaml`` -- ``primer.yaml`` by the machine's loader (``invalid``: every
   problem with its path and rule; the paths of an ``app`` are plain ones), then
@@ -12,8 +13,15 @@ daemon and no network. One step each, in this order (``CHECKS``):
   ``unlisted``, the function ``build`` refuses by (``egress-unlisted``, every
   such host named; the checks after it still run);
 - ``primer_lock`` -- ``primer.lock`` by the machine's loader and ``check_lock``
-  (``lock-missing``, ``lock-range``); its tags and commits the box checks over
-  the network, so the fact says they are not checked;
+  (``lock-missing``, ``lock-range``; a commit that is not a full sha is
+  ``invalid``, ``R3.lock-commit``), then each locked tag against its
+  repository (DM-241): ``git ls-remote`` of the tag and its peeled commit --
+  over https for a repository on GitHub, as it is for ``file://`` -- must name
+  the lock's commit (``tag-moved``) and be there (``tag-missing``). A
+  repository that does not answer -- private, no network, another host -- is
+  ``incomplete primer_lock:tags-unread``, exit 2: the lock is checked by its
+  form alone. This is the one check that goes to the network, and only for a
+  product with dependencies;
 - ``compose`` -- per stack, ``docker compose config`` of its file (the binary
   alone, no daemon): ``config --no-interpolate`` gives ``env_file`` and the
   variables as written (``env_files``, ``variables``), and when no variable is
@@ -55,6 +63,7 @@ exit 1, a message, no verdict.
 """
 
 import json
+import os
 import secrets as token
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -80,7 +89,13 @@ from pridem.report.catalog import ENGLISH, with_steps
 from pridem.report.codes import ExitCode
 from pridem.report.render import closing, render_json
 from pridem.report.schema import build_verdict
-from pridem.runner import CommandFailed, CommandNotStarted, CommandTimedOut, Stream
+from pridem.runner import (
+    CommandFailed,
+    CommandNotStarted,
+    CommandTimedOut,
+    RunnerError,
+    Stream,
+)
 from pridem.stacks.egress import UNLISTED, unlisted
 from pridem.stacks.env import file_keys
 from pridem.stacks.loader import ContractError
@@ -99,6 +114,7 @@ from pridem.steps.compose import (
     refusal,
     variables,
 )
+from pridem.steps.git import repo
 from pridem.steps.nginx import Nginx
 from pridem.steps.sources import PACKAGE_CODES, package_contract
 from pridem.steps.tests import (
@@ -117,6 +133,9 @@ STAND_IN = "1"
 repository and a port alike. A value is the passport's, never the
 repository's, so what it would be is not checked here."""
 TIMEOUT_S = 120
+TAGS_TIMEOUT_S = 60
+"""``git ls-remote`` of one tag: a repository that says nothing in it is
+``tags-unread``."""
 
 Stack = Product | Service
 
@@ -130,6 +149,12 @@ CODES: dict[str, dict[str, str]] = {
         "lock-missing": "primer.lock is missing and the product has dependencies",
         "lock-range": "primer.lock breaks primer.yaml: {problems}",
         "invalid": "{file} breaks its contract: {problems}",
+        "tag-moved": "{service}: tag {tag} names {found}, the lock says {commit}",
+        "tag-missing": "{service}: the repository {repo} has no tag {tag}",
+        "tags-unread": (
+            "the tags of {services} are not read ({cause}): the lock is checked "
+            "by its form alone"
+        ),
     },
     "compose": {
         **REFUSAL_CODES,
@@ -222,9 +247,9 @@ def _primer_lock(checked: Checked, stack: Stack) -> None:
     file = checked.root / "primer.lock"
 
     def run() -> Fact:
-        dependencies = list(stack.dependencies) if isinstance(stack, Product) else []
-        if not dependencies:
+        if not isinstance(stack, Product) or not stack.dependencies:
             return {"dependencies": [], "lock": "not needed"}
+        dependencies = list(stack.dependencies)
         if not file.exists():
             raise StepFailed("lock-missing")
         try:
@@ -233,15 +258,105 @@ def _primer_lock(checked: Checked, stack: Stack) -> None:
             raise StepFailed(
                 "invalid", {"file": "primer.lock", "problems": _problems(error)}
             ) from None
-        problems = check_lock(stack, lock) if isinstance(stack, Product) else []
+        problems = check_lock(stack, lock)
         if problems:
             raise StepFailed("lock-range", {"problems": [str(p) for p in problems]})
-        return {
-            "dependencies": list[Json](dependencies),
-            "tags": "not checked: the box checks them over the network",
-        }
+        tags: dict[str, Json] = {}
+        unread: dict[str, list[str]] = {}
+        for name in sorted(dependencies):
+            entry = lock.dependencies[name]
+            address = stack.dependencies[name].repo
+            found = _tag_commit(checked.ctx, address, entry.tag)
+            if isinstance(found, _Unread):
+                unread.setdefault(found.cause, []).append(name)
+                continue
+            if found is None:
+                raise StepFailed(
+                    "tag-missing", {"service": name, "tag": entry.tag, "repo": address}
+                )
+            if found != entry.commit:
+                raise StepFailed(
+                    "tag-moved",
+                    {
+                        "service": name,
+                        "tag": entry.tag,
+                        "found": found,
+                        "commit": entry.commit,
+                    },
+                )
+            tags[name] = found
+        for cause, services in sorted(unread.items()):
+            code = Code(
+                "primer_lock:tags-unread",
+                {"services": list[Json](services), "cause": cause},
+            )
+            checked.incomplete.append(Incomplete("primer_lock", code))
+        return {"dependencies": list[Json](dependencies), "tags": tags}
 
     checked.steps.append(_record(stack.name, "primer_lock", 2, run))
+
+
+@dataclass(frozen=True)
+class _Unread:
+    """The repository of a dependency did not say its tags: ``cause``."""
+
+    cause: str
+
+
+def _public(address: str) -> str | None:
+    """Where a repository's tags are read with no key: GitHub over https, a
+    ``file://`` as it is; ``None`` -- another host, no way without its key."""
+    try:
+        found = repo(address)
+    except ValueError:
+        return None
+    if found.local:
+        return found.address
+    if found.host.lower() in ("github.com", "ssh.github.com"):
+        return f"https://github.com/{found.path}.git"
+    return None
+
+
+def _tag_commit(ctx: StepContext, address: str, tag: str) -> str | None | _Unread:
+    """The commit ``tag`` names in the repository at ``address`` -- the peeled
+    commit of an annotated tag; ``None`` -- no such tag; ``_Unread`` -- the
+    repository did not answer. git asks no password: a private repository
+    over https is ``unreadable``."""
+    url = _public(address)
+    if url is None:
+        return _Unread("not-public")
+    full = f"refs/tags/{tag}"
+    lines: list[str] = []
+    try:
+        result = ctx.runner.run(
+            ["git", "ls-remote", url, full, f"{full}^{{}}"],
+            expect=(0, 128),
+            timeout=TAGS_TIMEOUT_S,
+            env=tags_env(),
+            on_line=lambda stream, line, cut: (
+                lines.append(line) if stream is Stream.STDOUT else None
+            ),
+        )
+    except RunnerError:
+        return _Unread("no-answer")
+    if result.code != 0:
+        return _Unread("unreadable")
+    commits: dict[str, str] = {}
+    for line in lines:
+        commit, _, name = line.partition("\t")
+        if name:
+            commits[name.strip()] = commit.strip()
+    return commits.get(f"{full}^{{}}") or commits.get(full)
+
+
+def tags_env() -> dict[str, str]:
+    """git's environment for ``ls-remote``: no prompt for a password."""
+    return {
+        "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        "HOME": os.environ.get("HOME", "/"),
+        "LANG": "C.UTF-8",
+        "GIT_TERMINAL_PROMPT": "0",
+    }
 
 
 def _compose_found(ctx: StepContext) -> bool:
@@ -497,7 +612,7 @@ def _run_checks(checked: Checked) -> None:
     declared = set(stack.packages) if isinstance(stack, Product) else set()
     unknown = sorted(set(checked.given) - declared)
     if stack is not None and unknown:  # before anything else runs
-        raise Refused(f"check: no slot {unknown} in packages of primer.yaml")
+        raise Refused("check-slot-unknown", {"slots": str(unknown)})
     if stack is None:
         failed = checked.steps[0]
         skip = after_failure("main", failed.stack, failed.name)
@@ -526,10 +641,10 @@ def _given(pairs: Sequence[str]) -> dict[str, Path]:
     for pair in pairs:
         slot, sign, directory = pair.partition("=")
         if not sign or not slot or not directory:
-            raise Refused(f"check: {pair!r} is not <slot>=<directory>")
+            raise Refused("check-pair", {"pair": pair})
         path = Path(directory)
         if not path.is_dir():
-            raise Refused(f"check: the package directory {directory!r} is not one")
+            raise Refused("check-package-directory", {"directory": directory})
         given[slot] = path
     return given
 
@@ -538,7 +653,7 @@ def _run(args: Strict, ctx: Context) -> int:
     if not isinstance(args, CheckArgs):
         raise TypeError("check takes CheckArgs")
     if not Path(args.path).is_dir():
-        raise Refused(f"check: {args.path!r} is not a directory")
+        raise Refused("check-not-a-directory", {"path": args.path})
     # by its absolute path: the verdict names its first step by the
     # directory's name, which "." and ".." do not have
     root = Path(args.path).resolve()

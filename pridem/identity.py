@@ -11,8 +11,10 @@ Both live in ``/opt/pridem/agent/`` (0700):
   machine's is damaged: refused, never fixed by ``chmod`` and never minted
   over (``KeyDamaged``).
 - ``registration.json`` -- what the Panel answered the registration: the
-  box's ``box_id``, where the agent goes (``agent_url``), its intervals, the
-  Panel registered in and when. Written once, by the same link.
+  box's ``box_id``, its server's name (DM-241: the box registers before it
+  has a passport, and takes no passport of another name), where the agent
+  goes (``agent_url``), its intervals, the Panel registered in and when.
+  Written once, by the same link.
 
 The Panel holds the public half alone (``PRIMER-PANEL-TZ-2`` 3): it reads
 ``box_key_public`` as the base64 of the key's 32 raw bytes, and a signature as
@@ -30,6 +32,7 @@ import stat
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import (
@@ -40,7 +43,7 @@ from cryptography.hazmat.primitives.serialization import (
 )
 from pydantic import Field, ValidationError
 
-from pridem.contract import Strict
+from pridem.contract import SERVER_NAME, Strict
 from pridem.events import Json
 from pridem.files import atomic_write, private_dir
 from pridem.protocol import (
@@ -85,12 +88,37 @@ class Registration(Strict):
     Panel it came from and when."""
 
     box_id: Text
+    server_name: Annotated[str, Field(pattern=SERVER_NAME)]
     agent_url: AgentUrl
     heartbeat_s: Annotated[int, Field(ge=1)]
     full_state_s: Annotated[int, Field(ge=1)]
     poll_s: Annotated[int, Field(ge=1)]
     panel: Text
     registered_at: Moment
+
+
+AGENT_PATH = "/agent/v1/"
+
+
+class BaseMismatch(Exception):
+    """The Panel the box registered with and its ``agent_url`` part."""
+
+
+def agent_base(registration: Registration) -> str:
+    """Where the agent's paths begin: the Panel the box registered with plus
+    ``/agent/v1/``. For a Panel over ``https`` that is ``agent_url`` of the
+    registration, held equal -- a port of ``--panel`` that ``agent_url``
+    cannot carry is ``BaseMismatch`` (gate of DM-141). A Panel over ``http``
+    is the loopback of tests: its base is the Panel's own, port and all.
+    The agent's requests and ``fetch_passport`` (DM-241) go there."""
+    panel = registration.panel.rstrip("/")
+    base = panel + AGENT_PATH
+    if urlsplit(panel).scheme == "https" and base != registration.agent_url:
+        raise BaseMismatch(
+            f"the Panel {registration.panel} and its agent_url "
+            f"{registration.agent_url} are not one address"
+        )
+    return base
 
 
 def agent_dir(root: Path) -> Path:
@@ -215,6 +243,7 @@ def registration_of(answer: RegisterResponse, panel: str, at: str) -> Registrati
     """What the box keeps of the Panel's answer."""
     return Registration(
         box_id=answer.box_id,
+        server_name=answer.server_name,
         agent_url=answer.agent_url,
         heartbeat_s=answer.heartbeat_s,
         full_state_s=answer.full_state_s,

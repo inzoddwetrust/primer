@@ -15,10 +15,9 @@
   Every write below requires the lock; it is checked, not hoped for. One hold
   of the lock is one session: it opens one journal, a second is
   ``JournalTaken`` before anything is written.
-- ``state.json`` -- composition, passport version, the ops repository commit
-  the passport came from (absent for a passport given as a file), ``current``
-  of each stack, last ``run_id`` per verb; replaced by ``atomic_write`` (temp +
-  fsync + rename + fsync of the directory).
+- ``state.json`` -- composition, passport version, ``current`` of each stack,
+  last ``run_id`` per verb; replaced by ``atomic_write`` (temp + fsync +
+  rename + fsync of the directory).
 - ``history/<run_id>.json`` -- every verdict, append-only: ``atomic_write``
   with ``exclusive`` links the temp file to the final name, so a name already
   taken is ``HistoryExists`` and the first verdict stays as it was. Nothing
@@ -272,9 +271,6 @@ class StateStamp(BaseModel):
     schema_: Annotated[int, Field(ge=1)] = Field(default=1, alias="schema")
 
 
-OpsCommit = Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]
-
-
 class BoxState(Strict):
     schema_: Literal[1] = Field(
         default=1, alias="schema", exclude_if=lambda value: value == 1
@@ -282,10 +278,6 @@ class BoxState(Strict):
     """``STATE_SCHEMA``: absent in the file at schema 1 (DM-191)."""
     composition: Composition
     passport_version: Annotated[int, Field(ge=1)]
-    # absent for a passport given as a file: it has no ops repository (DM-13)
-    ops_commit: OpsCommit | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
     current: dict[str, Text]
     last_run: dict[str, RunId]
 
@@ -373,7 +365,6 @@ class KeyNeededNotice(Strict):
 class RecipientNeededNotice(Strict):
     kind: Literal["recipient_needed"]
     key: Text
-    path: str | None = Field(default=None, exclude_if=_absent)  # not known yet
     wait_s: float
 
 
@@ -527,7 +518,6 @@ def _event_line(event: JournalEvent, secrets: Secrets) -> dict[str, Json]:
                     {
                         "kind": "recipient_needed",
                         "key": event.key,
-                        "path": event.path,
                         "wait_s": event.wait_s,
                     }
                 )
@@ -576,7 +566,7 @@ def _event(
                 found.wait_s,
                 found.again,
             )
-        return RecipientNeeded(found.key, found.path, found.wait_s)
+        return RecipientNeeded(found.key, found.wait_s)
     if isinstance(line, StepStartedLine):
         return StepStarted(line.phase, line.stack, line.name, line.order, line.started)
     if isinstance(line, StepFinishedLine):

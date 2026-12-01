@@ -1,16 +1,21 @@
-"""Tier 3 probe (DM-13): the box mints its age key and decrypts its passport.
+"""Tier 3 probe (DM-13, DM-241): the box mints its age key and decrypts its
+passport -- the Panel's.
 
 Nothing comes from outside the run. The box's age pair is minted by the
-machine's own ceremony (``age_key`` alone, first plan); the probe reads the
-public part from that step's fact and encrypts an invented test passport for
-it with ``sops`` in the run; the ops repository is a bare repository the probe
-commits that file to, reached by ``file://`` (no deploy key; ssh is DM-10's
-probe). The second plan is the whole ladder: ``age_key`` finds the key and
-does not act, ``fetch_passport`` decrypts with it. A passport encrypted in the
-run for a key minted and thrown away at once is red, ``not-recipient``, with
-the box's public key. The plans run in the machine's venv against the
-installed package; on red and on timeout the probe prints every line it
-collected.
+machine's own ceremony (``age_key`` alone, first plan, as ``register`` mints
+it); the probe reads the public part from that step's fact and encrypts an
+invented test passport for it with ``sops`` in the run. The Panel is in the
+script: ``GET passport`` answered with that document, the request's signature
+checked by the box's key -- the box's key minted for it, no registration
+written (the box of group ``a`` stays unregistered). The second plan is
+``fetch_passport``: it asks the Panel and decrypts with the box's age key. A
+passport encrypted in the run for a key minted and thrown away at once is
+red, ``not-recipient``, with the box's public key. The plans run in the
+machine's venv against the installed package; on red and on timeout the probe
+prints every line it collected.
+
+Changed by DM-241, on the dispatcher's word 30.11: the passport comes from the
+Panel, not from an ops repository.
 """
 
 import os
@@ -37,22 +42,56 @@ from pridem.report.catalog import ENGLISH, with_steps
 from pridem.report.schema import build_verdict
 from pridem.runner import SubprocessRunner
 from pridem.state import Box
-from pridem.steps.passport import AgeKey, Fetched, OpsSource, passport_steps
+import base64
+from urllib.parse import urlsplit
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from pridem import identity
+from pridem.protocol import PassportDelivery, signed_headers, signing_string
+from pridem.steps.identity import Answer
+from pridem.steps.passport import AgeKey, Fetched, PanelSource, passport_steps
 
-root, address, server = Path("/"), sys.argv[1], sys.argv[2]
+root, document, server = Path("/"), sys.argv[1], sys.argv[2]
 box, secrets = Box(Path("/opt/pridem")), Secrets(())
-if address == "-":  # the ceremony alone: mint the box's key, print its public part
-    fetched, steps = Fetched(), [AgeKey(root)]
+home = Path("/opt/pridem")
+
+
+class Panel:
+    # GET passport: the box's signature checked, the document answered
+
+    def request(self, method, url, body, headers, timeout):
+        found = signed_headers(headers)
+        message = signing_string(method, urlsplit(url).path, found.time, body)
+        public = identity.public_key(identity.load_seed(home, 0))
+        Ed25519PublicKey.from_public_bytes(base64.b64decode(public)).verify(
+            base64.b64decode(found.signature), message.encode()
+        )
+        text = Path(document).read_text()
+        return Answer(200, PassportDelivery(passport=text).model_dump_json().encode())
+
+
+if document == "-":  # the ceremony alone: mint the box's key, print its public part
+    fetched, steps, mode = Fetched(), [AgeKey(root)], "command"
 else:
-    fetched, steps = passport_steps(
-        root, secrets=secrets, server=server, ops=OpsSource(address), wait_s=5,
-        poll_s=2,
+    if not identity.key_path(home).exists():
+        identity.mint_key(home)  # the box's key alone: inert with no registration
+    registration = identity.Registration(
+        box_id="tier3-box", server_name=server,
+        agent_url="https://panel.tier3/agent/v1/", heartbeat_s=30, full_state_s=300,
+        poll_s=60, panel="https://panel.tier3", registered_at="2026-12-01T00:00:00Z",
     )
+    fetched, steps = passport_steps(
+        root, secrets=secrets, wait_s=5, poll_s=2,
+        panel=PanelSource(
+            registration, owner=0, requests=Panel(),
+            now=lambda: datetime.now(UTC),
+        ),
+    )
+    mode = "install"
 with box.lock("tier3-passport"):
     started = datetime.now(UTC).replace(microsecond=0)
     outcome = Plan(
         [StackSteps("passport", steps, root=True)],
-        mode="install", role="test", runner=SubprocessRunner(),
+        mode=mode, role="test", runner=SubprocessRunner(),
         sink=ConsoleSink(sys.stdout, secrets),
     ).run()
     version = fetched.passport.version if fetched.passport is not None else None
@@ -65,7 +104,6 @@ with box.lock("tier3-passport"):
         catalog=with_steps(ENGLISH, [(step.name, step.codes) for step in steps]),
     )
     box.write_verdict(verdict)
-print("OPS_COMMIT " + str(fetched.ops_commit))
 print("VERDICT " + verdict.model_dump_json())
 sys.exit(int(verdict.exit_code))  # the exit code is the verdict's, as a verb's
 """
@@ -90,10 +128,6 @@ def _out(argv: list[str], env: dict[str, str] | None = None) -> str:
 
     SubprocessRunner().run(argv, env=env, timeout=120, on_line=keep)
     return "\n".join(out).strip()
-
-
-def _git(*args: str) -> str:
-    return _out(["git", *args], GIT_ENV)
 
 
 def _passport(server: str, secret: str) -> dict[str, object]:
@@ -147,22 +181,7 @@ def _thrown_away_public(tmp: Path) -> str:
         key.unlink(missing_ok=True)
 
 
-def _ops_repository(tmp: Path, passports: dict[str, str]) -> tuple[str, str]:
-    """``passports/<name>.yaml`` committed on ``main`` of a bare repository;
-    (address, head)."""
-    work = tmp / "ops-work"
-    (work / "passports").mkdir(parents=True)
-    for name, text in passports.items():
-        (work / "passports" / f"{name}.yaml").write_text(text, encoding="utf-8")
-    _git("-C", str(work), "init", "-q", "-b", "main")
-    _git("-C", str(work), "add", "-A")
-    _git("-C", str(work), "commit", "-q", "-m", "passports")
-    bare = tmp / "ops.git"
-    _git("clone", "-q", "--bare", str(work), str(bare))
-    return f"file://{bare}", _git("-C", str(bare), "rev-parse", "main")
-
-
-def _plan(address: str, server: str) -> tuple[Verdict, str, list[str]]:
+def _plan(document: str, server: str) -> tuple[Verdict, list[str]]:
     lines: list[str] = []
 
     def keep(stream: Stream, line: str, cut: bool) -> None:
@@ -170,7 +189,7 @@ def _plan(address: str, server: str) -> tuple[Verdict, str, list[str]]:
 
     try:
         SubprocessRunner().run(
-            [PYTHON, "-c", SCRIPT, address, server],
+            [PYTHON, "-c", SCRIPT, document, server],
             expect=(0, 1, 2),
             timeout=300,
             on_line=keep,
@@ -179,16 +198,15 @@ def _plan(address: str, server: str) -> tuple[Verdict, str, list[str]]:
         raise AssertionError("\n".join(lines)) from None
     verdicts = [line for line in lines if line.startswith("VERDICT ")]
     assert len(verdicts) == 1, "\n".join(lines)
-    [commit] = [line for line in lines if line.startswith("OPS_COMMIT ")]
     verdict = Verdict.model_validate_json(verdicts[0].removeprefix("VERDICT "))
-    return verdict, commit.removeprefix("OPS_COMMIT "), lines
+    return verdict, lines
 
 
 def _box_public() -> tuple[str, bool]:
     """The box's public key by the machine's ceremony; whether it was minted."""
     key = Path("/") / AGE_KEY
     absent = not key.exists()
-    verdict, _, lines = _plan(KEY_ONLY, "-")
+    verdict, lines = _plan(KEY_ONLY, "-")
     printed = "\n".join(lines)
     assert verdict.result == "green", printed
     [step] = verdict.steps
@@ -197,26 +215,23 @@ def _box_public() -> tuple[str, bool]:
     assert oct(key.stat().st_mode & 0o777) == oct(0o600), printed
     assert _out(["age-keygen", "-y", str(key)]) == public, printed
     console = [line for line in lines if not line.startswith("VERDICT ")]
-    assert any(public in line for line in console), printed  # what the owner adds
+    assert any(public in line for line in console), printed  # what the Panel gets
     return public, absent
 
 
-def test_tier3_box_decrypts_its_passport_from_the_ops_repository(
-    tmp_path: Path,
-) -> None:
+def test_tier3_box_decrypts_its_passport_from_the_panel(tmp_path: Path) -> None:
     public, _ = _box_public()
-    text = _encrypt(tmp_path, _passport("tier3-box", SECRETS[0]), public)
-    address, head = _ops_repository(tmp_path, {"tier3-box": text})
+    document = tmp_path / "passport.sops.yaml"
+    document.write_text(_encrypt(tmp_path, _passport("tier3-box", SECRETS[0]), public))
 
-    verdict, commit, lines = _plan(address, "tier3-box")
+    verdict, lines = _plan(str(document), "tier3-box")
 
     printed = "\n".join(lines)
     assert verdict.result == "green", printed
     assert verdict.passport_version == 3, printed
-    assert commit == head, printed
     facts = {step.name: step.verify or {} for step in verdict.steps}
-    assert facts["age_key"]["public_key"] == public, printed  # no new key minted
-    assert facts["fetch_passport"]["ops_commit"] == head, printed
+    assert "age_key" not in facts, printed  # the key is the registration's
+    assert facts["fetch_passport"]["source"] == "panel", printed
     assert facts["fetch_passport"]["version"] == 3, printed
     copy = Path("/") / PASSPORT_COPY
     assert oct(copy.stat().st_mode & 0o777) == oct(0o600)
@@ -228,10 +243,19 @@ def test_tier3_passport_not_for_this_box_is_red_with_its_key(tmp_path: Path) -> 
     public, _ = _box_public()
     other = _thrown_away_public(tmp_path)
     assert other != public
-    text = _encrypt(tmp_path, _passport("tier3-other", SECRETS[1]), other)
-    address, _ = _ops_repository(tmp_path, {"tier3-other": text})
-
-    verdict, _, lines = _plan(address, "tier3-other")
+    document = tmp_path / "passport.sops.yaml"
+    document.write_text(_encrypt(tmp_path, _passport("tier3-other", SECRETS[1]), other))
+    # DM-241: a box with a copy works on it while the Panel's passport is not
+    # for its key -- this box has none for the run, so it waits and is red
+    copy = Path("/") / PASSPORT_COPY
+    kept = copy.with_name("passport.yaml.kept")
+    if copy.exists():
+        copy.rename(kept)
+    try:
+        verdict, lines = _plan(str(document), "tier3-other")
+    finally:
+        if kept.exists():
+            kept.rename(copy)
 
     printed = "\n".join(lines)
     assert verdict.result == "red", printed

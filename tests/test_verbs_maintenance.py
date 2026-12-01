@@ -16,6 +16,7 @@ from edge_support import DOMAINS, Edge, Mixed, passport, self_signed_pair
 from engine_support import engine_steady
 from env_support import box as passport_box
 from env_support import passport_data
+from refusal_support import no_verdict
 
 from pridem.cli import run
 from pridem.report.schema import Verdict
@@ -121,7 +122,7 @@ def test_timer_is_refused_for_verbs_no_timer_runs(tmp_path: Path) -> None:
     for argv in (["--timer", "version"], ["--timer", "status"]):
         with FakeRunner() as runner:
             code, out, err = cli(argv, root, runner)
-        assert (code, out) == (1, ""), argv
+        assert code == 1 and no_verdict(out), argv
         assert "--timer does not apply" in err
     assert not (root / "opt" / "pridem" / "history").exists()
 
@@ -133,7 +134,7 @@ def test_a_busy_box_refuses_gc_and_renew_before_anything_runs(tmp_path: Path) ->
         for argv in (["gc"], ["ssl", "renew"]):
             with FakeRunner() as runner:  # nothing runs
                 code, out, err = cli(argv, root, runner)
-            assert (code, out) == (1, "")
+            assert code == 1 and no_verdict(out)
             assert "the box is busy" in err and "deploy" in err
     assert verdicts(root) == []
     # the pair: the lock released, gc runs and writes its verdict
@@ -194,6 +195,6 @@ def test_ssl_takes_renew_and_nothing_else(tmp_path: Path) -> None:
     for argv in (["ssl"], ["ssl", "issue"], ["ssl", "renew", "now"]):
         with FakeRunner() as runner:
             code, out, err = cli(argv, root, runner)
-        assert (code, out) == (1, ""), argv
+        assert code == 1 and no_verdict(out), argv
         assert err.startswith("pridem: ssl"), err
     assert not (root / "opt" / "pridem" / "history").exists()

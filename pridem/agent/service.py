@@ -23,7 +23,7 @@ Two loops, two threads:
   the console) is run again every ``BUSY_PAUSE_S`` until ``expires_at``,
   then refused ``expired``; another refusal of the command line before a run
   is a line of the agent's log and the refusal ``refused-before-run`` to the
-  Panel (DM-231). One run at a
+  Panel (DM-231), its ``reason`` the object the machine printed (DM-241). One run at a
   time: no command is asked for while one runs.
 
 The run's journal is the one whose header names the command, written since
@@ -66,7 +66,6 @@ body, never a value.
 
 import fcntl
 import io
-import json
 import os
 import threading
 import time
@@ -78,7 +77,7 @@ from functools import partial
 from pathlib import Path
 from typing import TextIO
 
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 
 from pridem import __version__
 from pridem.agent.client import (
@@ -117,6 +116,7 @@ from pridem.protocol import (
     VerdictEnvelope,
 )
 from pridem.report.box_snapshot import BoxSnapshot
+from pridem.report.refusal import REFUSAL, Busy, Coded
 from pridem.runner import Runner, RunnerError, Stream, SubprocessRunner
 from pridem.state import (
     HISTORY,
@@ -365,12 +365,15 @@ class Agent:
         if failed:
             self.say(f"command {command.id}: {type(failed[0]).__name__}")
         if path is None:
-            if any(_busy(text) for text in printed):
+            refused = _refusal(printed)
+            if isinstance(refused, Busy):
                 return "busy"
+            self.say(f"command {command.id}: the machine's refusal {refused.refused}")
             self.say(f"command {command.id}: refused by the machine before a run")
-            # the Panel hears it -- no run, no verdict will ever come (DM-231)
+            # the Panel hears it, and why -- no run, no verdict will ever come
+            # (DM-231, DM-241)
             self._deliver(
-                partial(self.client.refuse, command.id, "refused-before-run"),
+                partial(self.client.refuse, command.id, "refused-before-run", refused),
                 "refusal",
             )
             return "refused"
@@ -607,14 +610,16 @@ class NotHeld(Exception):
         self.seq = seq
 
 
-def _busy(text: str) -> bool:
-    """A line of ``--json`` that is the refusal of a busy box (contract 2,
-    ``cli-refusal.v1.json``)."""
-    try:
-        found = json.loads(text)
-    except ValueError:
-        return False
-    return isinstance(found, dict) and found.get("refused") == "box-busy"
+def _refusal(printed: list[str]) -> Busy | Coded:
+    """The machine's refusal: the last line of ``--json`` that is one
+    (contract 2, ``cli-refusal.v1.json``); none that reads -- ``unread``,
+    never a guess (DM-241)."""
+    for text in reversed(printed):
+        try:
+            return REFUSAL.validate_json(text)
+        except ValidationError:
+            continue
+    return Coded(refused="unread", params={})
 
 
 class AgentRunning(Exception):
@@ -669,17 +674,17 @@ def run_agent(
     try:
         registration = read_registration(root)
     except RegistrationDamaged:
-        raise Refusal("agent: the box's registration cannot be read") from None
+        raise Refusal("agent-registration-damaged") from None
     if registration is None:
-        raise Refusal("agent: the box is not registered -- pridem register first")
+        raise Refusal("agent-not-registered")
     try:
         seed = load_seed(root, uid)
     except (FileNotFoundError, KeyDamaged):
-        raise Refusal("agent: the box's key cannot be read") from None
+        raise Refusal("agent-key-damaged") from None
     try:
         client = PanelClient(registration, seed, requests or HttpTransport(), now)
     except BaseMismatch as mismatch:
-        raise Refusal(f"agent: {mismatch}") from None
+        raise Refusal("agent-base-mismatch", {"mismatch": str(mismatch)}) from None
     machine = runner if runner is not None else SubprocessRunner()
 
     def say(text: str) -> None:
@@ -707,5 +712,5 @@ def run_agent(
             ).serve(stopping)
     except AgentRunning as running:
         held = f" ({running})" if str(running) else ""
-        raise Refusal(f"agent: another agent runs{held}") from None
+        raise Refusal("agent-running", {"held": held}) from None
     return 0

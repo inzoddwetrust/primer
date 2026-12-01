@@ -9,8 +9,9 @@ the product, and the next ``update`` -- like ``doctor`` -- goes by the
 passport's ref again. ``doctor`` runs ``check`` of every step and acts on
 nothing.
 
-On a test box ``update`` and ``deploy`` refuse a commit of another task while
-the stand is red (``stand``, ``steps/stand.py``; DM-24).
+On a test box ``update`` and ``deploy`` go after a red deploy as after a
+green one: the machine holds no rule of the stand and reads no ``Task`` of
+the product's commits (the owner's decision of 30.11, DM-241).
 
 ``rollback`` (TZ 10.6, 19; DM-24) goes back to the previous release -- the one
 ``gc`` keeps (``steps/history.py``) -- by the deploy plan of that release, with
@@ -22,7 +23,8 @@ console says so. On test the stand moves only by its branch: ``rollback`` is a
 refusal that names the commit to revert and the branch.
 
 Refused before the run (exit 1, no verdict): an option the verb does not take,
-a passport source given twice or half, ``--try`` not ``<service>=<x.y.z>`` or a
+no source of the passport (no ``--passport``, no registration in the
+Panel, no copy), ``--try`` not ``<service>=<x.y.z>`` or a
 service twice, and on a box whose passport says ``prod`` -- ``destroy`` and
 ``reinstall`` without ``--confirm <server.name>``; ``rollback`` on test, and
 on prod without a current release or a previous green one. A passport file its
@@ -46,8 +48,8 @@ from pridem.steps.finalize import current_link
 from pridem.steps.git import repo
 from pridem.steps.history import last_deployed, previous_releases
 from pridem.steps.passport import Ask
+from pridem.steps.rollback import ROLLBACK_CHECK
 from pridem.steps.sources import COMMIT, Hold
-from pridem.steps.stand import ROLLBACK_CHECK
 from pridem.verbs.asker import terminal_asker
 from pridem.verbs.base import Context, Destructive, OptionKind, Refused, Verb
 from pridem.verbs.plans import Wanted, deploy_plan, destroy_plan, source_of
@@ -58,15 +60,13 @@ TRY = r"^[A-Za-z0-9][A-Za-z0-9._-]*=\d+\.\d+\.\d+$"
 
 SOURCE: dict[str, tuple[str, OptionKind]] = {
     "--passport": ("passport", "value"),
-    "--ops": ("ops", "value"),
-    "--server": ("server", "value"),
 }
+"""The passport given as a file: the Panel's own server (R-25); every other
+box takes its passport from the Panel (DM-241)."""
 
 
 class SourceArgs(Strict):
     passport: str | None = None
-    ops: str | None = None
-    server: str | None = None
 
 
 class InstallArgs(SourceArgs):
@@ -133,13 +133,13 @@ def _asked_name(
     if confirm is not None:
         return confirm
     if passport is None:
-        raise Refused(f"{verb}: the box has no passport to confirm against")
+        raise Refused("confirm-no-passport", {"verb": verb})
     name = passport.server.name
     answer = ctx.ask(f"Type the server's name to {verb.split()[0]} {name}: ")
     if answer is None:
-        raise Refused(f"{verb}: --confirm {name}, or answer on a terminal")
+        raise Refused("confirm-on-terminal", {"verb": verb, "name": name})
     if not answer:  # Ctrl-C, a closed terminal, an empty line
-        raise Refused(f"{verb}: not confirmed")
+        raise Refused("not-confirmed", {"verb": verb})
     return answer
 
 
@@ -147,11 +147,10 @@ def _named(verb: str, confirm: str, passport: Passport | None) -> None:
     """Under the lock, against the copy read now (DM-24): the name given is the
     server's -- on any role (DM-110)."""
     if passport is None:
-        raise Refused(f"{verb}: the box has no passport to confirm against")
+        raise Refused("confirm-no-passport", {"verb": verb})
     if confirm != passport.server.name:
         name = passport.server.name
-        said = f"{verb}: {confirm!r} is not the server's name — --confirm {name}"
-        raise Refused(said)
+        raise Refused("confirm-wrong", {"verb": verb, "confirm": confirm, "name": name})
 
 
 def _tries(given: list[str]) -> dict[str, str]:
@@ -159,7 +158,7 @@ def _tries(given: list[str]) -> dict[str, str]:
     for item in given:
         service, _, version = item.partition("=")
         if service in found:
-            raise Refused(f"--try {service} is given twice")
+            raise Refused("try-twice", {"service": service})
         found[service] = version
     return found
 
@@ -185,29 +184,27 @@ def _component(
     no passport, the product is not installed, a version is given to what
     takes none, or a service is asked off a test box."""
     if passport is None:
-        raise Refused(f"update {given}: the box has no passport")
+        raise Refused("no-passport", {"verb": f"update {given}"})
     name, _, version = given.partition("=")
     product = repo(passport.product.repo).name
     if name == product:
         if version:
-            raise Refused(
-                f"update {name}: the product goes by its passport, no version"
-            )
+            raise Refused("update-product-version", {"name": name})
         return Hold(packages=True), {}
     running = _current(ctx, product)
     if running is None:
-        raise Refused(f"update {name}: the product {product} is not installed")
+        raise Refused("update-not-installed", {"name": name, "product": product})
     commit = running if COMMIT.fullmatch(running) else None
     if name == "brand":
         if version:
-            raise Refused("update brand: a brand goes by its passport, no version")
+            raise Refused("update-brand-version")
         if not passport.packages:
-            raise Refused("update brand: the passport gives no package")
+            raise Refused("update-brand-none")
         return Hold(commit=commit, services=True), {}
     if passport.server.role != "test":
         raise Refused(
-            f"update {name}: a service goes by the product's lock on role "
-            f"{passport.server.role}; update {product}"
+            "update-service-role",
+            {"name": name, "role": passport.server.role, "product": product},
         )
     return Hold(commit=commit, packages=True, services=True), {name: version}
 
@@ -220,12 +217,9 @@ def _restore_dir(ctx: Context, given: str | None) -> Path | None:
         return None
     directory = Path(given)
     if not directory.is_dir():
-        raise Refused(f"install --restore: {given} is no directory of dumps")
+        raise Refused("restore-not-dumps", {"given": given})
     if (ctx.root / STATE).exists():
-        raise Refused(
-            "install --restore: the box is not clean -- it has a composition "
-            f"({ctx.root / STATE}); restore a dump into it with pridem db restore"
-        )
+        raise Refused("restore-not-clean", {"state": str(ctx.root / STATE)})
     return directory.resolve()
 
 
@@ -239,13 +233,11 @@ def _plan_verb(name: str, mode: PlanMode) -> Callable[[Strict, Context], int]:
         hold: Hold | None = None
         # a new passport given: a copy the loader rejects is no obstacle --
         # this run is what replaces it (DM-190, E10)
-        replacing = args.passport is not None or args.ops is not None
+        replacing = args.passport is not None
         copy = read_copy(ctx, replaced=replacing)
         file = Path(args.passport) if args.passport is not None else None
         preread = load_passport(file) if file is not None else copy.passport
-        source = source_of(
-            ctx.fs_root, copy, file=file, ops=args.ops, server=args.server
-        )
+        source = source_of(ctx.fs_root, copy, file=file)
         ref = args.ref if isinstance(args, DeployArgs) else None
         new_secrets = False
         before: Callable[[Box], None] | None = None
@@ -262,7 +254,7 @@ def _plan_verb(name: str, mode: PlanMode) -> Callable[[Strict, Context], int]:
         if isinstance(args, UpdateArgs) and args.component is not None:
             hold, tried = _component(ctx, args.component, preread or copy.passport)
             if tries and tried:
-                raise Refused("update <service> and --try are one thing: give one")
+                raise Refused("update-and-try")
             tries = {**tries, **tried}
         if isinstance(args, ReinstallArgs):
             new_secrets = args.new_secrets
@@ -305,29 +297,25 @@ def _rollback(args: Strict, ctx: Context) -> int:
     copy = read_copy(ctx)
     file = Path(args.passport) if args.passport is not None else None
     preread = load_passport(file) if file is not None else copy.passport
-    source = source_of(ctx.fs_root, copy, file=file, ops=args.ops, server=args.server)
+    source = source_of(ctx.fs_root, copy, file=file)
     chosen: dict[str, str] = {}
 
     def before(box: Box) -> None:
         passport = read_copy(ctx).passport  # the role under the lock
         if passport is None:
-            raise Refused("rollback: the box has no passport")
+            raise Refused("no-passport", {"verb": "rollback"})
         stack = repo(passport.product.repo).name
         if passport.server.role == "test":
             deployed = last_deployed(box)
             what = deployed.sha if deployed is not None else "the commit to undo"
-            raise Refused(
-                "rollback on test moves the stand only by its branch: "
-                f"git revert {what} on {passport.product.ref}, push it, "
-                "then pridem update"
-            )
+            raise Refused("rollback-test", {"what": what, "ref": passport.product.ref})
         link = current_link(ctx.fs_root, stack)
         if not link.is_symlink():
-            raise Refused(f"rollback: {stack} has no current release")
+            raise Refused("rollback-no-current", {"stack": stack})
         current = Path(os.readlink(link)).name
         previous = previous_releases(box, {stack: current}).previous.get(stack)
         if previous is None:
-            raise Refused(f"rollback: no previous green release of {stack}")
+            raise Refused("rollback-no-previous", {"stack": stack})
         chosen["ref"] = previous
 
     def make(session: Session) -> Planned:

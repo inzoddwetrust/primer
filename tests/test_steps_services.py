@@ -292,7 +292,7 @@ def _sources(tmp: Path, comms: dict[str, object]) -> list[str]:
     text = (
         "schema: 1\nresolved_at: 2026-11-05T00:00:00Z\ndependencies:\n"
         # quoted: a prefix of digits, or like 1e12345, would be a number
-        f"  comms: {{version: '1.0.0', tag: v1.0.0, commit: '{head[:7]}'}}\n"
+        f"  comms: {{version: '1.0.0', tag: v1.0.0, commit: '{head}'}}\n"
     )
     remote(
         tmp,

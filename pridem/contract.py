@@ -53,6 +53,10 @@ Secrets are cleaned out of a verdict by exact match; a short form would match
 parts of a run id, a version or a time and the verdict could not be built.
 """
 
+SERVER_NAME = r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+"""A server's name: a DNS label in lower case. The passport's ``server.name``
+and the name the Panel gives a box at its registration (contract 4)."""
+
 
 class Strict(BaseModel):
     """Closed, strict, frozen; an explicit null is an error, absence is not."""

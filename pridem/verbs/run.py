@@ -61,7 +61,6 @@ from pridem.plan import Plan, Stack, StackSteps
 from pridem.report.catalog import ENGLISH, Catalog, say
 from pridem.report.codes import ExitCode, worst
 from pridem.report.refusal import busy as busy_refusal
-from pridem.report.refusal import rendered as rendered_refusal
 from pridem.report.render import closing, render_json, words
 from pridem.report.schema import Actor, Verdict, build_verdict
 from pridem.runner import Holding, Stream
@@ -180,18 +179,16 @@ def lock_holder(ctx: Context, box: Box, verb: str) -> tuple[LockHolder, datetime
 
 
 def refuse_busy(ctx: Context, busy: BoxBusy) -> Refused:
-    """The refusal of a busy box: with ``--json`` its object on stdout for the
-    agent (DM-138); the line on stderr in every case."""
-    if ctx.json:
-        said(ctx.out, rendered_refusal(busy_refusal(busy)) + "\n")
-    return Refused(f"the box is busy: {busy}")
+    """The refusal of a busy box: its object (``Busy``) is what ``--json``
+    prints for the agent (DM-138); the line on stderr in every case."""
+    return Refused("box-busy", {"busy": str(busy)}, busy=busy_refusal(busy))
 
 
 def read_copy(ctx: Context, *, replaced: bool = False) -> Fetched:
     """The box's passport copy; none on a box without one. A copy its loader
     rejects raises ``ContractError``: the command says so and stops -- but a
-    run given a new passport to replace it (``replaced``: ``--passport`` or
-    ``--ops``) reads a rejected copy as none, or nothing could ever replace
+    run given a new passport to replace it (``replaced``: ``--passport``)
+    reads a rejected copy as none, or nothing could ever replace
     it (DM-190, E10)."""
     copy = ctx.fs_root / PASSPORT_COPY
     if not copy.is_file():
@@ -369,7 +366,7 @@ def _verdict(
     known = box_secrets(ctx, passport)
     if known.unread and verb not in GOES_ON_UNREAD:
         stack, why = known.unread[0]
-        raise Refused(f"{verb}: the secrets of {stack} cannot be read ({why})")
+        raise Refused("secrets-unread", {"verb": verb, "stack": stack, "why": why})
     secrets = Secrets(known.values)  # every secret of the box (DM-183)
     recovery = box.recover(secrets, __version__, ENGLISH)
     if before is not None:

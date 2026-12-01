@@ -149,15 +149,14 @@ ENGLISH: Catalog = {
     "refused it. The box waits again.",
     "@key.waits": "Waiting for access to {repo}, up to {wait}…",
     "@key.waiting": "Waiting for access to {subject} · {spent} of {wait}",
-    "@recipient.title": "Passport key of this box — add it to the ops repository",
-    "@recipient.add": "Add it as a recipient of {path} in the ops repository and "
-    "encrypt the passport again (sops with age).",
-    "@recipient.any": "this box's passport, passports/<server name>.yaml,",
-    "@recipient.then": "The box reads its passport as soon as it is encrypted for "
-    "this key.",
-    "@recipient.waits": "Waiting for {path} to be encrypted for this box, up to "
-    "{wait}…",
-    "@recipient.waiting": "Waiting for {subject} to be encrypted for this box · "
+    "@recipient.title": "Passport of this box — the Panel gives it",
+    "@recipient.add": "The Panel has no passport for this box's key yet: drop the "
+    "server's passport into the Panel. The key went to the Panel with the box's "
+    "registration.",
+    "@recipient.then": "The box reads its passport as soon as the Panel gives it.",
+    "@recipient.waits": "Waiting for the Panel to give this box its passport, up "
+    "to {wait}…",
+    "@recipient.waiting": "Waiting for the Panel to give this box its passport · "
     "{spent} of {wait}",
     "@mark.ok": "✓",
     "@mark.failed": "✗",

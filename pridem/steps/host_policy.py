@@ -3,8 +3,8 @@
 
 The stack ``pridem-host-policy`` stands right after the passport is read --
 before ``destroy`` of ``reinstall`` and before the first build: the host
-ladder runs before the passport, and with ``--ops`` on a first install it has
-none. Its steps, in order:
+ladder runs before the passport, and on a first install from the Panel it
+has none. Its steps, in order:
 
 - ``swap`` -- a swap of ``policies.host.swap`` when the box has none switched
   on at all. Any swap switched on -- a file or a partition, made by hand or by

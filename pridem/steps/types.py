@@ -22,10 +22,9 @@ compares it with the release's ``types.out``.
 On a ``test`` box a different text is committed by ``commit_as`` on top of the
 deployed commit -- never the branch's head of the moment -- to the branch the
 box follows: one commit, exactly one path, ``types.out``. Its message is a
-subject, a blank line and one paragraph of trailers: every ``Task`` of the
-deployed commit, one line each, and ``Primer-Machine: types <run_id>`` last --
-the paragraph git reads trailers from, so ``stand`` (DM-24) sees the deployed
-commit's task in the types commit the next ``update`` deploys. The push goes
+subject, a blank line and one trailer, ``Primer-Machine: types <run_id>``. The
+machine reads no ``Task`` of the product's commits (the owner's decision of
+30.11, DM-241: the rule of the stand is gone). The push goes
 to the repository's address through the write key's alias (``<alias>-write``,
 ``write_key``), never with ``--force``, and ``--porcelain``: a ref the remote
 moved meanwhile is ``behind`` (the next deploy of the new head makes the
@@ -34,9 +33,8 @@ On ``prod`` and ``preview`` a difference is ``stale``.
 
 The step runs after ``finalize`` (DM-63): a red deploy pushes nothing, and the
 release is out and running by then. So any refusal of the step is left undone
--- an ``incomplete`` entry, never a red verdict (``LeftUndone``): a red one
-would block the stand by its task (DM-24) for a types commit that did not
-land, not for the product's code. A deployed tag is no branch: nothing to
+-- an ``incomplete`` entry, never a red verdict (``LeftUndone``): the release
+the verdict is about is out and running. A deployed tag is no branch: nothing to
 push to (``not-a-branch``).
 
 ``check`` runs no command of the product and writes nothing (DM-63 FIX):
@@ -81,8 +79,6 @@ from pridem.steps.keys import SSH_OWN
 
 ALL_MODES: frozenset[Mode] = frozenset({"install", "deploy", "reinstall"})
 TRAILER = "Primer-Machine: types"
-TASKS = "--format=%(trailers:key=Task,valueonly,separator=%x00)"
-"""The values of the deployed commit's ``Task`` trailers, NUL-separated."""
 OPENAPI_LIMIT = 16 * 1024 * 1024
 """The most of the OpenAPI document and of the generated types taken."""
 MOUNT = "/primer/types"
@@ -330,16 +326,10 @@ class Types(LeftUndone, Step):
         _, lines = run_git(ctx, self.compose.root, list(args), env=self.env)
         return lines
 
-    def _message(self, ctx: StepContext) -> list[str]:
-        """``-m`` subject, ``-m`` the one paragraph of trailers: the deployed
-        commit's ``Task`` values, then the machine's."""
-        bare = ["--git-dir", str(self.git_dir)]
-        lines = self._git(ctx, *bare, "log", "-1", TASKS, self.compose.commit, "--")
-        tasks = [task for task in "\n".join(lines).split("\0") if task.strip()]
-        trailers = [*(f"Task: {task.strip()}" for task in tasks)]
-        trailers.append(f"{TRAILER} {self.run_id}")
+    def _message(self) -> list[str]:
+        """``-m`` subject, ``-m`` the machine's trailer."""
         out = self.types.out if self.types is not None else ""
-        return ["-m", f"Regenerate {out}", "-m", "\n".join(trailers)]
+        return ["-m", f"Regenerate {out}", "-m", f"{TRAILER} {self.run_id}"]
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:
         self.left = None
@@ -402,7 +392,7 @@ class Types(LeftUndone, Step):
             run_git(
                 ctx,
                 self.compose.root,
-                [*here, "commit", "--quiet", *self._message(ctx)],
+                [*here, "commit", "--quiet", *self._message()],
                 env=bot,
             )
             [head] = self._git(ctx, *here, "rev-parse", "HEAD")

@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 from data_support import blank_box
 from history_support import NEW, OLD, release_box, released, run_of
+from identity_support import AgeRunner
 from passport_support import passport_example, section, write_passport
 from state_support import header, run_id
 
@@ -251,7 +252,9 @@ def test_probe_DM_54_recover_runs_before_every_plan_verb(
         # no passport: the verbs' steps run nothing; status measures the
         # box's state after its verdict (DM-136)
         state = STATE_ON_AN_EMPTY_BOX if name == "status" else ()
-        with FakeRunner(*state) as runner:
+        # DM-241: register mints the box's age key -- age-keygen runs for real
+        made = AgeRunner if name in IDENTITY else FakeRunner
+        with made(*state) as runner:
             run(argv, root=root, out=out, err=err, runner=runner, fs_root=tmp_path)
     assert err.getvalue() == ""
     verdicts = {

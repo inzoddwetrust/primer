@@ -13,6 +13,7 @@ import pytest
 import yaml
 from data_support import STACK, blank_box
 from plan_support import ListSink
+from refusal_support import no_verdict
 from test_verbs_data import (
     Copying,
     _cli,
@@ -136,7 +137,7 @@ def test_logs_refuses_before_the_run(
     _box(tmp_path)
     with FakeRunner() as runner:
         code, out, err = _out(tmp_path, argv, runner)
-    assert (code, out) == (1, "") and said in err
+    assert code == 1 and no_verdict(out) and said in err
 
 
 # --- start, stop, restart ------------------------------------------------------------
@@ -240,7 +241,7 @@ def test_start_stop_restart_refuse_an_unknown_entry(
     blank_box(tmp_path)
     with FakeRunner() as runner:
         code, out, err = _cli(tmp_path, argv, runner)
-    assert (code, out) == (1, "") and said in err
+    assert code == 1 and no_verdict(out) and said in err
 
 
 # --- destroy --all -------------------------------------------------------------------
@@ -259,7 +260,7 @@ def test_probe_DM_22_destroy_all_requires_server_name(
     for confirm in ([], ["--confirm", "box-2"]):
         with FakeRunner() as runner:
             code, out, err = _cli(tmp_path, ["destroy", "--all", *confirm], runner)
-        assert (code, out) == (1, ""), err
+        assert code == 1 and no_verdict(out), err
         assert "--confirm box-1" in err
         assert not journal.exists() or not list(journal.iterdir())
 
@@ -426,7 +427,7 @@ def test_db_connect_reads_only_and_keeps_its_log_on_the_box(
     if role == "prod":
         with FakeRunner() as runner:
             code, out, err = _out(tmp_path, ["db", "connect", STACK], runner)
-        assert (code, out) == (1, "") and "--confirm box-1" in err
+        assert code == 1 and no_verdict(out) and "--confirm box-1" in err
     with _Stamped(*_connect_calls(cs, kept), stamp=stamp) as runner:
         code, out, err = _out(tmp_path, argv, runner)
     assert code == 0, err
@@ -452,7 +453,7 @@ def test_db_connect_of_a_stopped_database_is_refused_before_the_session(
     ]
     with FakeRunner(*calls) as runner:
         code, out, err = _out(tmp_path, ["db", "connect", STACK], runner)
-    assert (code, out) == (1, "") and "does not run" in err
+    assert code == 1 and no_verdict(out) and "does not run" in err
 
 
 def test_a_session_whose_log_is_not_taken_ends_with_1(

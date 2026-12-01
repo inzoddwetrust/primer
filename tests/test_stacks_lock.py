@@ -19,7 +19,7 @@ def test_missing_and_extra_dependencies(tmp_path: Path) -> None:
     node(lock, "dependencies")["billing"] = {
         "version": "1.0.0",
         "tag": "v1.0.0",
-        "commit": "abcdef0",
+        "commit": "abcdef0" * 5 + "abcde",
     }
     assert lock_problems(tmp_path, example("product.yaml"), lock) == [
         ("dependencies.payments", "R3.lock-set"),
@@ -44,8 +44,12 @@ def test_tag_must_be_v_version(tmp_path: Path, tag: str) -> None:
     ]
 
 
-@pytest.mark.parametrize("commit", ["B27C57C", "b27c57", "a" * 41, "b27c57g"])
+@pytest.mark.parametrize(
+    "commit", ["B" * 40, "b27c57c", "a" * 39, "a" * 41, "g" + "a" * 39]
+)
 def test_commit_is_lowercase_hex_7_to_40(tmp_path: Path, commit: str) -> None:
+    """Changed by DM-241, on the dispatcher's word 30.11: the commit of the lock
+    is its full sha, 40 hex -- a short one is refused."""
     lock = example("primer.lock")
     node(lock, "dependencies", "comms")["commit"] = commit
     assert lock_problems(tmp_path, example("product.yaml"), lock) == [
@@ -53,8 +57,9 @@ def test_commit_is_lowercase_hex_7_to_40(tmp_path: Path, commit: str) -> None:
     ]
 
 
-@pytest.mark.parametrize("commit", ["b27c57c", "a" * 40])
+@pytest.mark.parametrize("commit", ["a" * 40, "0123456789abcdef" * 2 + "01234567"])
 def test_commit_bounds_are_inclusive(tmp_path: Path, commit: str) -> None:
+    """Changed by DM-241: 40 hex, the only length taken."""
     lock = example("primer.lock")
     node(lock, "dependencies", "comms")["commit"] = commit
     assert lock_problems(tmp_path, example("product.yaml"), lock) == []

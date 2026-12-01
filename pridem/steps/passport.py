@@ -1,80 +1,101 @@
-"""The passport of the box (TZ section 6.2 items 1-2, contract 1 section 3).
+"""The passport of the box (contract 1 section 3; DM-241).
+
+The passport lives in the Panel (the owner's decision of 30.11): a person
+drops it into the Panel, the Panel keeps it encrypted -- ``sops`` with ``age``,
+its recipients the Panel, the owner and the box -- and gives it to the box
+over the agent's protocol: ``GET /agent/v1/passport`` signed by the box's key
+(contract 4). The box needs no key to any repository for it. One exception:
+the Panel's own server stands on a passport given as a file (``--passport``,
+decision R-25), and so does a box that is not registered and holds a copy --
+that copy is its passport.
 
 ``age_key`` mints the box's age pair under ``/opt/pridem/keys/age.key`` (0600)
-and prints the public part: the owner adds it as a recipient of the box's
-passport in the ops repository. A key already in place, 0600 and readable as
-a key, needs no ``act``: every later run finds it. A key with another mode is
-refused, never ``chmod``-ed: something changed it, and the step does not
-guess what.
+when the box registers (``pridem register``): the registration hands the
+public part to the Panel (``age_key_public``), and the Panel adds it to the
+recipients of the passport of the server the token was issued for -- nobody
+types a key anywhere. A key already in place, 0600 and readable as a key,
+needs no ``act``. A key with another mode is refused, never ``chmod``-ed:
+something changed it, and the step does not guess what.
 
 ``fetch_passport`` brings the passport to ``/opt/pridem/passport.yaml``
-(0600), a cache: the truth is the ops repository. From the ops repository the
-file ``passports/<server>.yaml`` of the fetched commit is taken out of the
-bare repository (``/opt/pridem/ops/git``) into a scratch directory with no
-output, and ``sops`` decrypts it with the box's key straight into a temporary
-file created 0600 beforehand: nothing of the passport passes through stdout,
-so nothing of it reaches the console or the journal. sops gets its whole
-environment from the machine, ``HOME`` included: with root's ``HOME`` it would
-read root's ``~/.ssh`` as an identity. Until the box's key is a recipient sops
-exits 128 and the step waits, printing the public part, up to
-``RECIPIENT_WAIT_S``; 128 is also sops' code for a key file it cannot read,
-so the key is read by ``age-keygen -y`` first and only then does 128 mean
-"not a recipient". A passport given as a file (the first box of the Panel)
-takes no ops repository and runs no command.
+(0600), the box's copy -- what the box works on when the Panel is away. From
+the Panel: the ``sops`` document of its answer is written to a scratch file
+0600 beside the copy and decrypted by ``sops`` with the box's key straight into
+another scratch file created 0600 beforehand: nothing of the passport passes
+through stdout, so nothing of it reaches the console or the journal. sops
+gets its whole environment from the machine, ``HOME`` included. The passport
+must name the server the Panel named at the registration (``name-mismatch``)
+and may not be older than the copy (``version-back``).
 
-Fields missing from the passport are asked through ``ask`` -- only the leaves
+What the Panel says decides the source of the run, and the fact says it
+(``source``: ``panel``, ``copy``, ``file``):
+
+- the passport -- it is the run's (``panel``);
+- no passport for this box yet -- ``Refusal {passport-none}``, or a document
+  the box's key does not open (sops 128: the Panel has not added the key
+  yet) -- with a copy the run goes on the copy (``panel``: why); with none
+  the step waits, printing the box's public key, up to ``RECIPIENT_WAIT_S``,
+  asking again every ``poll_s``; then red, ``passport-none`` or
+  ``not-recipient``;
+- no answer, a 5xx, a refusal of the transport, an answer not of contract 4 --
+  the Panel is away: with a copy the run goes on the copy (``panel``: the
+  cause), green; with none, red ``panel-unreachable {cause}``.
+
+128 is also sops' code for a key file it cannot read, so the key is read by
+``age-keygen -y`` first and only then does 128 mean "not a recipient".
+
+Nobody is asked what a passport of the Panel lacks: its secrets live in the
+Panel (DM-241), and a missing field is red, named -- the Panel fills it. A
+passport given as a file is asked through ``ask`` as before -- only the leaves
 of the schema with a fixed key; ``schema``, ``version`` and the open mappings
-(``domains``, ``asked``, ``params``, ``packages``: their keys come from the
-stacks' ``primer.yaml``) are never asked, and missing they are a red step.
-Answers already in the local copy of the same version are reused, so a box
-is asked once per version (contract 1 rule 3) -- those of the fixed schema and
-what ``render_env`` asked and wrote there (``asked``, ``params``, ``domains``,
-``edition``; DM-131), on keys the passport has not. Answers go to the local copy
-only; the ops repository is the owner's. The version never changes here.
+(``domains``, ``asked``, ``params``, ``packages``) are never asked, and missing
+they are a red step. Answers already in the local copy of the same version are
+reused (contract 1 rule 3, DM-131). The version never changes here.
 
-The server's name is a DNS label in lower case (``SERVER_NAME``, the rule of
-``server.name``); another name is refused when the step is built, before git or
-sops runs, since it is a path in the ops repository.
+Nothing is written until the passport loads clean and names this server: the
+copy is replaced by ``staged_write``, which renames its temporary file only
+after the passport is loaded from it and checked. ``check`` reads only -- the
+Panel's answer decrypted into a scratch file and compared with the copy -- so
+``doctor`` moves nothing.
 
-Nothing is written until the passport loads clean and names this server:
-the copy is replaced by ``staged_write``, which renames its temporary file
-only after the passport is loaded from it and checked. ``check`` reads
-only: ``git ls-remote`` against the head of the bare repository on disk and,
-when they match, a decryption into a scratch file compared with the copy;
-``fetch`` happens in ``act`` only, so ``doctor`` moves nothing.
-
-The step does not write ``state.json`` (a first ``install`` has no composition
-to write): it leaves ``Fetched`` and its fact, and ``with_passport`` gives the
-writer of the state its passport version and ops commit. Its ``verify`` adds
-the passport's secrets to the run's ``Secrets`` -- the one growing set the
-sinks and the verdict hold -- so every later line of the run is cleaned of
-them.
+The step does not write ``state.json``: it leaves ``Fetched`` and its fact, and
+``with_passport`` gives the writer of the state its passport version. Its
+``verify`` adds the passport's secrets to the run's ``Secrets`` -- the one
+growing set the sinks and the verdict hold -- so every later line of the run
+is cleaned of them. The fact names the instance the passport sets
+(``instance``) and, when it changed, the one before (``previous_instance``):
+when and by which run an instance came to stand is read from them (DM-241).
 """
 
+import http.client
 import os
 import re
-import shutil
-import tempfile
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, Literal
+from urllib.parse import urlsplit
 
 import yaml
 from pydantic import SecretStr, ValidationError
 
+from pridem.contract import SERVER_NAME
 from pridem.events import Fact, Json, RecipientNeeded, Secrets
-from pridem.files import (
-    PathOutside,
-    commit_set,
-    private_dir,
-    resolve_inside,
-    staged_write,
+from pridem.files import commit_set, private_dir, staged_write
+from pridem.identity import (
+    BaseMismatch,
+    KeyDamaged,
+    Registration,
+    agent_base,
+    load_seed,
+    signed_headers,
 )
+from pridem.protocol import PassportDelivery, Refusal
 from pridem.runner import OnLine, Stream
 from pridem.stacks.loader import ContractError, load_yaml_mapping, render_path
-from pridem.stacks.passport import PASSPORT, SERVER_NAME, Passport, load_passport
+from pridem.stacks.passport import PASSPORT, Passport, load_passport
 from pridem.state import BoxState
 from pridem.steps.base import (
     CheckResult,
@@ -85,9 +106,8 @@ from pridem.steps.base import (
     Verified,
     local_code,
 )
-from pridem.steps.git import KEYS, git_env, repo, run_git
-from pridem.steps.keys import KEY_CODES, DeployKey, FreshKeys
-from pridem.steps.sources import NOT_A_COMMIT, Checkout, remote_target
+from pridem.steps.git import KEYS
+from pridem.steps.identity import PanelUnreachable, Requests
 
 AGE_KEY = KEYS / "age.key"
 """The box's age identity (contract 2 section 3, ``keys/``)."""
@@ -95,11 +115,21 @@ AGE_KEY = KEYS / "age.key"
 PASSPORT_COPY = Path("opt/pridem/passport.yaml")
 """The decrypted copy of the passport on the box (contract 1 section 3)."""
 
-OPS_STACK = "pridem/ops"
-"""``Checkout`` of the ops repository: ``/opt/pridem/ops/git``."""
+BOX_HOME = Path("opt/pridem")
+"""The machine's home: ``agent/`` -- the box's key and its registration."""
 
 RECIPIENT_WAIT_S = 1800
-"""How long ``fetch_passport`` waits for the owner to add the box's key."""
+"""How long ``fetch_passport`` waits for the Panel to give the box its
+passport -- the box's key among its recipients."""
+
+PASSPORT_PATH = "passport"
+"""``GET <agent base>passport`` (contract 4)."""
+
+PASSPORT_ANSWER_MAX = 2 * 1024 * 1024
+"""The longest answer to ``GET passport`` read, in bytes: the document's
+``PASSPORT_MAX`` characters, some of them two bytes, and its JSON."""
+
+PANEL_TIMEOUT_S = 30.0
 
 NOT_RECIPIENT = 128
 """sops 3.13.3: the data key cannot be decrypted with the identities given."""
@@ -116,10 +146,12 @@ Ask = Callable[[str, Mapping[str, Json]], str | None]
 
 Data = dict[str, object]
 
+Source = Literal["panel", "copy", "file"]
+
 
 @dataclass
 class Fetched:
-    """What ``fetch_passport`` read back: the passport and the ops commit.
+    """What ``fetch_passport`` read back: the passport of the run.
 
     The passport's secrets (``asked``, ``tls``) are in the run's ``Secrets``
     from ``verify`` of ``fetch_passport`` on: every later line, fact and the
@@ -128,7 +160,6 @@ class Fetched:
     """
 
     passport: Passport | None = None
-    ops_commit: str | None = None
 
 
 NO_PASSPORT: dict[str, str] = {
@@ -139,7 +170,7 @@ NO_PASSPORT: dict[str, str] = {
 
 
 def with_passport(state: BoxState, fetched: Fetched) -> BoxState:
-    """``state`` with the passport version and ops commit of ``fetched``."""
+    """``state`` with the passport version of ``fetched``."""
     if fetched.passport is None:
         raise RuntimeError("no passport fetched: fetch_passport did not run")
     fields: dict[str, object] = {
@@ -148,8 +179,6 @@ def with_passport(state: BoxState, fetched: Fetched) -> BoxState:
         "current": state.current,
         "last_run": state.last_run,
     }
-    if fetched.ops_commit is not None:
-        fields["ops_commit"] = fetched.ops_commit
     return BoxState.model_validate(fields)
 
 
@@ -197,13 +226,17 @@ def _empty_0600(path: Path) -> None:
 
 
 class AgeKey(Step):
-    """The box's age pair: minted once, never re-moded, never replaced."""
+    """The box's age pair: minted once, never re-moded, never replaced.
+
+    In the plan of ``register`` (DM-241): the public part goes to the Panel
+    with the registration; the Panel adds it to the passport's recipients
+    itself."""
 
     name = "age_key"
     title = "Passport key"
-    said = "public key {public_key}"  # on every run: what the owner adds (DM-107 FIX)
-    order = 1
-    modes = ALL_MODES
+    said = "public key {public_key}"
+    order = 2
+    modes: frozenset[Mode] = frozenset({"command"})
     codes: ClassVar[dict[str, str]] = {
         "mint": "mint the box's age key",
         "key-mode": "the age key {path} is {mode}, not 0o600; it is left as it is",
@@ -217,7 +250,7 @@ class AgeKey(Step):
     def _key(self) -> Path:
         return self.root / AGE_KEY
 
-    def _read(self, ctx: StepContext) -> str:
+    def public(self, ctx: StepContext) -> str:
         """The public part of a key in place: 0600 and a key, or red."""
         mode = _mode(self._key)
         if mode != oct(0o600):
@@ -230,7 +263,7 @@ class AgeKey(Step):
     def check(self, ctx: StepContext) -> CheckResult:
         if not self._key.exists():
             return CheckResult(True, local_code("mint"))
-        self._read(ctx)
+        self.public(ctx)
         return CheckResult(False)
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:
@@ -248,45 +281,12 @@ class AgeKey(Step):
             raise
         # the key's bytes are fsynced before its name (DM-80)
         commit_set([(temp, self._key)])
-        public = self._read(ctx)
-        ctx.on_line(Stream.STDOUT, "age key of this box:", False)
-        ctx.on_line(Stream.STDOUT, public, False)
-        # the console's block: the key, where it goes (DM-107 FIX)
-        ctx.notice(RecipientNeeded(key=public, path=None, wait_s=0))
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
-        public = self._read(ctx)
+        public = self.public(ctx)
         return Verified(
             {"key": str(self._key), "key_mode": oct(0o600), "public_key": public}
         )
-
-
-class _OpsKey(DeployKey):
-    """The ops repository's deploy key, after the age key in the ladder.
-
-    The host key of the ops repository is the passport's only authentication:
-    whoever answers for that host serves the box its passport. So the ops
-    repository is on GitHub's ssh -- ``github.com`` on 22 or ``ssh.github.com``
-    on 443, whose keys are the machine's own copy (``Repo.pinned``) -- or on
-    the box itself (``file://``), and any other host is refused in ``check``,
-    before a key is minted, a file written or a command run (DM-188). No host
-    key comes from the passport: it is needed before the passport is read.
-    """
-
-    name = "ops_key"  # the class's own: the report's catalog finds its codes
-    title = "Ops repository key"
-    order = 2
-    codes: ClassVar[dict[str, str]] = {
-        **DeployKey.codes,
-        "host-unpinned": "the ops repository {repo} is not on github.com:22 or "
-        "ssh.github.com:443: the machine keeps no host key for it, and the "
-        "passport trusts that host key alone",
-    }
-
-    def check(self, ctx: StepContext) -> CheckResult:
-        if not self.repo.local and not self.repo.pinned:
-            raise StepFailed("host-unpinned", {"repo": self.repo.address})
-        return super().check(ctx)
 
 
 def _object(value: object) -> dict[str, Json]:
@@ -484,15 +484,32 @@ def rewrite_copy(root: Path, data: Data) -> Passport:
 
 
 @dataclass(frozen=True)
-class OpsSource:
-    """Where the passport lives: the ops repository and its branch."""
+class PanelSource:
+    """The Panel the box is registered in: its registration, the box's key
+    and how a request reaches it."""
 
-    address: str
-    ref: str = "main"
+    registration: Registration
+    owner: int
+    """The user the box's key must belong to."""
+    requests: Requests
+    now: Callable[[], datetime]
+
+
+@dataclass(frozen=True)
+class _Said:
+    """The Panel gave no passport: ``cause`` says why; ``away`` -- the Panel
+    is away (no answer, a 5xx, a refusal of the transport, an answer not of
+    contract 4), else it answered that it has none for this box yet."""
+
+    cause: str
+    away: bool
+
+
+_WAITED = ("passport-none", NOT_RECIPIENT)
 
 
 class FetchPassport(Step):
-    """The passport from the ops repository (``ops``) or from a file (``file``)."""
+    """The passport from the Panel (``panel``) or from a file (``file``)."""
 
     name = "fetch_passport"
     title = "Read the passport"
@@ -500,19 +517,29 @@ class FetchPassport(Step):
     order = 3
     modes = ALL_MODES
     codes: ClassVar[dict[str, str]] = {
-        **NOT_A_COMMIT,
-        **KEY_CODES,
-        "fetch": "fetch passports/{server}.yaml from {repo}",
+        "fetch": "fetch the passport from the Panel {panel}",
         "copy": "copy the passport from {file}",
-        "no-ref": "the ops repository {repo} has no branch {ref}",
-        "not-in-ops": "the ops repository has no {path} at {commit}",
-        "path-outside": "{path} of the ops repository is a symlink or goes through one",
+        "panel-unreachable": (
+            "the Panel gave no passport ({cause}) and the box has no copy to work on"
+        ),
+        "passport-none": (
+            "the Panel has no passport for this box after {wait_s} s: drop the "
+            "server's passport into the Panel"
+        ),
         "not-recipient": (
-            "passports/{server}.yaml is not encrypted for this box's key "
+            "the Panel's passport is not encrypted for this box's key "
             "{public_key} after {wait_s} s"
         ),
         "damaged": (
-            "{path} is not a sops file it can decrypt — sops exit code {exit_code}"
+            "the Panel's passport is not a sops file this box decrypts — sops "
+            "exit code {exit_code}"
+        ),
+        "version-back": (
+            "the Panel's passport is v{found}, older than the box's copy v{copy}"
+        ),
+        "base-mismatch": (
+            "the box's registration names the Panel {panel} and agent_url "
+            "{agent_url}: not one address"
         ),
         "invalid": "the passport is rejected: {problems}",
         "name-mismatch": "the passport is for server {found}, not {expected}",
@@ -520,9 +547,11 @@ class FetchPassport(Step):
             "the passport lacks {fields}: add them to the passport, or run on a "
             "terminal to be asked"
         ),
+        "missing-panel": "the passport lacks {fields}: fill them in the Panel",
         "no-answer": "no answer for {field}",
         "copy-mode": "the passport copy {path} is {mode}, not 0o600",
         "key-unreadable": "the age key {path} cannot be read as an age key",
+        "box-key": "the box's key cannot be used ({cause})",
     }
 
     def __init__(
@@ -531,8 +560,7 @@ class FetchPassport(Step):
         root: Path = Path("/"),
         *,
         secrets: Secrets,
-        server: str | None,
-        ops: OpsSource | None = None,
+        panel: PanelSource | None = None,
         file: Path | None = None,
         ask: Ask | None = None,
         wait_s: float = RECIPIENT_WAIT_S,
@@ -540,25 +568,27 @@ class FetchPassport(Step):
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] | None = None,
     ) -> None:
-        if (ops is None) == (file is None):
-            raise ValueError("a passport comes from the ops repository or a file")
-        if ops is not None and server is None:
-            raise ValueError("the ops repository is read by the server's name")
-        if server is not None and re.fullmatch(SERVER_NAME, server) is None:
-            raise ValueError(f"not a server name: {server!r}")
+        if (panel is None) == (file is None):
+            raise ValueError("a passport comes from the Panel or a file")
+        if (
+            panel is not None
+            and re.fullmatch(SERVER_NAME, panel.registration.server_name) is None
+        ):
+            raise ValueError("not a server name")
         self.fetched = fetched
         self.root = root
         self.secrets = secrets
-        self.server = server
-        self.ops = ops
+        self.panel = panel
         self.file = file
-        self.ask = ask
+        self.ask = ask if panel is None else None  # the Panel's passport: nobody
         self.wait_s = wait_s
         self.poll_s = poll_s
-        self.fresh: FreshKeys | None = None
-        """The run's keys minted now (DM-111): ``passport_steps`` sets it."""
         self.clock = clock
         self.sleep = sleep
+        self.source: Source = "file" if file is not None else "panel"
+        """Where the run's passport came from: ``panel``, ``copy``, ``file``."""
+        self.away: str | None = None
+        """Why the run is on the copy: what the Panel said, or did not."""
 
     # --- places ---------------------------------------------------------------
 
@@ -571,77 +601,67 @@ class FetchPassport(Step):
         return self.root / AGE_KEY
 
     @property
-    def _path(self) -> str:
-        return f"passports/{self.server}.yaml"
+    def _server(self) -> str | None:
+        return None if self.panel is None else self.panel.registration.server_name
 
-    @property
-    def _ops(self) -> OpsSource:
-        if self.ops is None:
-            raise RuntimeError("the ops repository is used by a passport from a file")
-        return self.ops
+    def _panel(self) -> PanelSource:
+        if self.panel is None:
+            raise RuntimeError("the Panel is asked for a passport from a file")
+        return self.panel
 
-    def _checkout(self) -> Checkout:
-        return Checkout(self.root, OPS_STACK, repo(self._ops.address), fresh=self.fresh)
+    # --- the Panel ------------------------------------------------------------
 
-    # --- the ops repository ---------------------------------------------------
-
-    def _remote_head(self, ctx: StepContext) -> str:
-        found = repo(self._ops.address)
-        target = remote_target(
-            ctx, self.root, found, self._ops.ref, tag=False, fresh=self.fresh
-        )
-        if target is None:
-            raise StepFailed(
-                "no-ref", {"repo": self._ops.address, "ref": self._ops.ref}
-            )
-        return target.commit
-
-    def _bare_head(self, ctx: StepContext) -> str | None:
-        """The branch's commit in the bare repository on disk, if any."""
-        checkout = self._checkout()
-        if not (checkout.bare / "HEAD").exists():
-            return None
-        code, lines = checkout.git(
-            ctx,
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            f"refs/heads/{self._ops.ref}",
-            expect=(0, 1),
-        )
-        return lines[0] if code == 0 and lines else None
-
-    def _decrypt(self, ctx: StepContext, commit: str, out: Path) -> int:
-        """``passports/<server>.yaml`` of ``commit`` decrypted into ``out``
-        (0600); sops' exit code: 0, or ``NOT_RECIPIENT``."""
-        checkout = self._checkout()
-        scratch = Path(tempfile.mkdtemp(prefix="cipher.", dir=checkout.home))
+    def _ask_panel(self) -> str | _Said:
+        """``GET passport``: the ``sops`` document, or what the Panel said."""
+        panel = self._panel()
+        registration = panel.registration
         try:
-            (scratch / "tree").mkdir()  # git refuses a work tree that is not there
-            env = {**git_env(self.root), "GIT_INDEX_FILE": str(scratch / "index")}
-            code, _ = run_git(
-                ctx,
-                self.root,
-                [
-                    "--git-dir",
-                    str(checkout.bare),
-                    "--work-tree",
-                    str(scratch / "tree"),
-                    "checkout",
-                    commit,
-                    "--",
-                    self._path,
-                ],
-                expect=(0, 1),
-                env=env,
-            )
-            if code != 0:
-                raise StepFailed("not-in-ops", {"path": self._path, "commit": commit})
-            try:  # git makes a symlink of the ops repository a symlink (DM-78)
-                resolve_inside(scratch / "tree", self._path)
-            except PathOutside:
-                raise StepFailed("path-outside", {"path": self._path}) from None
-            _empty_0600(out)
+            url = agent_base(registration) + PASSPORT_PATH
+        except BaseMismatch:
+            raise StepFailed(
+                "base-mismatch",
+                {"panel": registration.panel, "agent_url": registration.agent_url},
+            ) from None
+        try:
+            seed = load_seed(self.root / BOX_HOME, panel.owner)
+        except KeyDamaged as damaged:
+            raise StepFailed("box-key", {"cause": damaged.cause}) from None
+        except FileNotFoundError:
+            raise StepFailed("box-key", {"cause": "missing"}) from None
+        moment = int(panel.now().timestamp())
+        headers = signed_headers(
+            seed, registration.box_id, "GET", urlsplit(url).path, b"", moment
+        )
+        try:
+            answer = panel.requests.request("GET", url, b"", headers, PANEL_TIMEOUT_S)
+        except PanelUnreachable as unreachable:
+            return _Said(unreachable.cause, away=True)
+        if answer.status >= 500:
+            return _Said("down", away=True)
+        if len(answer.body) > PASSPORT_ANSWER_MAX:
+            return _Said("unread", away=True)
+        if answer.status == http.client.OK:
+            try:
+                return PassportDelivery.model_validate_json(answer.body).passport
+            except ValidationError:
+                return _Said("unread", away=True)
+        try:
+            refusal = Refusal.model_validate_json(answer.body)
+        except ValidationError:
+            return _Said("unread", away=True)
+        if refusal.code == "passport-none":
+            return _Said("passport-none", away=False)
+        return _Said(refusal.code, away=True)
+
+    def _decrypt(self, ctx: StepContext, document: str, out: Path) -> int:
+        """The Panel's ``document`` decrypted into ``out`` (0600); sops' exit
+        code: 0, or ``NOT_RECIPIENT``."""
+        cipher = out.with_name(out.name + ".sops")
+        _empty_0600(cipher)
+        _empty_0600(out)
+        try:
+            with cipher.open("w", encoding="utf-8") as handle:
+                handle.write(document)
             result = ctx.runner.run(
                 [
                     "sops",
@@ -652,7 +672,7 @@ class FetchPassport(Step):
                     "yaml",
                     "--output",
                     str(out),
-                    str(scratch / "tree" / self._path),
+                    str(cipher),
                 ],
                 expect=(0, NOT_RECIPIENT, *DAMAGED),
                 timeout=120,
@@ -660,9 +680,9 @@ class FetchPassport(Step):
                 on_line=ctx.on_line,
             )
         finally:
-            shutil.rmtree(scratch)
+            cipher.unlink(missing_ok=True)
         if result.code in DAMAGED:
-            raise StepFailed("damaged", {"path": self._path, "exit_code": result.code})
+            raise StepFailed("damaged", {"exit_code": result.code})
         return result.code
 
     def _sops_env(self) -> dict[str, str]:
@@ -674,6 +694,18 @@ class FetchPassport(Step):
             "HOME": str(self.root / KEYS),
             "SOPS_AGE_KEY_FILE": str(self._key),
         }
+
+    def _from_panel(self, ctx: StepContext, temp: Path) -> Data | _Said:
+        """The passport's data from the Panel, decrypted; or what was said:
+        ``not-recipient`` -- the box's key does not open the document."""
+        said = self._ask_panel()
+        if isinstance(said, _Said):
+            return said
+        if self._decrypt(ctx, said, temp) == NOT_RECIPIENT:
+            if public_key(ctx, self._key) is None:  # sops' 128 for a bad key too
+                raise StepFailed("key-unreadable", {"path": str(self._key)})
+            return _Said("not-recipient", away=False)
+        return _load(temp)
 
     # --- the passport ---------------------------------------------------------
 
@@ -692,6 +724,8 @@ class FetchPassport(Step):
             return data, False
         leaves: list[tuple[str, ...]] = []
         fields = [render_path(path) for path in missing]
+        if self.panel is not None:  # the Panel's passport: its secrets are there
+            raise StepFailed("missing-panel", {"fields": list[Json](fields)})
         for path in missing:
             found = _leaves(path)
             if found is None:
@@ -710,25 +744,32 @@ class FetchPassport(Step):
             _put(data, leaf, _answer(answer, schema))
         return data, False
 
-    def _accept(self, temp: Path) -> Passport:
-        """The passport in ``temp`` loaded clean, for this server."""
-        passport = _loaded(temp)
-        if self.server is not None and passport.server.name != self.server:
+    def _accept(self, passport: Passport) -> Passport:
+        """``passport`` for this server, not older than the copy."""
+        server = self._server
+        if server is not None and passport.server.name != server:
             raise StepFailed(
-                "name-mismatch",
-                {"expected": self.server, "found": passport.server.name},
+                "name-mismatch", {"expected": server, "found": passport.server.name}
+            )
+        copy = _copy_data(self._copy)
+        version = None if copy is None else copy.get("version")
+        if (
+            self.panel is not None
+            and isinstance(version, int)
+            and passport.version < version
+        ):
+            raise StepFailed(
+                "version-back", {"found": passport.version, "copy": version}
             )
         return passport
 
-    def _source(self, ctx: StepContext, temp: Path, commit: str | None) -> Data:
-        """The passport's data: decrypted from ``commit`` or read from the file."""
-        if self.file is not None:
-            return _load(self.file)
-        if commit is None:
-            raise RuntimeError("the ops repository was not fetched")
-        if self._decrypt(ctx, commit, temp) == NOT_RECIPIENT:
-            raise _NotRecipient
-        return _load(temp)
+    def _on_copy(self, said: _Said) -> bool:
+        """The run goes on the copy, ``said`` named; ``False`` -- no copy."""
+        if _copy_data(self._copy) is None:
+            return False
+        self.source = "copy"
+        self.away = said.cause
+        return True
 
     # --- the step -------------------------------------------------------------
 
@@ -738,104 +779,95 @@ class FetchPassport(Step):
         version = None if previous is None else previous.get("version")
         if isinstance(version, int):
             data["previous"] = version
+        instance = None if previous is None else previous.get("instance")
+        if isinstance(instance, str):
+            data["previous_instance"] = instance
         if self.file is not None:
             would = local_code("copy", {"file": str(self.file)})
         else:
-            params: dict[str, Json] = {"server": self.server, "repo": self._ops.address}
-            would = local_code("fetch", params)
+            would = local_code("fetch", {"panel": self._panel().registration.panel})
         needed = CheckResult(True, would, data)
-        commit: str | None = None
-        if self.ops is not None:
-            if previous is None:
-                return needed  # nothing fetched yet: no decryption to read
-            commit = self._remote_head(ctx)
-            if not self._key.exists() or self._bare_head(ctx) != commit:
-                return needed
+        if self.panel is not None and not self._key.exists():
+            return needed  # nothing to decrypt with: act says why
         scratch = self._copy.with_name(self._copy.name + ".check")
         private_dir(self._copy.parent)
         try:
-            composed, short = self._compose(
-                self._source(ctx, scratch, commit), asking=False
-            )
+            if self.file is not None:
+                source: Data | _Said = _load(self.file)
+            else:
+                source = self._from_panel(ctx, scratch)
+            if isinstance(source, _Said):
+                if self._on_copy(source):
+                    return CheckResult(False, None, data)
+                return needed
+            composed, short = self._compose(source, asking=False)
             if not short:
                 # what install would apply: the steps after this one see it in
                 # doctor, where no verify fills Fetched (DM-50)
-                self._take(_write_checked(scratch, composed), commit)
-        except _NotRecipient:
-            return needed
+                self._take(self._accept(_write_checked(scratch, composed)))
         finally:
             scratch.unlink(missing_ok=True)
         if previous is None or short or composed != previous:
             return needed
         return CheckResult(False, None, data)
 
-    def _take(self, passport: Passport, commit: str | None) -> None:
+    def _take(self, passport: Passport) -> None:
         """``passport`` is the run's: its secrets in the set, it in ``Fetched``."""
-        if self.server is not None and passport.server.name != self.server:
-            raise StepFailed(
-                "name-mismatch",
-                {"expected": self.server, "found": passport.server.name},
-            )
         self.secrets.add(passport_secrets(passport))
         self.fetched.passport = passport
-        self.fetched.ops_commit = commit
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:
         private_dir(self._copy.parent)
         decrypted = self._copy.with_name(self._copy.name + ".tmp")
         try:
-            commit = self._fetch(ctx) if self.ops is not None else None
-            data = self._wait(ctx, decrypted, commit)
+            if self.file is not None:
+                data = _load(self.file)
+            else:
+                waited = self._wait(ctx, decrypted)
+                if waited is None:
+                    return  # on the copy: nothing to write
+                data = waited
             composed, _ = self._compose(data, asking=True)
             with staged_write(self._copy, _yaml(composed), 0o600) as temp:
-                self._accept(temp)
+                self._accept(_loaded(temp))
         finally:
             decrypted.unlink(missing_ok=True)
 
-    def _fetch(self, ctx: StepContext) -> str:
-        self._checkout().fetch(ctx)
-        head = self._bare_head(ctx)
-        if head is None:
-            raise StepFailed(
-                "no-ref", {"repo": self._ops.address, "ref": self._ops.ref}
-            )
-        return head
-
-    def _wait(self, ctx: StepContext, temp: Path, commit: str | None) -> Data:
-        """The passport's data; from the ops repository, once this box is a
-        recipient -- fetched again on every poll, until ``wait_s``."""
+    def _wait(self, ctx: StepContext, temp: Path) -> Data | None:
+        """The Panel's passport; ``None`` -- the run goes on the copy. With no
+        copy, a Panel that has none for this box yet is asked again every
+        ``poll_s`` until ``wait_s``; a Panel away is red at once."""
         deadline = self.clock() + self.wait_s
         shown: str | None = None
         while True:
-            try:
-                return self._source(ctx, temp, commit)
-            except _NotRecipient:
-                pass
+            found = self._from_panel(ctx, temp)
+            if not isinstance(found, _Said):
+                self.source, self.away = "panel", None
+                return found
+            if self._on_copy(found):
+                return None
+            if found.away:
+                raise StepFailed("panel-unreachable", {"cause": found.cause})
             if shown is None:
-                # sops says 128 for an unreadable key too: only a key that
-                # reads makes 128 mean "not a recipient"
                 shown = public_key(ctx, self._key)
                 if shown is None:
                     raise StepFailed("key-unreadable", {"path": str(self._key)})
                 ctx.on_line(
                     Stream.STDOUT,
-                    f"add the age key of this box as a recipient of {self._path}:",
+                    "the Panel has no passport for this box's age key yet:",
                     False,
                 )
                 ctx.on_line(Stream.STDOUT, shown, False)
-                # the console's block and its wait (DM-107 FIX)
-                ctx.notice(
-                    RecipientNeeded(key=shown, path=self._path, wait_s=self.wait_s)
-                )
+                ctx.notice(RecipientNeeded(key=shown, wait_s=self.wait_s))
             if self.clock() >= deadline:
-                raise StepFailed(
-                    "not-recipient",
-                    {"server": self.server, "public_key": shown, "wait_s": self.wait_s},
-                )
+                if found.cause == "not-recipient":
+                    raise StepFailed(
+                        "not-recipient", {"public_key": shown, "wait_s": self.wait_s}
+                    )
+                raise StepFailed("passport-none", {"wait_s": self.wait_s})
             ctx.interrupt.check()  # a signal ends the wait (DM-45)
             (self.sleep or ctx.interrupt.sleep)(self.poll_s)
             ctx.interrupt.check()
-            commit = self._fetch(ctx)
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         mode = _mode(self._copy) if self._copy.exists() else "none"
@@ -845,68 +877,54 @@ class FetchPassport(Step):
             passport = load_passport(self._copy)
         except ContractError as error:
             raise StepFailed("invalid", {"problems": _problems(error)}) from None
-        if self.server is not None and passport.server.name != self.server:
+        server = self._server
+        if server is not None and passport.server.name != server:
             raise StepFailed(
-                "name-mismatch",
-                {"expected": self.server, "found": passport.server.name},
+                "name-mismatch", {"expected": server, "found": passport.server.name}
             )
         fact: Fact = {
-            "source": "file" if self.file is not None else "ops",
+            "source": self.source,
             "server": passport.server.name,
             "version": passport.version,
             "copy_mode": mode,
         }
+        if self.away is not None:
+            fact = {**fact, "panel": self.away}
         previous = check.data.get("previous")
         if previous is not None:
             fact = {**fact, "previous": previous}
-        commit: str | None = None
-        if self.ops is not None:
-            commit = self._bare_head(ctx)
-            if commit is None:
-                raise StepFailed(
-                    "no-ref", {"repo": self._ops.address, "ref": self._ops.ref}
-                )
-            fact = {**fact, "ops_commit": commit}
+        before = check.data.get("previous_instance")
+        if passport.instance is not None:
+            fact = {**fact, "instance": passport.instance}
+            if previous is None or before != passport.instance:
+                fact = {**fact, "instance_set": True}  # it comes to stand now
+        if before is not None and before != passport.instance:
+            fact = {**fact, "previous_instance": before}
         # before the fact leaves the step: from here on the run cleans them
-        self.secrets.add(passport_secrets(passport))
-        self.fetched.passport = passport
-        self.fetched.ops_commit = commit
+        self._take(passport)
         return Verified(fact)
-
-
-class _NotRecipient(Exception):
-    """sops could not decrypt with the box's key: not a recipient yet."""
 
 
 def passport_steps(
     root: Path,
     *,
     secrets: Secrets,
-    server: str | None,
-    ops: OpsSource | None = None,
+    panel: PanelSource | None = None,
     file: Path | None = None,
     ask: Ask | None = None,
     wait_s: float = RECIPIENT_WAIT_S,
     poll_s: float = 10.0,
-    fresh: FreshKeys | None = None,
 ) -> tuple[Fetched, list[Step]]:
-    """The passport ladder: from the ops repository -- the age key, the ops
-    repository's deploy key, the passport; from a file -- the passport only.
-    ``fresh`` -- the run's keys minted now (DM-111)."""
+    """The passport ladder: the passport, from the Panel or from a file."""
     fetched = Fetched()
     fetch = FetchPassport(
         fetched,
         root,
         secrets=secrets,
-        server=server,
-        ops=ops,
+        panel=panel,
         file=file,
         ask=ask,
         wait_s=wait_s,
         poll_s=poll_s,
     )
-    if ops is None:
-        return fetched, [fetch]
-    key = _OpsKey(ops.address, root, name="ops_key", wait_s=wait_s, fresh=fresh)
-    fetch.fresh = fresh
-    return fetched, [AgeKey(root), key, fetch]
+    return fetched, [fetch]

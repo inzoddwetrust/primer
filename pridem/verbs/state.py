@@ -21,7 +21,7 @@ part docker or a file does not give is ``{"unmeasured": <code>}``.
 import json
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -41,6 +41,7 @@ from pridem.report.box_snapshot import (
     EntryPart,
     Health,
     Images,
+    InstanceSet,
     JobLast,
     JobPart,
     Machine,
@@ -68,13 +69,14 @@ from pridem.stacks.loader import ContractError
 from pridem.stacks.lock import load_primer_lock
 from pridem.stacks.passport import Passport
 from pridem.stacks.schema import Product, Service, load_primer_yaml
-from pridem.state import HISTORY, JOURNAL, LOCK, holders
+from pridem.state import HISTORY, JOURNAL, LOCK, Box, holders
 from pridem.steps.agent_service import UNIT as AGENT_UNIT
 from pridem.steps.compose import ComposeStack
 from pridem.steps.destroy import machine_stacks
 from pridem.steps.edge import certs_dir
 from pridem.steps.gc import UnreadableOutput, docker_size, reclaimable_size
 from pridem.steps.git import repo
+from pridem.steps.history import instance_set
 from pridem.steps.sources import package_link
 from pridem.steps.ssl import CERT_ARGS, RENEW_BEFORE, read_cert, signs_itself
 from pridem.steps.up import JOBS_DIR
@@ -265,7 +267,12 @@ def _entries(
                 persistent=stage.persistent,
                 services=services,
                 database=_database(ctx, made, entry, release, containers),
-                jobs=_jobs(ctx.fs_root, stack, entry, sorted(stage.jobs or {})),
+                jobs=_jobs(
+                    ctx.fs_root,
+                    stack,
+                    entry,
+                    {name: job.service for name, job in stage.jobs.items()},
+                ),
             )
         )
     return entries
@@ -306,17 +313,18 @@ def _database(
     return isinstance(environment, dict) and "DATABASE_URL" in environment
 
 
-def _jobs(root: Path, stack: str, entry: str, jobs: list[str]) -> list[JobPart]:
-    """DM-231: the entry's jobs and when each last ended well -- the record
-    ``/opt/<stack>/jobs/<entry>/<job>`` (contract 3 rule 75)."""
+def _jobs(root: Path, stack: str, entry: str, jobs: Mapping[str, str]) -> list[JobPart]:
+    """DM-231: the entry's jobs, each with its compose service (DM-241), and
+    when each last ended well -- the record ``/opt/<stack>/jobs/<entry>/<job>``
+    (contract 3 rule 75)."""
     out: list[JobPart] = []
-    for job in jobs:
+    for job, service in sorted(jobs.items()):
         record = root / "opt" / stack / JOBS_DIR / entry / job
         last = None
         if record.is_file():
             at = datetime.fromtimestamp(record.stat().st_mtime, UTC)
             last = JobLast(result="ok", at=at.strftime(STAMP))
-        out.append(JobPart.model_validate(_given(job=job, last=last)))
+        out.append(JobPart.model_validate(_given(job=job, service=service, last=last)))
     return out
 
 
@@ -384,6 +392,18 @@ def _current_of(root: Path, stack: str) -> str | Unmeasured:
     return Path(os.readlink(link)).name
 
 
+def _instance_set(ctx: Context, instance: str | None) -> InstanceSet | None:
+    """DM-241: the run that put ``instance`` on the server, from history."""
+    if instance is None:
+        return None
+    found = instance_set(Box(ctx.root, quarantine=False), instance)
+    if found is None:
+        return None
+    return InstanceSet.model_validate(
+        _given(at=found.at, run_id=found.run_id, via=found.via, command=found.command)
+    )
+
+
 def _components(ctx: Context, passport: Passport | None) -> Components:
     """DM-231, DM-237: the components of the server as the box runs them."""
     machine_part = Machine(version=__version__)
@@ -400,6 +420,7 @@ def _components(ctx: Context, passport: Passport | None) -> Components:
             ref=passport.product.ref,
             kind="branch" if branch else "tag",
             instance=passport.instance,
+            instance_set=_instance_set(ctx, passport.instance),
             remote=_remote(
                 ctx,
                 root / "opt" / name / "git",
