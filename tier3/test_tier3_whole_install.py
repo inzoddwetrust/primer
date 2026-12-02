@@ -6633,15 +6633,28 @@ def test_probe_DM_242_reconnect_after_destroy_all(
     assert not Path("/opt/pridem/ops").exists()
     cursor = json.loads(Path("/opt/pridem/agent/cursor.json").read_text())
     runs = sorted(p.stem for p in Path("/opt/pridem/history").glob("*.json"))
-    assert cursor["through"] in runs and cursor["through"] < runs[-1]
-    newest = Verdict.model_validate_json(
-        Path(f"/opt/pridem/history/{runs[-1]}.json").read_text()
+    # FIX: install.sh runs `agent install` after `register --reconnect` -- its
+    # verdict is the newest; the reconnect's is the newest of `register`
+    register = next(
+        verdict
+        for verdict in (
+            Verdict.model_validate_json(
+                Path(f"/opt/pridem/history/{run}.json").read_text()
+            )
+            for run in reversed(runs)
+        )
+        if verdict.verb == "register"
     )
-    facts = {step.name: step.verify or {} for step in newest.steps}
+    facts = {step.name: step.verify or {} for step in register.steps}
     warnings.warn(f"DM-242 measure: {facts.get('register')}", stacklevel=1)
-    assert newest.verb == "register" and newest.result == "green"
+    assert register.result == "green"
     forgot = facts["register"]["forgot"]
     assert isinstance(forgot, dict) and forgot["copy"] is True and forgot["ops"] is True
+    # through the newest run before the reconnect; the agent, started anew, may
+    # have moved it on since -- never back
+    through = forgot["through"]
+    assert isinstance(through, str) and through in runs and through < register.run_id
+    assert cursor["through"] >= through
     # the owner's word 02.12: no key to the old repositories stays
     assert isinstance(forgot["keys"], list) and old_key.name in forgot["keys"]
     assert [p.name for p in Path("/opt/pridem/keys").iterdir()] == ["age.key"]
