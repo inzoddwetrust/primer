@@ -47,7 +47,8 @@ def _host(tmp: Path, sleep: Callable[[float], None], mp: pytest.MonkeyPatch) -> 
 def _key(tmp: Path, sleep: Callable[[float], None], mp: pytest.MonkeyPatch) -> Wait:
     """Changed by DM-111: the key's pauses are the policy's (``PAUSES_S``,
     growing), not a ``poll_s`` of the step."""
-    mp.setattr(keys, "has_access", lambda ctx, root, found: False)
+    # DM-247: a look of the key is ``look_access`` -- the outcome and the words
+    mp.setattr(keys, "look_access", lambda ctx, root, found: keys.Look(False))
     ticks = count()
     step = DeployKey(
         "git@github.com:o/r.git",

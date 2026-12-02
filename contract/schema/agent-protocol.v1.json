@@ -1442,6 +1442,77 @@
       "title": "Junit",
       "type": "object"
     },
+    "KeyAttemptNotice": {
+      "additionalProperties": false,
+      "description": "One look of a wait for a key (DM-247): what came back, how long to the\nnext look, what is left -- the time is the line's ``at``.",
+      "properties": {
+        "answer": {
+          "items": {
+            "maxLength": 300,
+            "type": "string"
+          },
+          "maxItems": 5,
+          "title": "Answer",
+          "type": "array"
+        },
+        "attempt": {
+          "minimum": 1,
+          "title": "Attempt",
+          "type": "integer"
+        },
+        "kind": {
+          "const": "key_attempt",
+          "title": "Kind",
+          "type": "string"
+        },
+        "left_s": {
+          "minimum": 0,
+          "title": "Left S",
+          "type": "number"
+        },
+        "next_s": {
+          "minimum": 0,
+          "title": "Next S",
+          "type": "number"
+        },
+        "repo": {
+          "minLength": 1,
+          "title": "Repo",
+          "type": "string"
+        },
+        "result": {
+          "enum": [
+            "access",
+            "refused"
+          ],
+          "title": "Result",
+          "type": "string"
+        },
+        "row": {
+          "minimum": 0,
+          "title": "Row",
+          "type": "integer"
+        },
+        "steady": {
+          "minimum": 1,
+          "title": "Steady",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "repo",
+        "attempt",
+        "result",
+        "answer",
+        "row",
+        "steady",
+        "next_s",
+        "left_s"
+      ],
+      "title": "KeyAttemptNotice",
+      "type": "object"
+    },
     "KeyNeededNotice": {
       "additionalProperties": false,
       "properties": {
@@ -1780,6 +1851,7 @@
         "notice": {
           "discriminator": {
             "mapping": {
+              "key_attempt": "#/$defs/KeyAttemptNotice",
               "key_needed": "#/$defs/KeyNeededNotice",
               "recipient_needed": "#/$defs/RecipientNeededNotice",
               "secrets_unread": "#/$defs/SecretsUnreadNotice"
@@ -1795,6 +1867,9 @@
             },
             {
               "$ref": "#/$defs/SecretsUnreadNotice"
+            },
+            {
+              "$ref": "#/$defs/KeyAttemptNotice"
             }
           ],
           "title": "Notice"

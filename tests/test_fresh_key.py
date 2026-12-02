@@ -21,6 +21,7 @@ from test_steps_keys import ADDRESS, keygen, lsremote, run
 from pridem.events import (
     Code,
     ConsoleSink,
+    KeyAttempt,
     KeyNeeded,
     LogLine,
     Secrets,
@@ -38,6 +39,7 @@ from pridem.steps.keys import (
     STEADY_PAUSE_S,
     DeployKey,
     FreshKeys,
+    Look,
     wait_for_access,
 )
 from pridem.steps.sources import remote_target
@@ -60,7 +62,7 @@ def test_steady_access_is_three_looks_in_a_row_fifteen_seconds_apart() -> None:
     slept: list[float] = []
     given = iter([True, False, True, True, True])
     assert wait_for_access(
-        context_of(), lambda: next(given), 1e9, lambda: 0.0, slept.append
+        context_of(), lambda: Look(next(given)), 1e9, lambda: 0.0, slept.append, ADDRESS
     )
     assert slept == [STEADY_PAUSE_S, PAUSES_S[0], STEADY_PAUSE_S, STEADY_PAUSE_S]
     assert STEADY_PAUSE_S == 15.0
@@ -72,7 +74,12 @@ def test_pauses_grow_and_never_are_none() -> None:
     slept: list[float] = []
     ticks = count()
     assert not wait_for_access(
-        context_of(), lambda: False, 5.0, lambda: float(next(ticks)), slept.append
+        context_of(),
+        lambda: Look(False),
+        5.0,
+        lambda: float(next(ticks)),
+        slept.append,
+        ADDRESS,
     )
     assert slept == [10.0, 30.0, 60.0, 60.0, 60.0]
     assert all(pause > 0 for pause in slept)
@@ -139,7 +146,7 @@ def test_a_fresh_key_refused_by_the_next_command_waits_and_tries_again(
     """``fetch`` refused with ``Permission denied (publickey)``, the key minted
     in this run: the key's block again (``again``), the wait, the command again
     -- green. The pair: a key of an earlier run -- the refusal as it is."""
-    monkeypatch.setattr(keys, "has_access", lambda ctx, root, found: True)
+    monkeypatch.setattr(keys, "look_access", lambda ctx, root, found: Look(True))
     found = repo(ADDRESS)
     fresh = FreshKeys(tmp_path, clock=lambda: 0.0, sleep=lambda _: None)
     fresh.minted(found, "ssh-ed25519 AAAA", 1800.0)
@@ -154,7 +161,8 @@ def test_a_fresh_key_refused_by_the_next_command_waits_and_tries_again(
         return "fetched"
 
     assert fresh.retried(ctx, found, fetch) == "fetched"
-    [notice] = notices
+    # DM-247: the key's block, then a key_attempt for each look of the wait
+    [notice] = [n for n in notices if not isinstance(n, KeyAttempt)]
     assert isinstance(notice, KeyNeeded) and notice.again
     other = repo("git@github.com:acme/old.git")
     calls = iter([_refused(), None])
@@ -167,7 +175,7 @@ def test_the_deadline_is_the_keys_own_for_every_command(
 ) -> None:
     """The key's deadline is shared by the step and every command after it:
     a refusal after it is the failure as it is -- no new half an hour."""
-    monkeypatch.setattr(keys, "has_access", lambda ctx, root, found: True)
+    monkeypatch.setattr(keys, "look_access", lambda ctx, root, found: Look(True))
     found = repo(ADDRESS)
     fresh = FreshKeys(tmp_path, clock=lambda: 2000.0, sleep=lambda _: None)
     fresh.minted(found, "ssh-ed25519 AAAA", 1800.0)
@@ -197,7 +205,7 @@ def test_ls_remote_of_a_fresh_key_goes_through_the_wait(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``remote_target`` -- ``check`` of the fetch steps -- as ``fetch``."""
-    monkeypatch.setattr(keys, "has_access", lambda ctx, root, found: True)
+    monkeypatch.setattr(keys, "look_access", lambda ctx, root, found: Look(True))
     found = repo(ADDRESS)
     fresh = FreshKeys(tmp_path, clock=lambda: 0.0, sleep=lambda _: None)
     fresh.minted(found, "ssh-ed25519 AAAA", 1800.0)
@@ -273,11 +281,11 @@ def test_a_refusal_before_the_deadline_waits_only_up_to_it(
     half an hour after the refusal."""
     looks: list[int] = []
 
-    def refused(ctx: StepContext, root: Path, found: object) -> bool:
+    def refused(ctx: StepContext, root: Path, found: object) -> Look:
         looks.append(1)
-        return False
+        return Look(False)
 
-    monkeypatch.setattr(keys, "has_access", refused)
+    monkeypatch.setattr(keys, "look_access", refused)
     found = repo(ADDRESS)
     ticks = count(1700.0, 10.0)
     fresh = FreshKeys(tmp_path, clock=lambda: next(ticks), sleep=lambda _: None)

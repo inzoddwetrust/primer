@@ -27,6 +27,7 @@ from pridem.events import (
     Code,
     ConsoleSink,
     Json,
+    KeyAttempt,
     KeyNeeded,
     RecipientNeeded,
     Secrets,
@@ -365,9 +366,13 @@ def test_the_key_step_hands_the_console_its_block(tmp_path: Path) -> None:
             ).run()
 
     got: list[object] = []
-    clock = iter([0.0, 1.0, 2.0, 3.0])
+    clock = count()  # DM-247: every look reads the clock -- what is left
     step = DeployKey(
-        ADDRESS, tmp_path, wait_s=100, clock=lambda: next(clock), sleep=lambda s: None
+        ADDRESS,
+        tmp_path,
+        wait_s=100,
+        clock=lambda: float(next(clock)),
+        sleep=lambda s: None,
     )
     plan(
         step,
@@ -381,7 +386,16 @@ def test_the_key_step_hands_the_console_its_block(tmp_path: Path) -> None:
         ],
         got,
     )
-    assert got == [
+    # DM-247: each look of the wait is a key_attempt -- the journal's, not the
+    # console's block
+    attempts = [n for n in got if isinstance(n, KeyAttempt)]
+    assert [(a.attempt, a.result) for a in attempts] == [
+        (1, "refused"),
+        (2, "access"),
+        (3, "access"),
+        (4, "access"),
+    ]
+    assert [n for n in got if not isinstance(n, KeyAttempt)] == [
         KeyNeeded(
             repo=ADDRESS,
             key=PUBLIC.strip(),

@@ -527,7 +527,31 @@ class SecretsUnread:
     why: Literal["minted", "env", "primer-yaml"]
 
 
-Notice = KeyNeeded | RecipientNeeded | SecretsUnread
+@dataclass(frozen=True)
+class KeyAttempt:
+    """One look of a step that waits for a key (DM-247): the journal -- and
+    the Panel by it -- sees the wait go; the console does not draw it, its
+    live line waits already. The time is the journal line's."""
+
+    repo: str
+    """The repository's address."""
+    attempt: int
+    """The look's number in this wait, from 1."""
+    result: Literal["access", "refused"]
+    answer: tuple[str, ...]
+    """What GitHub said to a refusal -- its lines of stderr, the last few,
+    each cut; none to an access."""
+    row: int
+    """Looks with access in a row, this one included."""
+    steady: int
+    """How many in a row the key needs."""
+    next_s: float
+    """The pause before the next look; ``0`` -- the wait is over."""
+    left_s: float
+    """What is left of the wait."""
+
+
+Notice = KeyNeeded | RecipientNeeded | SecretsUnread | KeyAttempt
 """What a step or a run tells a person -- a key to add (DM-107), secrets not
 read (DM-183): the console shows it, the journal writes it as a ``notice``
 line (DM-137)."""
@@ -641,6 +665,8 @@ class ConsoleSink:
 
     def notice(self, notice: Notice) -> None:
         """A key to add: the block, then the live line waits for it."""
+        if isinstance(notice, KeyAttempt):
+            return  # the journal's, and the Panel's: the live line waits (DM-247)
         if isinstance(notice, RecipientNeeded):
             self._recipient(notice)
             return

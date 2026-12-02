@@ -81,6 +81,7 @@ from pridem.events import (
     Event,
     Incomplete,
     Json,
+    KeyAttempt,
     KeyNeeded,
     LogLine,
     Notice,
@@ -135,7 +136,13 @@ class RunFinished:
 
 
 JournalEvent = (
-    StepStarted | StepFinished | LogLine | KeyNeeded | RecipientNeeded | SecretsUnread
+    StepStarted
+    | StepFinished
+    | LogLine
+    | KeyNeeded
+    | RecipientNeeded
+    | SecretsUnread
+    | KeyAttempt
 )
 
 
@@ -351,6 +358,12 @@ class LogLineLine(Strict):
     continued: bool = False
 
 
+ANSWER_LINES = 5
+"""The most lines of a refusal a ``key_attempt`` keeps: the last ones."""
+ANSWER_LINE = 300
+"""The longest line of it, in characters: a longer one is cut."""
+
+
 class KeyNeededNotice(Strict):
     kind: Literal["key_needed"]
     repo: Text
@@ -360,6 +373,23 @@ class KeyNeededNotice(Strict):
     why: str | None = Field(default=None, exclude_if=_absent)
     wait_s: float
     again: bool
+
+
+class KeyAttemptNotice(Strict):
+    """One look of a wait for a key (DM-247): what came back, how long to the
+    next look, what is left -- the time is the line's ``at``."""
+
+    kind: Literal["key_attempt"]
+    repo: Text
+    attempt: Annotated[int, Field(ge=1)]
+    result: Literal["access", "refused"]
+    answer: list[Annotated[str, Field(max_length=ANSWER_LINE)]] = Field(
+        max_length=ANSWER_LINES
+    )
+    row: Annotated[int, Field(ge=0)]
+    steady: Annotated[int, Field(ge=1)]
+    next_s: Annotated[float, Field(ge=0)]
+    left_s: Annotated[float, Field(ge=0)]
 
 
 class RecipientNeededNotice(Strict):
@@ -381,7 +411,10 @@ class NoticeLine(Strict):
     seq: Seq
     at: At
     notice: Annotated[
-        KeyNeededNotice | RecipientNeededNotice | SecretsUnreadNotice,
+        KeyNeededNotice
+        | RecipientNeededNotice
+        | SecretsUnreadNotice
+        | KeyAttemptNotice,
         Field(discriminator="kind"),
     ]
 
@@ -501,6 +534,23 @@ def _event_line(event: JournalEvent, secrets: Secrets) -> dict[str, Json]:
                 )
             ),
         }
+    elif isinstance(event, KeyAttempt):
+        raw = {
+            "event": "notice",
+            "notice": secrets.value(
+                {
+                    "kind": "key_attempt",
+                    "repo": event.repo,
+                    "attempt": event.attempt,
+                    "result": event.result,
+                    "answer": list[Json](event.answer),
+                    "row": event.row,
+                    "steady": event.steady,
+                    "next_s": event.next_s,
+                    "left_s": event.left_s,
+                }
+            ),
+        }
     elif isinstance(event, SecretsUnread):
         raw = {
             "event": "notice",
@@ -556,6 +606,17 @@ def _event(
         found = line.notice
         if isinstance(found, SecretsUnreadNotice):
             return SecretsUnread(found.stack, found.why)
+        if isinstance(found, KeyAttemptNotice):
+            return KeyAttempt(
+                found.repo,
+                found.attempt,
+                found.result,
+                tuple(found.answer),
+                found.row,
+                found.steady,
+                found.next_s,
+                found.left_s,
+            )
         if isinstance(found, KeyNeededNotice):
             return KeyNeeded(
                 found.repo,

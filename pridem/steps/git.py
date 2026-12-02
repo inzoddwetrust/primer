@@ -181,19 +181,24 @@ def run_git(
     timeout: float = 600,
     env: Mapping[str, str] | None = None,
     stderr: list[str] | None = None,
+    journal_stdout: bool = True,
 ) -> tuple[int, list[str]]:
     """``git <args>`` with the machine's environment; its stdout lines.
 
     Pieces of a long line (``continued``) are joined back, so a file read with
     ``git show`` comes back whole. ``stderr``, when given, gets the lines of
-    stderr too, as they come (pieces not joined).
+    stderr too, as they come (pieces not joined). ``journal_stdout`` false --
+    stdout goes to the caller alone, not to the journal and the console: the
+    caller writes what it made of it (DM-247: ``ls-remote --heads`` is
+    hundreds of branches).
     """
     lines: list[str] = []
     joining = False
 
     def keep(stream: Stream, line: str, cut: bool) -> None:
         nonlocal joining
-        ctx.on_line(stream, line, cut)
+        if journal_stdout or stream is not Stream.STDOUT:
+            ctx.on_line(stream, line, cut)
         if stream is not Stream.STDOUT:
             if stderr is not None:
                 stderr.append(line)

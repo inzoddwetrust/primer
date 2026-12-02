@@ -40,6 +40,13 @@ its repository (``ls-remote``, ``fetch``) is the key's block again and a wait
 again up to that same end, then the command again -- never a red step while
 the key's half hour lasts.
 
+Every look of a wait is a ``key_attempt`` of the journal (DM-247) -- its
+number, access or refused and GitHub's words to a refusal (the last lines of
+stderr, cut), the row, the pause before the next look, what is left -- and the
+Panel sees the wait go by the journal. A look writes no branch of the
+repository: ``ls-remote --heads`` prints hundreds; one line of the machine
+says the outcome.
+
 A key is fresh until a run has seen it work steadily, not until the run that
 minted it ends: a run cut while it waited (Ctrl-C, a closed terminal) leaves
 the key in place, and to the next run GitHub may answer once and refuse the
@@ -55,12 +62,14 @@ no mark: it waits only in the run that minted it (DM-63 FIX).
 import re
 import time
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
 
-from pridem.events import Json, KeyNeeded
+from pridem.events import Json, KeyAttempt, KeyNeeded
 from pridem.files import atomic_write, commit_set, fsync_dir, private_dir, temp_of
 from pridem.runner import CommandFailed, Stream
+from pridem.state import ANSWER_LINE, ANSWER_LINES
 from pridem.steps.base import (
     CheckResult,
     LeftUndone,
@@ -235,24 +244,57 @@ there through a key (DM-190, E4): the key's own step and every step of
 sources -- ``by_key`` waits for a fresh key in each."""
 
 
-def has_access(ctx: StepContext, root: Path, found: Repo) -> bool:
-    """``git ls-remote`` answers: the key works (read access is enough);
-    ``False`` -- the server refused it. ssh's own failure (``SSH_OWN``) is
-    ``unreachable``: the server never saw the key."""
+@dataclass(frozen=True)
+class Look:
+    """One look at a repository by its key: whether the key works and what
+    the server said to a refusal -- its lines of stderr, the last
+    ``ANSWER_LINES``, each cut to ``ANSWER_LINE`` (DM-247)."""
+
+    ok: bool
+    answer: tuple[str, ...] = ()
+
+
+def _said(errors: list[str]) -> tuple[str, ...]:
+    lines = [line.rstrip() for line in errors if line.strip()][-ANSWER_LINES:]
+    return tuple(
+        line if len(line) <= ANSWER_LINE else line[: ANSWER_LINE - 1] + "…"
+        for line in lines
+    )
+
+
+def look_access(ctx: StepContext, root: Path, found: Repo) -> Look:
+    """``git ls-remote`` answers: the key works (read access is enough); else
+    the server refused it and said why. ssh's own failure (``SSH_OWN``) is
+    ``unreachable``: the server never saw the key.
+
+    The branches ``ls-remote`` prints go to no journal: one line of the
+    machine says the outcome (DM-247) -- ``access to <repo>: <n> branches``,
+    or ``no access to <repo>`` with the server's lines of stderr above it."""
     errors: list[str] = []
-    code, _ = run_git(
+    code, branches = run_git(
         ctx,
         root,
         ["ls-remote", "--heads", found.url()],
         expect=(0, 128),
         stderr=errors,
+        journal_stdout=False,
     )
     if code != 0 and any(HOST_KEY in line for line in errors):
         # not a key to wait for: refused at once, never 1800 s under the lock
         raise StepFailed("host-key-mismatch", {"repo": found.address})
     if code != 0 and any(line.startswith(SSH_OWN) for line in errors):
         raise StepFailed("unreachable", {"repo": found.address})
-    return code == 0
+    if code == 0:
+        said = f"access to {found.address}: {len(branches)} branches"
+        ctx.on_line(Stream.STDOUT, said, False)
+        return Look(True)
+    ctx.on_line(Stream.STDOUT, f"no access to {found.address}", False)
+    return Look(False, _said(errors))
+
+
+def has_access(ctx: StepContext, root: Path, found: Repo) -> bool:
+    """``look_access`` answered: the key works."""
+    return look_access(ctx, root, found).ok
 
 
 GITHUB = re.compile(
@@ -263,28 +305,48 @@ GITHUB = re.compile(
 
 def wait_for_access(
     ctx: StepContext,
-    access: Callable[[], bool],
+    look: Callable[[], Look],
     deadline: float,
     clock: Callable[[], float],
     sleep: Callable[[float], None] | None,
+    repo: str,
 ) -> bool:
-    """Until ``access`` answers ``STEADY`` times in a row, ``STEADY_PAUSE_S``
+    """Until ``look`` answers ``STEADY`` times in a row, ``STEADY_PAUSE_S``
     apart -- ``True``; ``False`` at ``deadline``. A refusal starts the row
     again and pauses as ``PAUSES_S`` say, growing: one policy for the step of
     the key and for every command that goes to its repository (DM-111). A
-    signal ends the wait."""
+    signal ends the wait. Every look is a ``key_attempt`` of the journal --
+    its outcome, what the server said, the pause before the next, what is left
+    (DM-247): the Panel sees the wait go."""
     pauses = iter(PAUSES_S)
     row = 0
+    attempt = 0
     while True:
-        if access():
+        seen = look()
+        attempt += 1
+        if seen.ok:
             row += 1
-            if row >= STEADY:
-                return True
-            pause = STEADY_PAUSE_S
+            pause = 0.0 if row >= STEADY else STEADY_PAUSE_S
         else:
             row = 0
             pause = next(pauses, PAUSES_S[-1])
-        if clock() >= deadline:
+        left = max(deadline - clock(), 0.0)
+        over = (seen.ok and row >= STEADY) or left <= 0
+        ctx.notice(
+            KeyAttempt(
+                repo=repo,
+                attempt=attempt,
+                result="access" if seen.ok else "refused",
+                answer=seen.answer,
+                row=row,
+                steady=STEADY,
+                next_s=0.0 if over else float(pause),
+                left_s=left,
+            )
+        )
+        if seen.ok and row >= STEADY:
+            return True
+        if left <= 0:
             return False
         ctx.interrupt.check()
         # None -- the interrupt's own sleep: a signal ends it in a slice (E6)
@@ -356,10 +418,11 @@ class FreshKeys:
                 )
                 if not wait_for_access(
                     ctx,
-                    lambda: has_access(ctx, self.root, found),
+                    lambda: look_access(ctx, self.root, found),
                     deadline,
                     self.clock,
                     self.sleep,
+                    found.address,
                 ):
                     raise
 
@@ -466,9 +529,12 @@ class DeployKey(Step):
     """The key must be allowed to write (the console's words, DM-107)."""
     why_write: ClassVar[str | None] = None
 
-    def _access(self, ctx: StepContext) -> bool:
+    def _look(self, ctx: StepContext) -> Look:
         """The key works for what it is for: read, ``git ls-remote``."""
-        return has_access(ctx, self.root, self.repo)
+        return look_access(ctx, self.root, self.repo)
+
+    def _access(self, ctx: StepContext) -> bool:
+        return self._look(ctx).ok
 
     @property
     def _title(self) -> str:
@@ -501,7 +567,12 @@ class DeployKey(Step):
         # the key works only when it works a few times in a row (DM-111);
         # a signal ends the wait (DM-45)
         if not wait_for_access(
-            ctx, lambda: self._access(ctx), deadline, self.clock, self.sleep
+            ctx,
+            lambda: self._look(ctx),
+            deadline,
+            self.clock,
+            self.sleep,
+            self.repo.address,
         ):
             raise StepFailed(
                 "no-access",
@@ -571,9 +642,9 @@ WRITE_CHECK = "refs/pridem/write-check"
 own, so the answer never depends on the branch or the commit."""
 
 
-def has_write_access(
+def look_write_access(
     ctx: StepContext, root: Path, found: Repo, git_dir: Path, commit: str
-) -> bool:
+) -> Look:
     """``git push --dry-run`` of ``commit`` to ``WRITE_CHECK`` through the
     write key's alias answers 0: the key may write; anything else -- refused.
     Nothing is written: a dry run sends no object and moves no ref. ssh's own
@@ -618,7 +689,14 @@ def has_write_access(
         raise StepFailed("host-key-mismatch", {"repo": found.address})
     if code != 0 and any(line.startswith(SSH_OWN) for line in errors):
         raise StepFailed("unreachable", {"repo": found.address})
-    return code == 0
+    return Look(True) if code == 0 else Look(False, _said(errors))
+
+
+def has_write_access(
+    ctx: StepContext, root: Path, found: Repo, git_dir: Path, commit: str
+) -> bool:
+    """``look_write_access`` answered: the key may write."""
+    return look_write_access(ctx, root, found, git_dir, commit).ok
 
 
 class WriteKey(LeftUndone, DeployKey):
@@ -672,8 +750,8 @@ class WriteKey(LeftUndone, DeployKey):
         self.git_dir = git_dir
         self.commit = commit
 
-    def _access(self, ctx: StepContext) -> bool:
-        return has_write_access(ctx, self.root, self.repo, self.git_dir, self.commit)
+    def _look(self, ctx: StepContext) -> Look:
+        return look_write_access(ctx, self.root, self.repo, self.git_dir, self.commit)
 
     @property
     def _title(self) -> str:
