@@ -6593,7 +6593,8 @@ def test_probe_DM_242_reconnect_after_destroy_all(
     A product on it: refused before any request -- the registration as it was.
     After ``destroy --all``: the box registers by the new token, the old
     connection forgotten (the passport's copy, the ops repository of a box of
-    ``--ops``, the agent's cursor ``through`` the old runs) and the agent
+    ``--ops``, every key of access to a repository but the age key, the
+    agent's cursor ``through`` the old runs) and the agent
     started again on the new registration -- its heartbeat reaches the Panel.
 
     Measured into the run's journal (par0 14.3): the fact of ``register``."""
@@ -6614,6 +6615,9 @@ def test_probe_DM_242_reconnect_after_destroy_all(
     ops = Path("/opt/pridem/ops/git")  # the trace of a box of --ops, planted
     ops.mkdir(parents=True)
     (ops / "HEAD").write_text("ref: refs/heads/main\n")
+    old_key = Path("/opt/pridem/keys/github.com-old-product")  # planted too
+    old_key.write_text("a deploy key of the old product\n")
+    old_key.chmod(0o600)
     beats = len(handler.beats)
 
     code, screen, refusal = _first_contact(
@@ -6638,6 +6642,9 @@ def test_probe_DM_242_reconnect_after_destroy_all(
     assert newest.verb == "register" and newest.result == "green"
     forgot = facts["register"]["forgot"]
     assert isinstance(forgot, dict) and forgot["copy"] is True and forgot["ops"] is True
+    # the owner's word 02.12: no key to the old repositories stays
+    assert isinstance(forgot["keys"], list) and old_key.name in forgot["keys"]
+    assert [p.name for p in Path("/opt/pridem/keys").iterdir()] == ["age.key"]
     assert _unit_says("ActiveState") == "active"
     _beats_after(handler, beats)
 

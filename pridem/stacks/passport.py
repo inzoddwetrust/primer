@@ -4,8 +4,9 @@ A passport is checked in two layers, as ``primer.yaml`` is. Field layer: the
 models, strict and closed, plus the names rule 1 forbids (``minted``, the
 composition, derived values), reported with their rule wherever the passport
 would hold them, rule 9 (a package is pinned to an exact version), rule 12
-(every value of ``asked`` and ``policies.tls`` is at least 16 characters), rule
-14 (``params`` is plain strings by stack) and rule 15 (domains are lowercase). Rule
+(every value of ``asked`` and ``policies.tls`` is not ``SECRET``, the
+placeholder, DM-244, and is at least 16 characters), rule 14 (``params`` is
+plain strings by stack) and rule 15 (domains are lowercase). Rule
 layer, only when the field layer is clean: rule 4 (``product.ref`` by role),
 rule 5 (``policies.tls`` exactly when ``ssl: provided``), rule 10
 (``server.expires_at`` exactly on ``preview``); each collects every violation.
@@ -20,6 +21,10 @@ list is the product's and the default one of it is ``seams_check``'s.
 Values of ``asked`` and ``tls`` are secrets: they are ``SecretStr`` in the
 model, no message quotes them, and ``ContractError`` is raised outside
 ``except`` so no traceback prints pydantic's error with its input.
+
+``template_problems`` checks a passport as the Panel gets it (DM-244): every
+rule but the values of ``asked`` -- the Panel asks each of its keys -- and
+gives their paths.
 
 ``python -m pridem.stacks.passport --export`` writes the JSON Schema of the
 passport to ``contract/schema/``.
@@ -108,7 +113,19 @@ RULES = {
         f"a secret of the passport (asked, policies.tls) is at least "
         f"{SECRET_MIN_LENGTH} characters",
     ),
+    "R12.secret-placeholder": (
+        12,
+        "a secret of the passport is SECRET, the placeholder: the Panel asks its "
+        "value when the passport is dropped in, never the file",
+    ),
 }
+
+PLACEHOLDER = "SECRET"
+"""The placeholder of a secret in a passport (DM-244): the value of no secret.
+The Panel asks every key of ``asked`` and takes no value of it from the file;
+the machine refuses a passport that still carries it (``R12.secret-
+placeholder``), before the rule of length -- the placeholder never reaches a
+box as a value."""
 
 
 LOADER_TEXTS: dict[str, str] = {
@@ -244,6 +261,18 @@ def _options(value: list[str]) -> list[str]:
     return value
 
 
+def _not_placeholder(value: SecretStr) -> SecretStr:
+    """DM-244: ``SECRET`` is the placeholder of a secret, never its value; the
+    message names the rule, never the value."""
+    if value.get_secret_value() == PLACEHOLDER:
+        raise PydanticCustomError(
+            "R12.secret-placeholder",
+            "{message}",
+            {"message": rule_message("R12.secret-placeholder", "the placeholder")},
+        )
+    return value
+
+
 def _secret_length(value: SecretStr) -> SecretStr:
     """Rule 12; the message names the rule only, never the value or its length."""
     if len(value.get_secret_value()) < SECRET_MIN_LENGTH:
@@ -280,6 +309,7 @@ _SECRET_SCHEMA = Field(json_schema_extra={"minLength": SECRET_MIN_LENGTH})
 AskedValue = Annotated[
     SecretStr,
     AfterValidator(_not_empty_secret),
+    AfterValidator(_not_placeholder),
     AfterValidator(_secret_length),
     _SECRET_SCHEMA,
 ]
@@ -311,12 +341,14 @@ class Access(Strict):
 class Tls(Strict):
     cert: Annotated[
         SecretStr,
+        AfterValidator(_not_placeholder),
         AfterValidator(_secret_length),
         AfterValidator(_pem("CERTIFICATE")),
         _SECRET_SCHEMA,
     ]
     key: Annotated[
         SecretStr,
+        AfterValidator(_not_placeholder),
         AfterValidator(_secret_length),
         AfterValidator(_pem("PRIVATE KEY")),
         _SECRET_SCHEMA,
@@ -580,6 +612,51 @@ def load_passport(file: Path) -> Passport:
     if problems or passport is None:
         raise ContractError(file, problems)
     return passport
+
+
+STAND_IN = "x" * SECRET_MIN_LENGTH
+"""What a value of ``asked`` is taken as when a passport is checked as the
+Panel gets it (``template_problems``): any value, the placeholder included."""
+
+
+def template_problems(data: dict[str, object]) -> tuple[list[str], list[Problem]]:
+    """A passport as it is dropped into the Panel (DM-244): every rule of
+    ``load_passport`` but the values of ``asked`` -- the Panel asks each of its
+    keys and takes no value from the file. The keys of ``asked`` are checked
+    where they stand (``asked.<stack>.<key>``, names of their form,
+    ``minted`` not among them); every other part, ``policies.tls`` with its
+    placeholder rule included, as on a box.
+
+    Returns the paths of ``asked`` -- ``asked.<stack>.<key>``, in the order of
+    the file -- and the problems; with a problem the paths are none."""
+    asked = data.get("asked")
+    stood = dict(data)
+    if isinstance(asked, Mapping):
+        stood["asked"] = {
+            stack: (
+                dict.fromkeys(answers, STAND_IN)
+                if isinstance(answers, Mapping)
+                else answers
+            )
+            for stack, answers in asked.items()
+        }
+    passport, problems = _check(stood)
+    if problems or passport is None:
+        return [], problems
+    paths = [
+        f"asked.{stack}.{key}"
+        for stack, answers in passport.asked.items()
+        for key in answers
+    ]
+    return paths, []
+
+
+def load_passport_template(file: Path) -> list[str]:
+    """``template_problems`` of a file; ``ContractError`` with every problem."""
+    paths, problems = template_problems(load_yaml_mapping(file))
+    if problems:
+        raise ContractError(file, problems)
+    return paths
 
 
 PASSPORT_SCHEMA = "passport.v1.json"

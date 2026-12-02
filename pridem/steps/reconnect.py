@@ -14,6 +14,12 @@ Panel has said 201 to the new token (``forget``), in this order:
 - ``/opt/pridem/ops``, the ops repository of a box connected by ``--ops``
   before DM-241: no source of a passport any more, other servers' passports in
   it;
+- every key of access to a repository -- ``keys/*`` but ``keys/age.key``: the
+  deploy keys of the old product, ``ops_key`` of a box of ``--ops``, their
+  blocks of ``ssh_config`` (the file goes whole) and the hosts kept for them
+  (the owner's word 02.12: a server of a new purpose keeps no key to the old
+  one's repositories). A new install mints the keys it needs anew and draws
+  their blocks; the fact names what went, never what was in it;
 - ``agent/cursor.json``: ``through`` the newest run of ``history/`` -- the
   runs of the old server are not the new one's to send; this run's own
   verdict, written after, goes to the new Panel. Written under ``agent.lock``
@@ -22,9 +28,8 @@ Panel has said 201 to the new token (``forget``), in this order:
 The registration itself is replaced last, by ``register``.
 
 What stays: the box's key (a failed reconnect would leave the old connection
-standing; the Panel gets the same public half anew), its age key, the deploy
-keys of the old product (in ``keys/``, not in the way: said in the report of
-DM-242), ``history/`` and ``journal/``.
+standing; the Panel gets the same public half anew), its age key,
+``history/`` and ``journal/``.
 
 A box with a product on it is not reconnected (``product``): ``destroy --all``
 first -- the facts on the disk ``destroy --all`` takes off: ``state.json``,
@@ -47,7 +52,8 @@ from pridem.steps.agent_service import UNIT, unit_state
 from pridem.steps.base import StepContext, StepFailed
 from pridem.steps.compose import out
 from pridem.steps.destroy import KEPT
-from pridem.steps.passport import BOX_HOME, PASSPORT_COPY
+from pridem.steps.git import KEYS
+from pridem.steps.passport import AGE_KEY, BOX_HOME, PASSPORT_COPY
 from pridem.steps.sources import marked
 
 OPS = BOX_HOME / "ops"
@@ -88,9 +94,16 @@ def forget(ctx: StepContext, fs_root: Path) -> dict[str, Json]:
                 cursor_path(home).unlink(missing_ok=True)
     except AgentRunning:
         raise StepFailed("agent-running") from None
+    keys = fs_root / KEYS
+    doomed = (
+        sorted(p for p in keys.iterdir() if p.name != AGE_KEY.name)
+        if keys.is_dir() and not keys.is_symlink()
+        else []
+    )
     return {
         "agent": agent or "absent",
         "copy": _gone(fs_root / PASSPORT_COPY),
         "ops": _gone(fs_root / OPS),
+        "keys": [path.name for path in doomed if _gone(path)],
         **({"through": runs[-1]} if runs else {}),
     }

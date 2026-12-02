@@ -25,6 +25,7 @@ from pridem import identity
 from pridem.identity import Cursor, agent_lock, read_cursor, write_cursor
 from pridem.runner import FakeCall, Stream
 from pridem.steps.agent_service import UNIT
+from pridem.steps.git import KEYS
 from pridem.steps.identity import Register
 from pridem.steps.passport import AGE_KEY, PASSPORT_COPY
 
@@ -60,7 +61,26 @@ def _connected(fs_root: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     ops = home / "ops" / "git"
     ops.mkdir(parents=True)
     (ops / "HEAD").write_text("ref: refs/heads/main\n")
+    keys = fs_root / KEYS  # the age key is there: the registration minted it
+    for name in OLD_KEYS:
+        (keys / name).write_text(f"{name} -- a key of the old product\n")
+    (keys / "ssh_config").write_text(
+        "".join(
+            f"Host {alias}\n  HostName github.com\n  IdentityFile {keys / alias}\n"
+            for alias in ("github.com-aivis-one-velo", "github.com-acme-ops")
+        )
+    )
+    (keys / "known_hosts.github").write_text("github.com ssh-ed25519 AAAA\n")
     return home
+
+
+OLD_KEYS = (
+    "github.com-aivis-one-velo",
+    "github.com-aivis-one-velo.pub",
+    "github.com-acme-ops",  # ops_key of a box of --ops
+    "github.com-acme-ops.pub",
+)
+"""The deploy keys of the old product and the ops repository's key."""
 
 
 def _newest_before(home: Path) -> str:
@@ -77,9 +97,10 @@ def test_probe_DM_242_reconnect_forgets_the_old_connection(
 ) -> None:
     """The new token registers the box; at the Panel's 201 the old
     connection goes -- the running agent stopped, the passport's copy and the
-    ops repository removed, the cursor ``through`` the newest run before --
-    and the new registration takes the old one's place. The box's key and its
-    age key stay."""
+    ops repository removed, every key of access to a repository and its block
+    of ``ssh_config`` removed (the owner's word 02.12), the cursor ``through``
+    the newest run before -- and the new registration takes the old one's
+    place. The box's key and its age key stay."""
     home = _connected(tmp_path, monkeypatch)
     key = identity.key_path(home).read_bytes()
     age = (tmp_path / AGE_KEY).read_bytes()
@@ -104,8 +125,11 @@ def test_probe_DM_242_reconnect_forgets_the_old_connection(
         "agent": "active",
         "copy": True,
         "ops": True,
+        "keys": sorted([*OLD_KEYS, "known_hosts.github", "ssh_config"]),
         "through": through,
     }
+    assert sorted(p.name for p in (tmp_path / KEYS).iterdir()) == ["age.key"]
+    assert "a key of the old product" not in ran.out  # names only, no text
     assert not (tmp_path / PASSPORT_COPY).exists()
     assert not (home / "ops").exists()
     assert read_cursor(home) == Cursor(through=through)
@@ -162,6 +186,7 @@ def test_probe_DM_242_an_old_registration_without_age_key_reconnects(
         "agent": "inactive",
         "copy": False,
         "ops": False,
+        "keys": [],  # the age key, just minted, stays
     }
 
 

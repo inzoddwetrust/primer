@@ -95,7 +95,7 @@ from pridem.identity import (
 from pridem.protocol import PassportDelivery, Refusal
 from pridem.runner import OnLine, Stream
 from pridem.stacks.loader import ContractError, load_yaml_mapping, render_path
-from pridem.stacks.passport import PASSPORT, Passport, load_passport
+from pridem.stacks.passport import PASSPORT, PLACEHOLDER, Passport, load_passport
 from pridem.state import BoxState
 from pridem.steps.base import (
     CheckResult,
@@ -549,6 +549,10 @@ class FetchPassport(Step):
         ),
         "missing-panel": "the passport lacks {fields}: fill them in the Panel",
         "no-answer": "no answer for {field}",
+        "secret-placeholder": (
+            "the answer for {field} is SECRET, the placeholder of a secret, not "
+            "its value"
+        ),
         "copy-mode": "the passport copy {path} is {mode}, not 0o600",
         "key-unreadable": "the age key {path} cannot be read as an age key",
         "box-key": "the box's key cannot be used ({cause})",
@@ -741,6 +745,8 @@ class FetchPassport(Step):
             answer = self.ask(render_path(leaf), schema)
             if not answer:
                 raise StepFailed("no-answer", {"field": render_path(leaf)})
+            if answer == PLACEHOLDER:  # DM-244: the placeholder is no value
+                raise StepFailed("secret-placeholder", {"field": render_path(leaf)})
             _put(data, leaf, _answer(answer, schema))
         return data, False
 

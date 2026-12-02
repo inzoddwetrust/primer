@@ -84,7 +84,7 @@ from pridem.stacks.env import (
     write_private,
 )
 from pridem.stacks.options import LITERAL, off_keys, switched_on
-from pridem.stacks.passport import Passport
+from pridem.stacks.passport import PLACEHOLDER, Passport
 from pridem.stacks.schema import Derived, Minted, Product, Service
 from pridem.stacks.schema import Passport as FromPassport
 from pridem.stacks.seams import (
@@ -329,6 +329,10 @@ class RenderEnv(Step):
             "terminal to be asked"
         ),
         "no-answer": "no answer for {field}",
+        "secret-placeholder": (
+            "the answer for {field} is SECRET, the placeholder of a secret, not "
+            "its value"
+        ),
         "invalid": "the answer is rejected: {problems}",
         "minted-mode": "{path} is {mode}, not 0o600; it is left as it is",
         "minted-length": (
@@ -540,6 +544,8 @@ class RenderEnv(Step):
             answer = self.ask(field, schema_at(path))
             if not answer:
                 raise StepFailed("no-answer", {"field": field})
+            if answer == PLACEHOLDER:  # DM-244: the placeholder is no value
+                raise StepFailed("secret-placeholder", {"field": field})
             _put(data, path, answer)
         passport = rewrite_copy(self.root, data)  # the model checks every answer
         self.secrets.add(passport_secrets(passport))
