@@ -106,13 +106,35 @@ def test_a_registration_refused_is_a_refusal_with_no_service(tmp_path: Path) -> 
 
 
 def test_a_box_registered_already_makes_sure_of_its_service(tmp_path: Path) -> None:
-    """The same command again: no registration -- the token is not sent --
-    and the service made sure of."""
+    """Changed by DM-242, on the dispatcher's word 02.12: the Panel's command
+    with a token on a box registered before connects it anew --
+    ``register --reconnect``, then the service; the pair: without a token the
+    registration is kept and the service made sure of, no registration."""
     _box(tmp_path, "passport.yaml", "agent/registration.json")
     code, screen, errors, _ = _install(tmp_path, PRIDEM_REGISTER_TOKEN=TOKEN)
     assert code == 0, errors
-    assert _calls(tmp_path) == ["agent install"]
+    assert _calls(tmp_path) == ["register --reconnect", "agent install"]
+    assert screen[-1] == (
+        "6/6 agent: registered anew; its service runs -- the Panel installs the product"
+    )
+    again = tmp_path / "again"
+    _box(again, "agent/registration.json")
+    code, screen, errors, _ = _install(again)
+    assert code == 0, errors
+    assert _calls(again) == ["agent install"]
     assert screen[-1] == "6/6 agent: registered already; its service runs"
+
+
+def test_a_refused_reconnect_says_it_was_not_registered_anew(tmp_path: Path) -> None:
+    """DM-242: ``register --reconnect`` refused (a product on the box) --
+    the command fails, the service is not touched."""
+    _box(tmp_path, "agent/registration.json")
+    code, _, errors, _ = _install(
+        tmp_path, PRIDEM_REGISTER_TOKEN=TOKEN, REGISTER_EXIT="1"
+    )
+    assert code == 1
+    assert errors[0] == "install.sh: the box is not registered anew: see above"
+    assert _calls(tmp_path) == ["register --reconnect"]
 
 
 def test_a_service_that_does_not_start_is_a_refusal(tmp_path: Path) -> None:

@@ -26,9 +26,10 @@
 # registers -- before it has a passport (DM-241): the Panel issued the token
 # for the server whose passport it holds, gets the box's age key with the
 # registration and puts `install` in the box's queue once the passport is
-# encrypted for it -- and its agent becomes a service; without the token the
-# machine is all there is, said why. A box registered already keeps its
-# registration and has its service made sure of.
+# encrypted for it -- and its agent becomes a service; a box registered before
+# is connected anew (DM-242). Without the token a box registered already keeps
+# its registration and has its service made sure of; else the machine is all
+# there is, said why.
 #
 # The screen gets this script's own lines, 1/6 ... 6/6, and nothing else: what
 # apt, git, curl and pip print goes to the install's log,
@@ -179,21 +180,28 @@ ln -sfn "$TARGET" "$HOME_DIR/current"
 ln -sfn "$HOME_DIR/current/venv/bin/pridem" "$BIN/pridem"
 say "5/6 links: $HOME_DIR/current -> $TARGET, $BIN/pridem"
 
-# 6. The agent (DM-143): registered already -- its service made sure of; else
-#    with a token -- register, then the service: the Panel installs the
-#    product by a command (DM-241); else the machine alone, said why. The
-#    token stays in the environment.
-if [[ -f $HOME_DIR/agent/registration.json ]]; then
+# 6. The agent (DM-143): with a token -- register, then the service: the
+#    Panel installs the product by a command (DM-241); a box registered
+#    before -- of any form -- is connected anew (register --reconnect,
+#    DM-242: refused while a product is on it). Without a token: registered
+#    already -- its service made sure of; else the machine alone, said why.
+#    The token stays in the environment.
+if [[ -n ${PRIDEM_REGISTER_TOKEN:-} ]]; then
+    register=(register)
+    again=""
+    if [[ -e $HOME_DIR/agent/registration.json || -L $HOME_DIR/agent/registration.json ]]; then
+        register+=(--reconnect)
+        again=" anew"
+    fi
+    if [[ -n ${PRIDEM_PANEL:-} ]]; then
+        register+=(--panel "$PRIDEM_PANEL")
+    fi
+    "$BIN/pridem" "${register[@]}" || fail "the box is not registered$again: see above"
+    "$BIN/pridem" agent install || fail "the agent's service did not start: see above"
+    say "6/6 agent: registered$again; its service runs -- the Panel installs the product"
+elif [[ -f $HOME_DIR/agent/registration.json ]]; then
     "$BIN/pridem" agent install || fail "the agent's service did not start: see above"
     say "6/6 agent: registered already; its service runs"
-elif [[ -z ${PRIDEM_REGISTER_TOKEN:-} ]]; then
-    say "6/6 agent: not registered -- no PRIDEM_REGISTER_TOKEN; the machine works without the Panel"
 else
-    panel=()
-    if [[ -n ${PRIDEM_PANEL:-} ]]; then
-        panel=(--panel "$PRIDEM_PANEL")
-    fi
-    "$BIN/pridem" register "${panel[@]}" || fail "the box is not registered: see above"
-    "$BIN/pridem" agent install || fail "the agent's service did not start: see above"
-    say "6/6 agent: registered; its service runs -- the Panel installs the product"
+    say "6/6 agent: not registered -- no PRIDEM_REGISTER_TOKEN; the machine works without the Panel"
 fi

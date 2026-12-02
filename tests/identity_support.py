@@ -44,7 +44,7 @@ from pridem.protocol import (
     RegisterResponse,
     accepts,
 )
-from pridem.runner import FakeRunner, OnLine, Result, SubprocessRunner
+from pridem.runner import FakeCall, FakeRunner, OnLine, Result, SubprocessRunner
 from pridem.steps.identity import Answer, Cause, PanelUnreachable, Transport
 from pridem.steps.passport import PASSPORT_COPY
 from pridem.verbs import VERBS
@@ -256,9 +256,11 @@ def register(
     argv: tuple[str, ...] = (),
     owner: Callable[[], int] = os.geteuid,
     now: Callable[[], datetime] = lambda: NOW,
+    calls: tuple[FakeCall, ...] = (),
 ) -> Ran:
     """``pridem --json register`` on the box at ``fs_root``, the Panel
-    ``panel``; no command may run but ``age-keygen`` (``AgeRunner``)."""
+    ``panel``; no command may run but ``age-keygen`` (``AgeRunner``) and
+    ``calls`` (DM-242: ``systemctl`` of the agent's service)."""
     if token is None:
         monkeypatch.delenv(TOKEN_ENV, raising=False)
     else:
@@ -266,7 +268,7 @@ def register(
     verb = make_register(transport=lambda: panel, owner=owner, now=now)
     monkeypatch.setitem(VERBS, "register", verb)
     out, err = io.StringIO(), io.StringIO()
-    with AgeRunner() as runner:
+    with AgeRunner(*calls) as runner:
         code = run(
             ["--json", "register", *argv],
             root=box_root(fs_root),

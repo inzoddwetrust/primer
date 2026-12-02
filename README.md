@@ -42,8 +42,10 @@ contracts, the parts the machine is built from and its verbs:
 - `install.sh` -- the only shell file: the bootstrap of a box in six actions
   (host check; packages, `sops` by version and sha256; the pinned clone; a venv
   without an index from `wheels/` plus the pridem wheel; the links; the agent --
-  with `PRIDEM_REGISTER_TOKEN` in the environment and the passport copy, the
-  box's registration and its agent's service, `pridem agent install`, DM-143). In the
+  with `PRIDEM_REGISTER_TOKEN` in the environment the box's registration, no
+  passport needed (DM-241), anew on a box registered before (`register
+  --reconnect`, DM-242), and its agent's service, `pridem agent install`,
+  DM-143). In the
   repository it is a template with five pins -- tag, commit, the wheel's sha256,
   the repository and the wheel's address -- and refuses until they are set;
 - `contract/schema/` -- the JSON Schema of each contract, exported from the

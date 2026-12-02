@@ -13,7 +13,13 @@ passport.
 Under the lock one stack, ``pridem-identity``: ``box_key``, ``age_key``, then
 ``register`` (``pridem/steps/identity.py``). A verdict always: the agent and
 the Panel read the registration's outcome from ``history/`` as any other.
-Re-registering a registered box is not this verb's: ``register:already``.
+Re-registering a registered box is ``register:already`` -- unless
+``--reconnect`` (DM-242): the Panel's command (``install.sh`` with a token) on
+a box with a registration before, of any form, connects it anew. Its new
+registration comes first; at the Panel's 201 the old connection is forgotten
+(``pridem/steps/reconnect.py``) and the new registration takes the old one's
+place. A box with a product on it is not reconnected: ``destroy --all`` first
+(``register:product-on-box``, before any request).
 """
 
 import os
@@ -33,11 +39,13 @@ from pridem.steps.identity import (
     DEFAULT_PANEL,
     BoxKey,
     HttpTransport,
+    Reconnect,
     Register,
     Transport,
     panel_origin,
 )
 from pridem.steps.passport import AgeKey, Fetched
+from pridem.steps.reconnect import forget, product
 from pridem.verbs.base import Context, Refused, Verb
 from pridem.verbs.run import one_stack, read_copy, run_plan_verb
 
@@ -45,9 +53,11 @@ TOKEN_ENV = "PRIDEM_REGISTER_TOKEN"  # noqa: S105 -- the name of a variable
 
 
 class RegisterArgs(Strict):
-    """``--panel``: the Panel's origin."""
+    """``--panel``: the Panel's origin; ``--reconnect``: a box registered
+    before is connected anew (DM-242)."""
 
     panel: Annotated[str, AfterValidator(panel_origin)] = DEFAULT_PANEL
+    reconnect: bool = False
 
 
 def make_register(
@@ -89,6 +99,14 @@ def make_register(
                     transport=transport(),
                     owner=uid,
                     now=now,
+                    reconnect=(
+                        Reconnect(
+                            product=lambda: product(ctx.fs_root),
+                            forget=lambda step: forget(step, ctx.fs_root),
+                        )
+                        if args.reconnect
+                        else None
+                    ),
                 ),
             ]
 
@@ -97,7 +115,7 @@ def make_register(
             verb="register",
             mode="command",
             make=one_stack(machine.IDENTITY, steps),
-            args={"panel": args.panel},
+            args={"panel": args.panel, "reconnect": args.reconnect},
             copy=copy,
         )
 
@@ -105,7 +123,7 @@ def make_register(
         "register",
         RegisterArgs,
         _run,
-        options={"--panel": ("panel", "value")},
+        options={"--panel": ("panel", "value"), "--reconnect": ("reconnect", "flag")},
         group="server",
         queued=False,  # the box's first contact, never a command of the queue
     )

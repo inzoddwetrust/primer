@@ -175,6 +175,7 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("test_probe_DM_143_the_agent_service_survives_a_restart", "j"),
     ("test_probe_DM_241_one_command_and_the_panel_s_passport", "j"),
     ("test_probe_DM_143_a_used_token_is_refused", "j"),
+    ("test_probe_DM_242_reconnect_after_destroy_all", "j"),
     # n -- the agent's checks with their planted defects, the Panel away in the
     # middle of a run (DM-144): after every last test in the files, a group of
     # its own (DM-233) -- the box it registers is no box for DM-163
@@ -213,8 +214,9 @@ LAST: tuple[str, ...] = (
     "test_tier3_a_command_plan_prints_no_secret_of_the_box",
     "test_tier3_destroy_all_wipes_the_persistent_volume",
     "test_probe_DM_185_renew_leaves_a_ca_certificate",
-    # it leaves the machine installed anew
-    "test_probe_DM_143_a_used_token_is_refused",
+    # it leaves the box destroyed and connected anew (DM-242; after the used
+    # token of DM-143, which leaves the machine installed anew)
+    "test_probe_DM_242_reconnect_after_destroy_all",
 )
 """The tests that are the last of their group: no test of the group runs on
 the box they leave."""
@@ -261,7 +263,8 @@ CHAINS: tuple[tuple[str, ...], ...] = (
      "test_probe_DM_143_one_command_installs_registers_and_runs_the_agent",
      "test_probe_DM_143_the_agent_service_survives_a_restart",
      "test_probe_DM_241_one_command_and_the_panel_s_passport",
-     "test_probe_DM_143_a_used_token_is_refused"),
+     "test_probe_DM_143_a_used_token_is_refused",
+     "test_probe_DM_242_reconnect_after_destroy_all"),
 )  # fmt: skip
 """The tests that stand on each other (DM-208): the tests of a chain are in
 one group and run there one after another, in the order written -- no other

@@ -67,6 +67,7 @@ from urllib.parse import urlsplit
 
 from pydantic import SecretStr, ValidationError
 
+from pridem.events import Json
 from pridem.identity import (
     KeyDamaged,
     RegistrationDamaged,
@@ -79,6 +80,7 @@ from pridem.identity import (
     read_seed,
     registration_of,
     registration_path,
+    replace_registration,
     write_registration,
 )
 from pridem.protocol import (
@@ -314,6 +316,15 @@ def _moment(at: datetime) -> str:
     return at.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+@dataclass(frozen=True)
+class Reconnect:
+    """What ``register --reconnect`` asks of the box (``steps/reconnect.py``):
+    what of a product is on it, and the old connection forgotten."""
+
+    product: Callable[[], list[str]]
+    forget: Callable[[StepContext], dict[str, Json]]
+
+
 class Register(Step):
     """The box's registration in the Panel by a one-time token."""
 
@@ -325,8 +336,15 @@ class Register(Step):
     codes: ClassVar[dict[str, str]] = {
         "register": "register the box in the Panel {panel}",
         "already": (
-            "the box is registered already as {box_id}: a token registers a box once"
+            "the box is registered already as {box_id}: a token registers a box "
+            "once -- the Panel's command connects it anew (register --reconnect)"
         ),
+        "reconnect": "connect the box anew in the Panel {panel}",
+        "product-on-box": (
+            "a product is on the box ({found}): destroy --all first, then the "
+            "Panel's command connects it anew"
+        ),
+        "agent-running": "the agent still holds agent.lock after its stop",
         "registration-damaged": (
             "the box's registration (agent/registration.json) cannot be read"
         ),
@@ -351,8 +369,13 @@ class Register(Step):
         transport: Transport,
         owner: int,
         now: Callable[[], datetime],
+        reconnect: Reconnect | None = None,
     ) -> None:
         self.root = root
+        self.reconnect = reconnect
+        """``register --reconnect`` (DM-242): a box with a registration before
+        is connected anew -- ``None``: such a box is ``already``."""
+        self.forgot: dict[str, Json] | None = None
         self.panel = panel
         self.token = token
         self.machine_version = machine_version
@@ -362,6 +385,14 @@ class Register(Step):
         self.now = now
 
     def check(self, ctx: StepContext) -> CheckResult:
+        if self.reconnect is not None and present(registration_path(self.root)):
+            # any form, the one of a machine before DM-241 included: forgotten
+            found = self.reconnect.product()
+            if found:
+                raise StepFailed("product-on-box", {"found": list[Json](found)})
+            return CheckResult(
+                True, local_code("reconnect", {"panel": self.panel}), {"again": True}
+            )
         try:
             registration = read_registration(self.root)
         except RegistrationDamaged:
@@ -391,7 +422,14 @@ class Register(Step):
         if urlsplit(registered.agent_url).hostname != urlsplit(self.panel).hostname:
             raise StepFailed("answer-unread", {"status": answer.status})
         at = _moment(self.now())
-        write_registration(self.root, registration_of(registered, self.panel, at))
+        made = registration_of(registered, self.panel, at)
+        if check.data.get("again") is True and self.reconnect is not None:
+            # 201: the point of no return -- the old connection goes, then the
+            # new registration takes the old one's place (DM-242)
+            self.forgot = self.reconnect.forget(ctx)
+            replace_registration(self.root, made)
+            return
+        write_registration(self.root, made)
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         try:
@@ -400,12 +438,13 @@ class Register(Step):
             raise StepFailed("registration-damaged") from None
         if registration is None:  # written by act, read back: gone means unread
             raise StepFailed("registration-damaged")
-        return Verified(
-            {
-                "box_id": registration.box_id,
-                "server_name": registration.server_name,
-                "agent_url": registration.agent_url,
-                "panel": registration.panel,
-                "registered_at": registration.registered_at,
-            }
-        )
+        fact: dict[str, Json] = {
+            "box_id": registration.box_id,
+            "server_name": registration.server_name,
+            "agent_url": registration.agent_url,
+            "panel": registration.panel,
+            "registered_at": registration.registered_at,
+        }
+        if self.forgot is not None:
+            fact["forgot"] = self.forgot
+        return Verified(fact)

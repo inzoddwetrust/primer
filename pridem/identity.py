@@ -27,9 +27,11 @@ public half and signatures.
 """
 
 import base64
+import fcntl
 import os
 import stat
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -58,7 +60,8 @@ from pridem.protocol import (
     verdict_bytes,
 )
 from pridem.report.box_snapshot import Moment
-from pridem.report.schema import Text
+from pridem.report.schema import RunId, Text
+from pridem.state import holders
 
 AGENT_DIR = "agent"
 KEY_FILE = "box.key"
@@ -253,8 +256,84 @@ def registration_of(answer: RegisterResponse, panel: str, at: str) -> Registrati
     )
 
 
+def replace_registration(root: Path, registration: Registration) -> None:
+    """``registration.json`` of a box connected anew (DM-242): 0600, by a
+    rename over the old one, whatever its form."""
+    private_dir(agent_dir(root))
+    text = registration.model_dump_json(exclude_none=True)
+    atomic_write(registration_path(root), text + "\n", MODE)
+
+
 def write_registration(root: Path, registration: Registration) -> None:
     """``registration.json``, 0600, by a link: never over another one."""
     private_dir(agent_dir(root))
     text = registration.model_dump_json(exclude_none=True)
     atomic_write(registration_path(root), text + "\n", MODE, exclusive=True)
+
+
+# --- the agent's cursor and lock ----------------------------------------------------
+#
+# What they mean is the agent's (``pridem/agent/history.py``, ``service.py``);
+# they live here, below the steps, because ``register --reconnect`` (DM-242)
+# writes the cursor and takes the lock of a stopped agent.
+
+CURSOR = "cursor.json"
+AGENT_LOCK = "agent.lock"
+
+
+def _absent(value: object) -> bool:
+    return value is None
+
+
+class Cursor(Strict):
+    """``agent/cursor.json`` (see the module)."""
+
+    through: RunId | None = Field(default=None, exclude_if=_absent)
+    held: list[RunId] = []
+    refused: dict[RunId, str] = {}
+
+
+def cursor_path(root: Path) -> Path:
+    return agent_dir(root) / CURSOR
+
+
+class CursorDamaged(Exception):
+    """``agent/cursor.json`` cannot be read as a cursor."""
+
+
+def read_cursor(root: Path) -> Cursor:
+    """The cursor; an empty one when there is no file; ``CursorDamaged``."""
+    path = cursor_path(root)
+    if not path.exists():
+        return Cursor()
+    try:
+        return Cursor.model_validate_json(path.read_bytes())
+    except (OSError, ValidationError):
+        raise CursorDamaged from None
+
+
+def write_cursor(root: Path, cursor: Cursor) -> None:
+    private_dir(agent_dir(root))
+    atomic_write(cursor_path(root), cursor.model_dump_json() + "\n", MODE)
+
+
+class AgentRunning(Exception):
+    """Another agent holds the box's agent lock."""
+
+
+@contextmanager
+def agent_lock(root: Path) -> Iterator[None]:
+    """The agent's lock of the box for the life of the process; another
+    holder -- ``AgentRunning`` at once."""
+    directory = agent_dir(root)
+    private_dir(directory)
+    path = directory / AGENT_LOCK
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise AgentRunning(", ".join(holders(path))) from None
+        yield
+    finally:
+        os.close(fd)

@@ -464,7 +464,8 @@ def test_the_token_reaches_the_panel_and_nothing_else(
     ran = register(fs_root, monkeypatch, panel)
     assert panel.received[0].json()["token"] == TOKEN
     verdict = ran.verdict()
-    assert verdict["args"] == {"panel": "https://api.primer.team"}
+    # DM-242: whether the run connected the box anew is in its args
+    assert verdict["args"] == {"panel": "https://api.primer.team", "reconnect": False}
     journal = box_root(fs_root) / str(verdict["log_ref"])
     for text in (ran.out, ran.err, journal.read_text(), *_history(fs_root)):
         assert TOKEN not in text
@@ -543,7 +544,10 @@ def test_a_panel_over_http_off_the_loopback_refuses_before_the_lock(
 def test_register_is_a_verb_of_the_box_with_a_verdict() -> None:
     verb = VERBS["register"]
     assert verb.verdict and verb.box and not verb.timer
-    assert dict(verb.options) == {"--panel": ("panel", "value")}
+    assert dict(verb.options) == {  # DM-242: --reconnect
+        "--panel": ("panel", "value"),
+        "--reconnect": ("reconnect", "flag"),
+    }
 
 
 # --- the signature of the agent's requests ----------------------------------------

@@ -64,13 +64,11 @@ The log of the agent says codes, verbs, command ids and run ids -- never a
 body, never a value.
 """
 
-import fcntl
 import io
 import os
 import threading
 import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
@@ -99,14 +97,15 @@ from pridem.agent.history import (
     read_cursor,
     write_cursor,
 )
-from pridem.files import private_dir
+from pridem.identity import AGENT_LOCK as AGENT_LOCK
+from pridem.identity import AgentRunning as AgentRunning
 from pridem.identity import (
     KeyDamaged,
     RegistrationDamaged,
-    agent_dir,
     load_seed,
     read_registration,
 )
+from pridem.identity import agent_lock as agent_lock
 from pridem.protocol import (
     Command,
     EventBatch,
@@ -131,7 +130,6 @@ from pridem.verbs.base import Context
 from pridem.verbs.base import Refused as Refusal
 from pridem.verbs.state import snapshot
 
-AGENT_LOCK = "agent.lock"
 BUSY_PAUSE_S = 5.0
 STREAM_TICK_S = 1.0
 BATCH = 200
@@ -620,27 +618,6 @@ def _refusal(printed: list[str]) -> Busy | Coded:
         except ValidationError:
             continue
     return Coded(refused="unread", params={})
-
-
-class AgentRunning(Exception):
-    """Another agent holds the box's agent lock."""
-
-
-@contextmanager
-def agent_lock(root: Path) -> Iterator[None]:
-    """The agent's lock of the box for the life of the process."""
-    directory = agent_dir(root)
-    private_dir(directory)
-    path = directory / AGENT_LOCK
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise AgentRunning(", ".join(holders(path))) from None
-        yield
-    finally:
-        os.close(fd)
 
 
 def pauser(stopping: Callable[[], bool]) -> Callable[[float], bool]:

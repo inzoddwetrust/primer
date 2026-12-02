@@ -2,8 +2,9 @@
 B): what of the box's verdicts the Panel holds, so that none is lost while
 it is away and none is sent twice after.
 
-``agent/cursor.json`` (0600, written whole by a rename, by the agent alone
-under its ``agent.lock``):
+``agent/cursor.json`` (0600, written whole by a rename, under the agent's
+``agent.lock``: by the agent, and once by ``register --reconnect`` with the
+agent stopped -- ``through`` the last run of the server before, DM-242):
 
 - ``through`` -- every run of ``history/`` up to it, by ``run_id``, is held by
   the Panel or given up for good;
@@ -50,57 +51,19 @@ a verdict once by its ``run_id``.
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from pydantic import Field, ValidationError
-
-from pridem.contract import Strict
-from pridem.files import atomic_write, private_dir
-from pridem.identity import agent_dir
-from pridem.report.schema import RunId
+from pridem.identity import CURSOR as CURSOR
+from pridem.identity import Cursor as Cursor
+from pridem.identity import CursorDamaged as CursorDamaged
+from pridem.identity import cursor_path as cursor_path
+from pridem.identity import read_cursor as read_cursor
+from pridem.identity import write_cursor as write_cursor
 from pridem.state import HISTORY
 
-CURSOR = "cursor.json"
-MODE = 0o600
 RETRY_UNREAD_S = 24 * 3600.0
 WINDOW_S = 3600.0
 """How far before ``through`` the cursor still looks (see the module)."""
 UNREAD = "unread-"
 """The prefix of the codes of answers not of contract 4: not for good."""
-
-
-def _absent(value: object) -> bool:
-    return value is None
-
-
-class Cursor(Strict):
-    """``agent/cursor.json`` (see the module)."""
-
-    through: RunId | None = Field(default=None, exclude_if=_absent)
-    held: list[RunId] = []
-    refused: dict[RunId, str] = {}
-
-
-def cursor_path(root: Path) -> Path:
-    return agent_dir(root) / CURSOR
-
-
-class CursorDamaged(Exception):
-    """``agent/cursor.json`` cannot be read as a cursor."""
-
-
-def read_cursor(root: Path) -> Cursor:
-    """The cursor; an empty one when there is no file; ``CursorDamaged``."""
-    path = cursor_path(root)
-    if not path.exists():
-        return Cursor()
-    try:
-        return Cursor.model_validate_json(path.read_bytes())
-    except (OSError, ValidationError):
-        raise CursorDamaged from None
-
-
-def write_cursor(root: Path, cursor: Cursor) -> None:
-    private_dir(agent_dir(root))
-    atomic_write(cursor_path(root), cursor.model_dump_json() + "\n", MODE)
 
 
 def verdicts(root: Path) -> list[str]:

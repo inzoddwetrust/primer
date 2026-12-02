@@ -6306,6 +6306,9 @@ def test_probe_DM_185_renew_leaves_a_ca_certificate(tmp_path: Path) -> None:
 # --- DM-143: first contact -- one command installs the machine and its agent -----
 
 FIRST_TOKEN = "tier3-first-contact-token-dm143"  # noqa: S105 -- a test value
+AGAIN_TOKEN = "tier3-reconnect-token-dm242"  # noqa: S105 -- a test value
+"""DM-242: the token of the Panel's command that connects the box anew."""
+BOXES = {FIRST_TOKEN: "tier3-first-contact", AGAIN_TOKEN: "tier3-reconnected"}
 INSTALL_SH = Path("/tmp/tier3/install.sh")  # noqa: S108 -- tier3.yml writes it there
 """``install.sh`` of this run, its pins in place (``tier3.yml``)."""
 AGENT_UNIT = "pridem-agent.service"
@@ -6326,7 +6329,7 @@ class _FirstContactPanel(_AgentPanel):
             return super()._answer(body)
         asked = RegisterRequest.model_validate_json(body)
         token = asked.token.get_secret_value()
-        if token != FIRST_TOKEN:
+        if token not in BOXES:
             return 404, Refusal(code="token-unknown").model_dump_json().encode()
         if token in self.used:
             return 410, Refusal(code="token-used").model_dump_json().encode()
@@ -6334,7 +6337,7 @@ class _FirstContactPanel(_AgentPanel):
         type(self).public = base64.b64decode(asked.box_key_public)
         type(self).age = asked.age_key_public
         answer = RegisterResponse(
-            box_id="tier3-first-contact",
+            box_id=BOXES[token],
             server_name=_box_server(),
             agent_url="https://127.0.0.1/agent/v1/",
             heartbeat_s=5,
@@ -6369,9 +6372,12 @@ def first_contact() -> Iterator[tuple[type[_FirstContactPanel], str]]:
 
 def _box_server() -> str:
     """The server's name of the box's passport copy -- the one the Panel
-    issued the token for (DM-241: the Panel answers it at the registration)."""
-    copy = yaml.safe_load(Path("/opt/pridem/passport.yaml").read_text())
-    return str(copy["server"]["name"])
+    issued the token for (DM-241: the Panel answers it at the registration);
+    a box with no copy (DM-242: connected anew) -- the one it had."""
+    copy = Path("/opt/pridem/passport.yaml")
+    if not copy.exists():
+        return "tier3-box"
+    return str(yaml.safe_load(copy.read_text())["server"]["name"])
 
 
 def _first_contact(**env: str) -> tuple[int, list[str], list[str]]:
@@ -6578,6 +6584,62 @@ def test_probe_DM_143_a_used_token_is_refused(
     assert any("token is used already" in line for line in refusal), refusal
     assert _unit_says("ActiveState") != "active"
     assert ("POST", "/agent/v1/register", 410) in handler.seen
+
+
+def test_probe_DM_242_reconnect_after_destroy_all(
+    first_contact: tuple[type[_FirstContactPanel], str],
+) -> None:
+    """DM-242: the Panel's command with a new token on a box connected before.
+    A product on it: refused before any request -- the registration as it was.
+    After ``destroy --all``: the box registers by the new token, the old
+    connection forgotten (the passport's copy, the ops repository of a box of
+    ``--ops``, the agent's cursor ``through`` the old runs) and the agent
+    started again on the new registration -- its heartbeat reaches the Panel.
+
+    Measured into the run's journal (par0 14.3): the fact of ``register``."""
+    handler, origin = first_contact
+    registration = Path("/opt/pridem/agent/registration.json")
+    before = json.loads(registration.read_text())["box_id"]
+    code, _, refusal = _first_contact(
+        PRIDEM_REGISTER_TOKEN=AGAIN_TOKEN, PRIDEM_PANEL=origin
+    )
+    assert code == 1, refusal
+    assert refusal[0] == "install.sh: the box is not registered anew: see above"
+    assert any("destroy --all first" in line for line in refusal), refusal
+    assert json.loads(registration.read_text())["box_id"] == before
+    assert AGAIN_TOKEN not in handler.used  # no request was made
+    server = _box_server()
+    verdict, printed = _verdict_of("destroy", "--all", "--confirm", server)
+    assert verdict.result == "green", printed
+    ops = Path("/opt/pridem/ops/git")  # the trace of a box of --ops, planted
+    ops.mkdir(parents=True)
+    (ops / "HEAD").write_text("ref: refs/heads/main\n")
+    beats = len(handler.beats)
+
+    code, screen, refusal = _first_contact(
+        PRIDEM_REGISTER_TOKEN=AGAIN_TOKEN, PRIDEM_PANEL=origin
+    )
+
+    assert code == 0, refusal
+    assert screen[-1] == (
+        "6/6 agent: registered anew; its service runs -- the Panel installs the product"
+    )
+    assert json.loads(registration.read_text())["box_id"] == "tier3-reconnected"
+    assert not Path("/opt/pridem/passport.yaml").exists()
+    assert not Path("/opt/pridem/ops").exists()
+    cursor = json.loads(Path("/opt/pridem/agent/cursor.json").read_text())
+    runs = sorted(p.stem for p in Path("/opt/pridem/history").glob("*.json"))
+    assert cursor["through"] in runs and cursor["through"] < runs[-1]
+    newest = Verdict.model_validate_json(
+        Path(f"/opt/pridem/history/{runs[-1]}.json").read_text()
+    )
+    facts = {step.name: step.verify or {} for step in newest.steps}
+    warnings.warn(f"DM-242 measure: {facts.get('register')}", stacklevel=1)
+    assert newest.verb == "register" and newest.result == "green"
+    forgot = facts["register"]["forgot"]
+    assert isinstance(forgot, dict) and forgot["copy"] is True and forgot["ops"] is True
+    assert _unit_says("ActiveState") == "active"
+    _beats_after(handler, beats)
 
 
 # --- DM-144: the agent against the test Panel -- a planted defect, the Panel away

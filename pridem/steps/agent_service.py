@@ -67,6 +67,12 @@ def unit_text() -> str:
     )
 
 
+def unit_state(ctx: StepContext, question: str) -> str:
+    """What systemd answers of the agent's unit (``is-active``, ...); the
+    reconnect stops a running agent by it (DM-242)."""
+    return _answer(ctx, question)
+
+
 def _answer(ctx: StepContext, question: str) -> str:
     """``systemctl is-enabled|is-active pridem-agent.service``: what systemd
     answers (``not-found`` and the like for a unit it does not have)."""
