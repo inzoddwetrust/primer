@@ -77,7 +77,7 @@ from pridem.steps.edge import certs_dir
 from pridem.steps.gc import UnreadableOutput, docker_size, reclaimable_size
 from pridem.steps.git import repo
 from pridem.steps.history import instance_set
-from pridem.steps.sources import package_link
+from pridem.steps.sources import HEX_REF, package_link
 from pridem.steps.ssl import CERT_ARGS, RENEW_BEFORE, read_cert, signs_itself
 from pridem.steps.up import JOBS_DIR
 from pridem.verbs.base import Context, NoArgs, Verb
@@ -392,6 +392,21 @@ def _current_of(root: Path, stack: str) -> str | Unmeasured:
     return Path(os.readlink(link)).name
 
 
+def _kind(role: str, ref: str, release: str | Unmeasured) -> str:
+    """What the product's ref is (DM-248): prod and preview stand on a tag; a
+    test box on a tag when its release is named by the ref, on a commit when
+    the release is the commit the ref's hex starts, else on a branch."""
+    if role != "test" or release == ref:
+        return "tag"
+    if (
+        isinstance(release, str)
+        and HEX_REF.fullmatch(ref) is not None
+        and release.startswith(ref)
+    ):
+        return "commit"
+    return "branch"
+
+
 def _instance_set(ctx: Context, instance: str | None) -> InstanceSet | None:
     """DM-241: the run that put ``instance`` on the server, from history."""
     if instance is None:
@@ -412,13 +427,16 @@ def _components(ctx: Context, passport: Passport | None) -> Components:
         return Components(machine=machine_part, product=none, brand=[], services=none)
     root = ctx.fs_root
     name = repo(passport.product.repo).name
-    branch = passport.server.role == "test"
+    ref = passport.product.ref
+    current = _current_of(root, name)
+    kind = _kind(passport.server.role, ref, current)
+    branch = kind == "branch"
     product = ProductComponent.model_validate(
         _given(
             stack=name,
-            release=_current_of(root, name),
-            ref=passport.product.ref,
-            kind="branch" if branch else "tag",
+            release=current,
+            ref=ref,
+            kind=kind,
             instance=passport.instance,
             instance_set=_instance_set(ctx, passport.instance),
             remote=_remote(

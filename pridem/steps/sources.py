@@ -115,11 +115,13 @@ class Resolved:
 
 @dataclass(frozen=True)
 class Target:
-    """A ref of a repository on the remote: its commit and the release dir id."""
+    """A ref of a repository on the remote: its commit and the release dir id.
+    ``pinned`` -- the ref is a commit itself (DM-248): no branch to push to."""
 
     ref: str
     tag: bool
     commit: str
+    pinned: bool = False
 
     @property
     def release(self) -> str:
@@ -140,6 +142,9 @@ _RELEASE = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 """A release tag ``vX.Y.Z``, the newest of a range is chosen among."""
 
 COMMIT = re.compile(r"[0-9a-f]{40}")
+HEX_REF = re.compile(r"[0-9a-f]{7,40}")
+"""A ref a test server takes for a commit when no branch or tag has its name
+(DM-248): its hex, seven characters or the whole of it."""
 """A commit as the machine takes it from a remote: 40 lower-case hex digits."""
 
 NOT_A_COMMIT: dict[str, str] = {
@@ -497,6 +502,7 @@ class FetchRoot(_SourceStep):
         "primer.yaml",
         "invalid-config": "{file} of {ref} breaks its contract: {codes}",
         "release-off-target": "{release} is not on the target commit after the reset",
+        "ambiguous-commit": "{ref} is the start of more than one commit: {commits}",
     }
 
     def __init__(
@@ -509,9 +515,12 @@ class FetchRoot(_SourceStep):
         ref: str,
         tag: bool | None,
     ) -> None:
-        """``tag``: the ref is a tag, a branch, or -- ``None``, ``deploy <ref>``
-        on a test box -- a tag if the remote has one of that name, else a
-        branch."""
+        """``tag``: the ref is a tag, a branch, or -- ``None``, any ref of a
+        test box (DM-248) -- a tag if the remote has one of that name, else a
+        branch, else a commit its hex starts (``HEX_REF``): one the bare
+        repository has after its fetch of every branch and tag, else -- the
+        whole hex -- fetched by it, then ``missing-ref``; a hex more than one
+        commit starts is ``ambiguous-commit`` with them."""
         super().__init__(resolved, root)
         self.stack = stack
         self.checkout = Checkout(root, stack, repo(address), fresh=resolved.fresh)
@@ -532,14 +541,48 @@ class FetchRoot(_SourceStep):
             )
             if found is not None:
                 return found
+        if self._by_hex() and (self.checkout.bare / "HEAD").exists():
+            return self._commit(ctx)
         return None
+
+    def _by_hex(self) -> bool:
+        """The ref may be a commit: a test box's ref of hex (DM-248)."""
+        return self.tag is None and HEX_REF.fullmatch(self.ref) is not None
+
+    def _commit(self, ctx: StepContext) -> Target | None:
+        """The commit the bare repository has whose hex starts with the ref;
+        ``None`` -- none; more than one -- ``ambiguous-commit``."""
+        _, found = self.checkout.git(ctx, "rev-parse", f"--disambiguate={self.ref}")
+        commits = []
+        for name in found:
+            _, kind = self.checkout.git(ctx, "cat-file", "-t", name.strip())
+            if kind == ["commit"]:
+                commits.append(name.strip())
+        if len(commits) > 1:
+            raise StepFailed(
+                "ambiguous-commit", {"ref": self.ref, "commits": _j(sorted(commits))}
+            )
+        if not commits or COMMIT.fullmatch(commits[0]) is None:
+            return None
+        return Target(self.ref, False, commits[0], pinned=True)
+
+    def _missing(self) -> StepFailed:
+        return StepFailed(
+            "missing-ref", {"ref": self.ref, "repo": self.checkout.repo.address}
+        )
 
     def check(self, ctx: StepContext) -> CheckResult:
         target = self._target(ctx)
-        if target is None:
-            raise StepFailed(
-                "missing-ref", {"ref": self.ref, "repo": self.checkout.repo.address}
+        if target is None and self._by_hex():
+            # a commit the box has not fetched yet: act fetches, then finds it
+            self.target = None
+            return CheckResult(
+                True,
+                local_code("fetch", {"entry": self.stack, "ref": self.ref}),
+                {"drift": []},
             )
+        if target is None:
+            raise self._missing()
         self.target = target
         drift = self.checkout.drift(
             ctx, self.checkout.release_dir(target), target.commit
@@ -590,8 +633,24 @@ class FetchRoot(_SourceStep):
         self.resolved.releases[self.stack] = self.checkout.release_dir(target)
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:
-        target = _known(self.target, "the target")
         self.checkout.fetch(ctx)
+        if self.target is None:  # a commit by its hex (DM-248)
+            self.target = self._commit(ctx)
+        if self.target is None and COMMIT.fullmatch(self.ref) is not None:
+            # not on a branch or a tag of the remote: asked for by its hash --
+            # GitHub gives any commit it can reach, a pull request's included
+            by_key(
+                ctx,
+                self.resolved.fresh,
+                self.checkout.repo,
+                lambda: self.checkout.git(
+                    ctx, "fetch", "--quiet", "origin", self.ref, expect=(0, 1, 128)
+                ),
+            )
+            self.target = self._commit(ctx)
+        if self.target is None:
+            raise self._missing()
+        target = self.target
         self._read_config(ctx, target)
         self.checkout.materialize(ctx, target)
 
@@ -625,6 +684,10 @@ class CheckLock(_SourceStep):
         "try-none-in-range": "update {service}: no release in the product's range "
         "{range}",
     }
+
+    tried: set[str]
+    """The services this run tries (``--try``, ``update <service>``): their
+    entries are the tags', not the lock's (DM-248: out of range on test)."""
 
     def check(self, ctx: StepContext) -> CheckResult:
         return CheckResult(False)  # it reads; it never acts
@@ -672,6 +735,7 @@ class CheckLock(_SourceStep):
                     {"service": name, "tag": tag, "repo": dependency.repo},
                 )
             entries[name] = LockEntry(version=version, tag=tag, commit=target.commit)
+            self.tried.add(name)
         tried = lock.model_copy(update={"dependencies": entries})
         self.resolved.lock = tried
         return tried
@@ -711,8 +775,25 @@ class CheckLock(_SourceStep):
             return Verified({"services": []})
         if lock is None:
             raise StepFailed("lock-missing")
+        self.tried = set()
         lock = self._tried(ctx, product, lock)
         problems = check_lock(product, lock)
+        # a test box takes a tried version out of the product's range (DM-248):
+        # said in the fact, never a refusal there
+        outside = sorted(
+            name
+            for name in self.tried
+            if any(
+                p.code == "R3.lock-range" and p.path == f"dependencies.{name}.version"
+                for p in problems
+            )
+        )
+        if ctx.role == "test":
+            problems = [
+                p
+                for p in problems
+                if not any(p.path == f"dependencies.{n}.version" for n in outside)
+            ]
         if problems:
             raise StepFailed(
                 "lock-range", {"codes": _j(sorted({p.code for p in problems}))}
@@ -741,6 +822,8 @@ class CheckLock(_SourceStep):
                     },
                 )
             pinned.append({"service": name, "tag": entry.tag, "commit": target.commit})
+        if outside:
+            return Verified({"services": pinned, "out_of_range": _j(outside)})
         return Verified({"services": pinned})
 
 

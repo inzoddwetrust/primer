@@ -699,7 +699,7 @@ def test_a_bad_passport_leaves_the_copy_as_it_was(
     if change == "rule":
         product = bad["product"]
         assert isinstance(product, dict)
-        product["ref"] = "v1.0.0"  # a tag on test: rule 4
+        product["ref"] = "a..b"  # no name git takes: rule 4 (DM-248: a tag is one)
     text = encrypt(tmp_path, bad, public)
     if change == "tampered":
         text = text.replace("data:", "data:A", 1)

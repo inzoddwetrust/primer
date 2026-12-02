@@ -229,7 +229,10 @@ class ProductComponent(Strict):
     stack: str
     release: str | Unmeasured
     ref: str
-    kind: Literal["branch", "tag"]
+    kind: Literal["branch", "tag", "commit"]
+    """What ``ref`` is: a test box takes any (DM-248) -- a tag when its release
+    is named by it, a commit when the release is the commit its hex starts,
+    else a branch; prod and preview -- a tag."""
     instance: str | None = Field(default=None, exclude_if=lambda v: v is None)
     instance_set: InstanceSet | None = Field(
         default=None, exclude_if=lambda v: v is None

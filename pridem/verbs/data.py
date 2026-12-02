@@ -151,10 +151,13 @@ def _target(ctx: Context, entry: str) -> ComposeStack:
 
 
 def _confirmed(ctx: Context, verb: str, confirm: str | None) -> None:
-    """A verb that wipes data names the server, on any role."""
+    """A verb that wipes data names the server on prod and preview; a test
+    box needs no name -- one given is still the server's (DM-248)."""
     passport = read_copy(ctx).passport
     if passport is None:
         raise Refused("confirm-no-passport", {"verb": verb})
+    if confirm is None and passport.server.role == "test":
+        return
     if confirm != passport.server.name:
         raise Refused("confirm-missing", {"verb": verb, "name": passport.server.name})
 
@@ -483,7 +486,9 @@ def _seed(args: Strict, ctx: Context) -> int:
     # the registry's mark (DM-198): a reset is what the server is named to
     flags = {"reset": args.reset, "reset_only": args.reset_only}
     destroys = SEED.destroys({**flags, "reset_all": args.reset_all})
-    if destroys and args.confirm is None:
+    copied = read_copy(ctx).passport
+    test = copied is not None and copied.server.role == "test"
+    if destroys and args.confirm is None and not test:  # DM-248: test asks none
         raise Refused("seed-confirm-missing", {"flag": resets[0]})
     if not destroys and args.confirm is not None:
         raise Refused("seed-confirm-unasked")

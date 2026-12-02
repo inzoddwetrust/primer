@@ -9,9 +9,11 @@ the product, and the next ``update`` -- like ``doctor`` -- goes by the
 passport's ref again. ``doctor`` runs ``check`` of every step and acts on
 nothing.
 
-On a test box ``update`` and ``deploy`` go after a red deploy as after a
-green one: the machine holds no rule of the stand and reads no ``Task`` of
-the product's commits (the owner's decision of 30.11, DM-241).
+A test box allows everything (the owner's word of 02.12, DM-248): its ref --
+of the passport, of ``deploy <ref>``, of ``rollback <ref>`` -- is a branch, a
+tag or a commit; ``update`` and ``deploy`` go after a red deploy as after a
+green one (DM-241); a verb that wipes its data asks no ``--confirm`` (a name
+given is still the server's or a refusal).
 
 ``rollback`` (TZ 10.6, 19; DM-24) goes back to the previous release -- the one
 ``gc`` keeps (``steps/history.py``) -- by the deploy plan of that release, with
@@ -19,15 +21,17 @@ the product's commits (the owner's decision of 30.11, DM-241).
 refusal and ``{restore, needed}``. It is "the previous release": a second
 ``rollback`` goes forward again, back to the release the first one left. The
 passport still names its own ref, which the next ``update`` brings back; the
-console says so. On test the stand moves only by its branch: ``rollback`` is a
-refusal that names the commit to revert and the branch.
+console says so. On a test box ``rollback <ref>`` goes to any ref -- back to
+the first commit of the history -- and with no ref to the previous release,
+measuring nothing: a red ``migrate`` is an outcome there, not a refusal. On
+prod and preview a ref of ``rollback`` is refused.
 
 Refused before the run (exit 1, no verdict): an option the verb does not take,
 no source of the passport (no ``--passport``, no registration in the
 Panel, no copy), ``--try`` not ``<service>=<x.y.z>`` or a
-service twice, and on a box whose passport says ``prod`` -- ``destroy`` and
-``reinstall`` without ``--confirm <server.name>``; ``rollback`` on test, and
-on prod without a current release or a previous green one. A passport file its
+service twice, and on prod and preview -- ``destroy`` and ``reinstall``
+without ``--confirm <server.name>``; ``rollback`` with a ref, and without a
+current release or a previous green one. A passport file its
 loader rejects is a message, never a traceback (``cli.py``).
 """
 
@@ -46,7 +50,7 @@ from pridem.stacks.passport import Passport, load_passport
 from pridem.state import STATE, Box
 from pridem.steps.finalize import current_link
 from pridem.steps.git import repo
-from pridem.steps.history import last_deployed, previous_releases
+from pridem.steps.history import previous_releases
 from pridem.steps.passport import Ask
 from pridem.steps.rollback import ROLLBACK_CHECK
 from pridem.steps.sources import COMMIT, Hold
@@ -91,6 +95,13 @@ class DeployArgs(SourceArgs):
     ref: Annotated[str, Field(min_length=1)]
 
 
+class RollbackArgs(SourceArgs):
+    """``rollback [<ref>]``: on a test box any ref -- a commit, a tag, a branch
+    (DM-248); on prod and preview none, the previous release."""
+
+    ref: Annotated[str, Field(min_length=1)] | None = None
+
+
 class ReinstallArgs(SourceArgs):
     new_secrets: bool = False
     confirm: str | None = None
@@ -124,16 +135,19 @@ def _asker(ctx: Context, verb: str) -> Ask | None:
 
 def _asked_name(
     ctx: Context, verb: str, confirm: str | None, passport: Passport | None
-) -> str:
+) -> str | None:
     """The server's name a verb that takes the box down is given: ``--confirm``
     (the Panel), else asked at the terminal -- before the lock: a person
     thinking does not hold the box. No passport, no terminal, nothing typed --
     refused (the owner's decision of 17.11, DM-110: ``destroy`` and
-    ``reinstall`` on any role)."""
+    ``reinstall`` on prod and preview). A test box asks nothing (DM-248):
+    ``None``."""
     if confirm is not None:
         return confirm
     if passport is None:
         raise Refused("confirm-no-passport", {"verb": verb})
+    if passport.server.role == "test":
+        return None
     name = passport.server.name
     answer = ctx.ask(f"Type the server's name to {verb.split()[0]} {name}: ")
     if answer is None:
@@ -143,11 +157,16 @@ def _asked_name(
     return answer
 
 
-def _named(verb: str, confirm: str, passport: Passport | None) -> None:
+def _named(verb: str, confirm: str | None, passport: Passport | None) -> None:
     """Under the lock, against the copy read now (DM-24): the name given is the
-    server's -- on any role (DM-110)."""
+    server's (DM-110); on a test box no name is needed, a name given is still
+    the server's (DM-248)."""
     if passport is None:
         raise Refused("confirm-no-passport", {"verb": verb})
+    if confirm is None:
+        if passport.server.role == "test":
+            return
+        raise Refused("not-confirmed", {"verb": verb})
     if confirm != passport.server.name:
         name = passport.server.name
         raise Refused("confirm-wrong", {"verb": verb, "confirm": confirm, "name": name})
@@ -290,10 +309,15 @@ def _plan_verb(name: str, mode: PlanMode) -> Callable[[Strict, Context], int]:
 
 
 def _rollback(args: Strict, ctx: Context) -> int:
-    """``rollback`` (TZ 10.6, 19; DM-24): on prod the previous release, on test
-    a refusal that says how to roll back by the branch."""
-    if not isinstance(args, SourceArgs):
-        raise TypeError("rollback takes SourceArgs")
+    """``rollback [<ref>]`` (TZ 10.6, 19; DM-24, DM-248). On prod and preview
+    the previous release, the database measured first (``rollback_check``:
+    it goes only forward); a ref is refused there. On a test box nothing
+    holds it: the ref given -- any commit, tag or branch, back to the first
+    commit of the history -- or, with none, the previous release; no
+    ``rollback_check`` -- a red ``migrate`` is an outcome of a test box, not a
+    reason to refuse."""
+    if not isinstance(args, RollbackArgs):
+        raise TypeError("rollback takes RollbackArgs")
     copy = read_copy(ctx)
     file = Path(args.passport) if args.passport is not None else None
     preread = load_passport(file) if file is not None else copy.passport
@@ -305,10 +329,18 @@ def _rollback(args: Strict, ctx: Context) -> int:
         if passport is None:
             raise Refused("no-passport", {"verb": "rollback"})
         stack = repo(passport.product.repo).name
-        if passport.server.role == "test":
-            deployed = last_deployed(box)
-            what = deployed.sha if deployed is not None else "the commit to undo"
-            raise Refused("rollback-test", {"what": what, "ref": passport.product.ref})
+        test = passport.server.role == "test"
+        chosen["passport_ref"] = passport.product.ref
+        if test:
+            chosen["test"] = "yes"
+        if args.ref is not None:
+            if not test:
+                raise Refused(
+                    "rollback-ref-off-test",
+                    {"ref": args.ref, "role": passport.server.role},
+                )
+            chosen["ref"] = args.ref
+            return
         link = current_link(ctx.fs_root, stack)
         if not link.is_symlink():
             raise Refused("rollback-no-current", {"stack": stack})
@@ -323,7 +355,7 @@ def _rollback(args: Strict, ctx: Context) -> int:
             mode="deploy",
             source=source,
             ref=chosen["ref"],
-            rollback=True,
+            rollback="test" not in chosen,  # a test box: nothing measured
             ask=_asker(ctx, "rollback"),
         )
         return deploy_plan(session, ctx.fs_root, wanted, preread)
@@ -333,6 +365,9 @@ def _rollback(args: Strict, ctx: Context) -> int:
         ``update`` brings it back."""
         if verdict.result != "green":
             return []
+        passport_ref = chosen.get("passport_ref")
+        if "test" in chosen and passport_ref not in (None, chosen.get("ref")):
+            return [say(catalog, "@rollback.passport-ref", ref=passport_ref)]
         for step in verdict.steps:
             if step.name == ROLLBACK_CHECK and step.verify is not None:
                 ref = step.verify.get("passport_ref")
@@ -360,7 +395,7 @@ def _destroy(args: Strict, ctx: Context) -> int:
     confirm = args.confirm
     verb = "destroy --all" if args.all else "destroy"
     destroys = DESTROY.destroys(_given(args))  # the registry's mark (DM-198)
-    named = _asked_name(ctx, verb, confirm, copy.passport) if destroys else ""
+    named = _asked_name(ctx, verb, confirm, copy.passport) if destroys else None
 
     def before(box: Box) -> None:
         """The server's name under the lock, on any role (the owner's decision
@@ -425,7 +460,14 @@ REINSTALL = Verb(
     group="deploy",
     destructive=Destructive(always=True),
 )
-ROLLBACK = Verb("rollback", SourceArgs, _rollback, options=SOURCE, group="deploy")
+ROLLBACK = Verb(
+    "rollback",
+    RollbackArgs,
+    _rollback,
+    positionals=("ref",),
+    options=SOURCE,
+    group="deploy",
+)
 DESTROY = Verb(
     "destroy",
     DestroyArgs,

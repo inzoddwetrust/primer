@@ -432,7 +432,8 @@
         "kind": {
           "enum": [
             "branch",
-            "tag"
+            "tag",
+            "commit"
           ],
           "title": "Kind",
           "type": "string"

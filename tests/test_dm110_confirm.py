@@ -1,8 +1,12 @@
 """DM-110 (the owner's decision of 17.11): ``destroy``, ``destroy --all`` and
-``reinstall`` take the server's name on any role -- ``--confirm`` (the
-Panel), else asked at the terminal before the lock; checked under the lock
-against the passport's copy read then; no terminal and no ``--confirm`` --
-refused, nothing taken down."""
+``reinstall`` take the server's name -- ``--confirm`` (the Panel), else asked
+at the terminal before the lock; checked under the lock against the
+passport's copy read then; no terminal and no ``--confirm`` -- refused,
+nothing taken down.
+
+Changed by DM-248, on the dispatcher's word 02.12: a test box allows
+everything -- it asks no name; a name given is still the server's or a
+refusal. On prod and preview as before."""
 
 import io
 from collections.abc import Callable
@@ -64,11 +68,16 @@ def test_the_server_s_name_goes_on_and_any_other_is_refused(
     tmp_path: Path, role: str, verb: list[str]
 ) -> None:
     """``--confirm`` of the box's name -- the run, a verdict, no question;
-    another name -- refused under the lock, no verdict; nothing at all and
-    no terminal -- refused before the lock, no verdict. On every role."""
+    another name -- refused under the lock, no verdict, on every role. Nothing
+    at all and no terminal -- refused before the lock on prod and preview; on
+    test the run, no question (DM-248)."""
     blank_box(tmp_path, role=role, name=NAME)
     code, err, history = _cli(tmp_path, [*verb, "--confirm", "box-2"], _never)
     assert (code, history) == (1, []) and "is not the server's name" in err
+    if role == "test":
+        code, err, history = _cli(tmp_path, verb, _never)
+        assert len(history) == 1, err
+        return
     code, err, history = _cli(tmp_path, verb, _answer(None))
     assert (code, history) == (1, []) and f"--confirm {NAME}, or answer" in err
     code, err, history = _cli(tmp_path, [*verb, "--confirm", NAME], _never)
@@ -79,7 +88,7 @@ def test_the_server_s_name_goes_on_and_any_other_is_refused(
 def test_the_terminal_is_asked_and_its_answer_is_checked_under_the_lock(
     tmp_path: Path, verb: list[str]
 ) -> None:
-    blank_box(tmp_path, role="test", name=NAME)
+    blank_box(tmp_path, role="preview", name=NAME)  # DM-248: test asks nothing
     QUESTIONS.clear()
     code, err, history = _cli(tmp_path, verb, _answer("box-2"))
     assert (code, history) == (1, []) and "'box-2' is not the server's name" in err
@@ -91,14 +100,16 @@ def test_the_terminal_is_asked_and_its_answer_is_checked_under_the_lock(
 
 
 def test_reinstall_takes_the_name_on_any_role(tmp_path: Path) -> None:
-    """D9: ``reinstall`` on ``test`` without the name -- refused; asked at the
-    terminal; with it -- the run."""
+    """D9: ``reinstall`` on prod without the name -- refused; asked at the
+    terminal; with it -- the run. Changed by DM-248: was on test, which asks
+    no name now -- the pair says it."""
     from passport_support import passport_example, section, write_passport
 
-    blank_box(tmp_path, role="test", name=NAME)
+    blank_box(tmp_path, role="prod", name=NAME)
     data = passport_example()
-    section(data, "server")["role"] = "test"
+    section(data, "server")["role"] = "prod"
     section(data, "server")["name"] = NAME
+    section(data, "product")["ref"] = "v1.0.0"
     file = write_passport(tmp_path, data)
     argv = ["reinstall", "--passport", str(file)]
     code, err, history = _cli(tmp_path, argv, _answer(None))
@@ -108,6 +119,13 @@ def test_reinstall_takes_the_name_on_any_role(tmp_path: Path) -> None:
     assert (code, history) == (1, []) and "is not the server's name" in err
     assert QUESTIONS == [f"Type the server's name to reinstall {NAME}: "]
     code, err, history = _cli(tmp_path, [*argv, "--confirm", NAME], _never)
+    assert len(history) == 1, err
+    # the pair: on test no name, no question -- the run
+    test = tmp_path / "test"
+    blank_box(test, role="test", name=NAME)
+    section(data, "server")["role"] = "test"
+    file = write_passport(test, data)
+    code, err, history = _cli(test, ["reinstall", "--passport", str(file)], _never)
     assert len(history) == 1, err
 
 

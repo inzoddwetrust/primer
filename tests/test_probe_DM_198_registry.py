@@ -133,7 +133,12 @@ def test_probe_DM_198_the_marks_of_the_registry_are_what_the_verbs_do(
     that writes none of a verb that does (``ssl status``, ``db connect``), is
     refused ``--command`` before the lock by its words; the box's agent
     refuses the same as ``verb-unknown``. The pair: ``ssl renew`` and ``db
-    dump`` with ``--command`` run, and their verdicts carry the command."""
+    dump`` with ``--command`` run, and their verdicts carry the command.
+
+    Changed by DM-248, on the dispatcher's word 02.12: the box is a test box,
+    which asks no name -- a run without ``--confirm`` goes on to its verdict;
+    another server's name is still refused. The name asked on prod and
+    preview: ``test_dm110_confirm``, ``test_probe_DM_248``."""
     dump = _a_box(tmp_path)
 
     # --- destructive -----------------------------------------------------------
@@ -141,22 +146,24 @@ def test_probe_DM_198_the_marks_of_the_registry_are_what_the_verbs_do(
     assert set(runs) == _named_destructive()
     for case, lines in sorted(runs.items(), key=str):
         for argv in lines:
-            for name in ([], ["--confirm", "box-2"]):  # none, and another's
+            for name in (["--confirm", "box-2"],):  # another's
                 before = _history(tmp_path)
                 with FakeRunner() as runner:  # nothing runs
                     code, out, err = _run(tmp_path, [*argv, *name], runner)
                 assert code == 1 and no_verdict(out), (case, argv, name, err)
                 assert "confirm" in err, (case, argv, name, err)
                 assert _history(tmp_path) == before, (case, argv, name)
-    # the pair: named, each goes on -- a verdict (every command of it refused)
+    # the pair: named, and on a test box not named, each goes on -- a verdict
+    # (every command of it refused)
     for case, lines in sorted(runs.items(), key=str):
         if case[0] in ("destroy", "reinstall"):
             continue  # they take the box down: named last, below
         for argv in lines:
-            before = _history(tmp_path)
-            code, _, err = _run(tmp_path, [*argv, "--confirm", NAME], Refusing())
-            assert "confirm" not in err, (case, argv, err)
-            assert len(_history(tmp_path)) == len(before) + 1, (case, argv, err)
+            for name in (["--confirm", NAME], []):
+                before = _history(tmp_path)
+                code, _, err = _run(tmp_path, [*argv, *name], Refusing())
+                assert "confirm" not in err, (case, argv, name, err)
+                assert len(_history(tmp_path)) == len(before) + 1, (case, argv, err)
     before = _history(tmp_path)
     code, _, err = _run(tmp_path, ["destroy", "--confirm", NAME], Refusing())
     assert "confirm" not in err and len(_history(tmp_path)) == len(before) + 1, err

@@ -156,8 +156,9 @@ def _sources(tmp: Path, role: str, wanted: Wanted) -> tuple[FetchRoot, dict[str,
 @pytest.mark.parametrize(
     ("role", "ref", "want_ref", "tag"),
     [
-        ("test", None, "main", False),  # update, doctor: the passport's branch
-        ("test", "v1.2.0", "v1.2.0", None),  # deploy <ref> on test: tag, else branch
+        # DM-248: any ref of a test box -- a tag, else a branch, else a commit
+        ("test", None, "main", None),  # update, doctor: the passport's
+        ("test", "v1.2.0", "v1.2.0", None),  # deploy <ref>
         ("prod", None, "v1.0.0", True),  # prod: the passport's ref is a tag
         ("prod", "v1.2.0", "v1.2.0", True),
     ],

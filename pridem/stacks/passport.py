@@ -81,7 +81,10 @@ RULES = {
         "the composition and exact versions of services live in primer.lock",
     ),
     "R1.derived": (1, "derived values (the box IP, values from asked) are never kept"),
-    "R4.ref-branch": (4, "on role test product.ref is a branch"),
+    "R4.ref-name": (
+        4,
+        "on role test product.ref is a branch, a tag or a commit -- a name git takes",
+    ),
     "R4.ref-tag": (4, "on roles prod and preview product.ref is a release tag vX.Y.Z"),
     "R5.tls": (5, "policies.tls is present exactly when policies.ssl is provided"),
     "R9.package-version": (9, "a package is pinned to an exact version X.Y.Z"),
@@ -507,6 +510,12 @@ def _is_branch(ref: str) -> bool:
     """A short git branch name, not a tag or a commit (subset of check-ref-format)."""
     if _RELEASE_TAG.fullmatch(ref) or _COMMIT.fullmatch(ref):
         return False
+    return _is_ref_name(ref)
+
+
+def _is_ref_name(ref: str) -> bool:
+    """A name git takes for a ref -- a branch, a tag or a commit's hex (subset
+    of check-ref-format): what a test server may stand on (DM-248)."""
     if _REF_FORBIDDEN.search(ref) or ".." in ref or "@{" in ref or "//" in ref:
         return False
     if ref == "@" or ref.startswith(("-", "/")) or ref.endswith(("/", ".")):
@@ -518,10 +527,10 @@ def _is_branch(ref: str) -> bool:
 
 def _r4_ref(passport: Passport) -> list[Problem]:
     role, ref = passport.server.role, passport.product.ref
-    if role == "test":
-        if _is_branch(ref):
+    if role == "test":  # anything the test server is given (DM-248)
+        if _is_ref_name(ref):
             return []
-        code = "R4.ref-branch"
+        code = "R4.ref-name"
     else:
         if _RELEASE_TAG.fullmatch(ref):
             return []

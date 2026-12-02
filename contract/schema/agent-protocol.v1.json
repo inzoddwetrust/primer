@@ -369,7 +369,7 @@
             "restore-not-dumps",
             "rollback-no-current",
             "rollback-no-previous",
-            "rollback-test",
+            "rollback-ref-off-test",
             "run-id-taken",
             "secrets-unread",
             "seed-confirm-missing",
@@ -1935,7 +1935,8 @@
         "kind": {
           "enum": [
             "branch",
-            "tag"
+            "tag",
+            "commit"
           ],
           "title": "Kind",
           "type": "string"

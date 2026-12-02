@@ -253,8 +253,15 @@ def test_resets_are_refused_before_the_run(
 ) -> None:
     """Refused before the run, nothing ran: two resets at once, a reset with
     ``--dry-run``, a reset without ``--confirm``, ``--confirm`` without a
-    reset, a profile of ``when: install``."""
-    _with(tmp_path, _seeds(reset=RESET, reset_only=RESET_ONLY), reset_all=RESET_ALL)
+    reset, a profile of ``when: install``. Changed by DM-248: a reset without
+    ``--confirm`` is refused on prod -- a test box asks no name."""
+    role = "prod" if said == "--confirm <server.name>" else "test"
+    _with(
+        tmp_path,
+        _seeds(reset=RESET, reset_only=RESET_ONLY),
+        role=role,
+        reset_all=RESET_ALL,
+    )
     full = ["seed", STACK, *argv]
     if "--confirm" not in argv and said not in ("--confirm <server.name>",):
         full = [*full, *CONFIRM]

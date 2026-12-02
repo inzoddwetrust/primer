@@ -257,7 +257,9 @@ def test_probe_DM_22_destroy_all_requires_server_name(
     volume is named to ``docker volume rm`` (below)."""
     blank_box(tmp_path, role=role, name="box-1")
     journal = tmp_path / "opt" / "pridem" / "journal"
-    for confirm in ([], ["--confirm", "box-2"]):
+    # DM-248: a test box asks no name; another server's name is refused on all
+    asked: list[str] | None = [] if role != "test" else None
+    for confirm in [c for c in (asked, ["--confirm", "box-2"]) if c is not None]:
         with FakeRunner() as runner:
             code, out, err = _cli(tmp_path, ["destroy", "--all", *confirm], runner)
         assert code == 1 and no_verdict(out), err

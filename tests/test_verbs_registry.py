@@ -267,12 +267,16 @@ def test_a_verb_asks_the_server_s_name_by_its_mark_and_by_nothing_else(
     refused and nothing is written; with the mark taken off that entry -- the
     same command line, the same box -- nobody asks for a name, and the run
     goes on to its plan and its verdict. A body that kept a rule of its own
-    would refuse both."""
+    would refuse both.
+
+    Changed by DM-248: the box is a test box, which asks no name -- the
+    marked run is given another server's name, refused by the mark; the
+    unmarked one, given none, goes on."""
     dump = _a_box(tmp_path)
     argv = [str(dump) if word == "<dump>" else word for word in argv]
     before = _history(tmp_path)
     with FakeRunner() as runner:
-        code, _, err = _run(tmp_path, argv, runner)
+        code, _, err = _run(tmp_path, [*argv, "--confirm", "box-2"], runner)
     assert code == 1 and "confirm" in err and _history(tmp_path) == before, err
     verb = getattr(module, constant)
     unmarked = dataclasses.replace(verb, destructive=Destructive())

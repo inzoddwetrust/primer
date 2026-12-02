@@ -8,14 +8,9 @@ share this module, so that they never disagree:
   or incomplete verdict whose ``finalize`` put another release of the stack in
   ``current`` -- a release that went live (DM-92: ``incomplete`` is a frequent
   end of a deploy since DM-63).
-  ``gc`` keeps that release's images and worktree; ``rollback`` on prod goes
-  back to it (DM-24), so the release it goes to is one ``gc`` kept.
-- ``last_deployed`` -- the newest verdict of a deploy (``install``,
-  ``reinstall``, ``update``, ``deploy``) that says which commit of the root
-  stack it fetched: ``rollback`` on test names it as the commit to revert. A
-  verdict with no such commit (a ref the remote has not, a run cut before
-  ``fetch_root``) is passed over. A red deploy blocks nothing: the rule of the
-  stand is gone from the machine (the owner's decision of 30.11, DM-241).
+  ``gc`` keeps that release's images and worktree; ``rollback`` goes back to
+  it (DM-24; on a test box when it is given no ref, DM-248), so the release
+  it goes to is one ``gc`` kept.
 - ``instance_set`` -- when and by which run the instance of a test server came
   to stand (DM-241): the newest verdict that went live (``finalize`` ok) and
   whose ``fetch_passport`` says it set that instance (``instance_set``). Who
@@ -91,43 +86,6 @@ def previous_releases(box: Box, current: Mapping[str, str]) -> Releases:
             found.previous[stack] = release
             found.previous_verdicts[stack] = verdict
     return found
-
-
-def target_commit(verdict: Verdict) -> str | None:
-    """The commit of the root stack ``verdict`` fetched (``fetch_root``)."""
-    for step in verdict.steps:
-        if step.name != "fetch_root" or step.status != "ok" or step.verify is None:
-            continue
-        head = step.verify.get("head")
-        if isinstance(head, str):
-            return head
-    return None
-
-
-@dataclass(frozen=True)
-class Deployed:
-    """The newest deploy that fetched a commit of the root stack: its run and
-    its commit."""
-
-    run_id: str
-    sha: str
-
-
-def last_deployed(box: Box) -> Deployed | None:
-    """The newest verdict of a deploy that fetched a commit of the root stack;
-    ``None`` -- there is none."""
-    for run_id in reversed(box.history_ids()):
-        try:
-            verdict = box.read_verdict(run_id)
-        except VerdictDamaged:
-            continue
-        if verdict.verb not in DEPLOYS:
-            continue
-        sha = target_commit(verdict)
-        if sha is None:
-            continue
-        return Deployed(run_id, sha)
-    return None
 
 
 @dataclass(frozen=True)

@@ -557,7 +557,9 @@ def test_db_restore_asks_the_server_s_name_on_any_role(
     return; the steps after it move one place on."""
     blank_box(tmp_path, role=role, name="box-1")
     path = _a_dump(tmp_path)
-    for confirm in ([], ["--confirm", "box-2"]):
+    # DM-248: a test box asks no name; another server's name is refused on all
+    asked: list[str] | None = [] if role != "test" else None
+    for confirm in [c for c in (asked, ["--confirm", "box-2"]) if c is not None]:
         with FakeRunner() as runner:
             code, out, err = _cli(
                 tmp_path, ["db", "restore", STACK, str(path), *confirm], runner

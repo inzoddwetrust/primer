@@ -111,9 +111,9 @@ REFUSALS: Mapping[str, str] = {
         "install --restore: the box is not clean -- it has a composition "
         "({state}); restore a dump into it with pridem db restore"
     ),
-    "rollback-test": (
-        "rollback on test moves the stand only by its branch: git revert {what} "
-        "on {ref}, push it, then pridem update"
+    "rollback-ref-off-test": (
+        "rollback {ref}: a ref is a test box's; on {role} rollback goes to the "
+        "previous release"
     ),
     "rollback-no-current": "rollback: {stack} has no current release",
     "rollback-no-previous": "rollback: no previous green release of {stack}",

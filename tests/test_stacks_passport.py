@@ -50,12 +50,15 @@ def test_example_loads_with_secrets_hidden(tmp_path: Path) -> None:
         ("test", "main", []),
         ("test", "feature/x", []),
         ("test", "v1.2", []),  # a legal branch name, not a release tag
-        ("test", "v1.2.3", [("product.ref", "R4.ref-branch")]),
-        ("test", "9a1c4e2", [("product.ref", "R4.ref-branch")]),
-        ("test", "a..b", [("product.ref", "R4.ref-branch")]),
-        ("test", "-x", [("product.ref", "R4.ref-branch")]),
-        ("test", "x.lock", [("product.ref", "R4.ref-branch")]),
-        ("test", "a b", [("product.ref", "R4.ref-branch")]),
+        # DM-248: a test box takes a tag and a commit too; a name git does not
+        # take is still refused
+        ("test", "v1.2.3", []),
+        ("test", "9a1c4e2", []),
+        ("test", "9a1c4e2" + "0" * 33, []),
+        ("test", "a..b", [("product.ref", "R4.ref-name")]),
+        ("test", "-x", [("product.ref", "R4.ref-name")]),
+        ("test", "x.lock", [("product.ref", "R4.ref-name")]),
+        ("test", "a b", [("product.ref", "R4.ref-name")]),
         ("prod", "v1.2.3", []),
         ("prod", "main", [("product.ref", "R4.ref-tag")]),
         ("prod", "9a1c4e2", [("product.ref", "R4.ref-tag")]),

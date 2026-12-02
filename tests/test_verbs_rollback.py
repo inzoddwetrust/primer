@@ -1,5 +1,7 @@
-"""``rollback`` (TZ 10.6, 19; DM-24): on test the stand moves only by its
-branch; on prod the previous release, unless migrations ran between them.
+"""``rollback`` (TZ 10.6, 19; DM-24): on prod the previous release, unless
+migrations ran between them. A test box goes anywhere (DM-248, the probes of
+``test_probe_DM_248``): the probe of DM-24 that held its refusal is gone with
+it, on the dispatcher's word 02.12.
 
 The previous release is the one ``gc`` keeps (``steps/history.py``): the
 newest green verdict whose ``finalize`` put another release in ``current``.
@@ -40,7 +42,6 @@ from history_support import (
 )
 from passport_support import passport_example, section, write_passport
 from plan_support import plan
-from refusal_support import no_verdict
 
 from pridem.cli import run
 from pridem.events import Code, Secrets, StepRecord
@@ -121,30 +122,6 @@ def _measured(fs_root: Path, port: int) -> list[FakeCall]:
 
 
 # --- probes ---------------------------------------------------------------------
-
-
-def test_probe_DM_24_test_rollback_never_moves_current_past_branch(
-    tmp_path: Path,
-) -> None:
-    """On test ``rollback`` is a refusal that says how to roll back by the
-    branch -- the red commit to revert and the branch -- with no journal, no
-    verdict and ``current`` where it was. The pair: on prod with a previous
-    release the verb runs a plan of that release."""
-    red = sha("b")
-    file = release_box(
-        tmp_path,
-        "test",
-        sha("1"),
-        released(1, sha("1")),
-        deploy_verdict(2, head=red),
-    )
-    link = tmp_path / "opt" / STACK / "current"
-    code, out, err, added = _cli(tmp_path, file, FakeRunner())
-    assert code == 1 and no_verdict(out)
-    assert f"git revert {red} on main" in err, err
-    assert added == []
-    assert list((tmp_path / "opt" / "pridem" / "journal").iterdir()) == []
-    assert link.resolve() == tmp_path / "opt" / STACK / "releases" / sha("1")
 
 
 def test_probe_DM_24_prod_rollback_to_previous_release_without_migrations(

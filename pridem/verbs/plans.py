@@ -276,9 +276,9 @@ def deploy_plan(
             return None
         role = passport.server.role
         ref = wanted.ref if wanted.ref is not None else passport.product.ref
-        tag: bool | None = role != "test"
-        if wanted.ref is not None and role == "test":
-            tag = None  # a tag of that name, else a branch
+        # a test box takes any ref (DM-248): a tag of that name, else a
+        # branch, else a commit by its hex; prod and preview -- a release tag
+        tag: bool | None = None if role == "test" else True
         edition = passport.edition
 
         def chosen(product: Product) -> list[str]:
@@ -771,7 +771,8 @@ def deploy_plan(
                 )
             )
         target_of = known.fetch_root.target
-        tag = target_of is not None and target_of.tag
+        # a tag or a commit is no branch: nothing to push the types to
+        tag = target_of is not None and (target_of.tag or target_of.pinned)
         made.append(
             Types(
                 product,

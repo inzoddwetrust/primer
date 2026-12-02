@@ -4614,6 +4614,33 @@ DM183_VERB = """\
 """
 
 
+def test_probe_DM_248_a_test_box_stands_on_a_tag(tmp_path: Path, mirror: Path) -> None:
+    """DM-248, the first case of the card (GooDo on a tag of velo): a test box
+    whose passport names a tag stands on it -- ``update`` fetches the tag, the
+    release is named by it, ``current`` points there, the heartbeat says
+    ``kind: tag``. Measured into the run's journal (par0 14.3): the fact of
+    ``fetch_root``. The box goes back to the branch after it, for the last
+    test of the group."""
+    tag = "dm248-tested"
+    _run(["git", "--git-dir", str(mirror), "tag", "-f", tag, BLANK_COMMIT])
+    file = _passport(tmp_path, version=45)
+    data = yaml.safe_load(file.read_text())
+    data["product"]["ref"] = tag
+    file.write_text(yaml.safe_dump(data, sort_keys=False))
+    verdict, printed = _install(file, "update")
+    facts = {step.name: step.verify or {} for step in verdict.steps}
+    warnings.warn(f"DM-248 measure: {facts.get('fetch_root')}", stacklevel=1)
+    assert verdict.result == "green", printed
+    assert (OPT / "current").resolve().name == tag, printed
+    code, out, err = _pridem("--json", "state")
+    assert code == 0, err
+    product = json.loads("".join(out))["components"]["product"]
+    assert (product["ref"], product["kind"], product["release"]) == (tag, "tag", tag)
+    back, printed = _install(_passport(tmp_path, version=45), "update")
+    assert back.result == "green", printed
+    assert (OPT / "current").resolve().name != tag
+
+
 def test_tier3_a_command_plan_prints_no_secret_of_the_box(
     tmp_path: Path, mirror: Path
 ) -> None:

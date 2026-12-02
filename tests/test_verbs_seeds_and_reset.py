@@ -192,7 +192,7 @@ def test_db_reset_on_test_with_the_name_makes_the_database_new(tmp_path: Path) -
     ("role", "confirm", "said"),
     [
         ("preview", ["--confirm", "box-1"], "role test only"),
-        ("test", [], "--confirm box-1"),
+        # DM-248: a test box asks no name -- one given is still the server's
         ("test", ["--confirm", "box-2"], "--confirm box-1"),
     ],
 )
