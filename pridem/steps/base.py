@@ -161,7 +161,10 @@ class Step(ABC):
     something of the host for the time of the run and ``finally`` gives it
     back (``wait_host_quiet``: the apt timers): what it would do is no
     difference of the box from its passport, and ``doctor`` names none
-    (DM-105).
+    (DM-105); ``quiet`` -- its ``act`` changes nothing that runs and nothing a
+    person deployed (``gc``, ``finalize``, the giving back of the timers): it
+    is not among the steps that acted (``report.acted``, DM-250), nor is a
+    step ``for_the_run``.
     """
 
     name: str
@@ -187,6 +190,7 @@ class Step(ABC):
     final_check: bool = False
     rechecked: bool = True
     for_the_run: bool = False
+    quiet: bool = False
 
     @abstractmethod
     def check(self, ctx: StepContext) -> CheckResult:

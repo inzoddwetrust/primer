@@ -327,6 +327,12 @@ class PlanOutcome:
     """With ``needs_restore``: every step that crossed the point of no return
     crossed no data -- ``restore/empty``, nothing to restore (DM-132)."""
     interrupted: bool = False
+    acted: tuple[str, ...] = ()
+    """``<stack>/<step>`` of the steps that acted (DM-250): none -- the box
+    stands as it should, nothing changed."""
+    plan_steps: int | None = None
+    """The steps of ``main`` the plan ran for its role (DM-250): the ``M`` of
+    "step N of M" at the end of the run."""
 
 
 @dataclass(frozen=True)
@@ -336,6 +342,11 @@ class StepStarted:
     name: str
     order: int
     started: datetime
+    index: int | None = None
+    """``main``: the step's number in the run, from 1 (DM-250)."""
+    total: int | None = None
+    """``main``: the steps the run knows it runs now -- it grows when a
+    deferred stack is made."""
 
 
 @dataclass(frozen=True)

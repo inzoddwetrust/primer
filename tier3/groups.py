@@ -145,6 +145,8 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("test_tier3_a_job_runs_before_its_dependent_on_every_deploy", "g"),
     ("test_tier3_a_project_verb_runs_in_its_service", "g"),
     ("test_tier3_logs_restart_stop_start_and_a_read_only_session", "g"),
+    # DM-250: an update with nothing changed stops nothing
+    ("test_probe_DM_250_an_update_with_nothing_changed_stops_nothing", "g"),
     # DM-248: a test box on a tag, back to the branch after it
     ("test_probe_DM_248_a_test_box_stands_on_a_tag", "g"),
     ("test_tier3_a_command_plan_prints_no_secret_of_the_box", "g"),

@@ -329,6 +329,16 @@ class StepStartedLine(Strict):
     name: Text
     order: int
     started: Moment
+    index: Annotated[int, Field(ge=1)] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    """``main``: the step's number in the run, from 1 -- "step N of M" of the
+    Panel (DM-250)."""
+    total: Annotated[int, Field(ge=1)] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    """``main``: the steps the run knows it runs now; it grows when the plan
+    makes a deferred stack (a product's entries after ``check_lock``)."""
 
 
 class StepFinishedLine(Strict):
@@ -499,6 +509,10 @@ def _event_line(event: JournalEvent, secrets: Secrets) -> dict[str, Json]:
             "order": event.order,
             "started": _stamp(event.started),
         }
+        if event.index is not None:  # main: "step N of M" (DM-250)
+            raw["index"] = event.index
+        if event.total is not None:
+            raw["total"] = event.total
     elif isinstance(event, StepFinished):
         record = event.record
         raw = {
@@ -629,7 +643,15 @@ def _event(
             )
         return RecipientNeeded(found.key, found.wait_s)
     if isinstance(line, StepStartedLine):
-        return StepStarted(line.phase, line.stack, line.name, line.order, line.started)
+        return StepStarted(
+            line.phase,
+            line.stack,
+            line.name,
+            line.order,
+            line.started,
+            index=line.index,
+            total=line.total,
+        )
     if isinstance(line, StepFinishedLine):
         reason = None
         if line.reason is not None:

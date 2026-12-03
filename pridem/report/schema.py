@@ -494,6 +494,11 @@ class DnsCheck(Strict):
 class Report(Strict):
     failures: list[Failure]
     incomplete: list[IncompleteEntry]
+    acted: list[Text] | None = Field(default=None, exclude_if=_is_none)
+    """DM-250: ``<stack>/<step>`` of every step that acted, in order -- the
+    steps that change what runs or what is on the box; ``gc`` and
+    ``finalize`` aside. Empty -- nothing changed: the box stands as it
+    should. Absent -- a verdict of a machine before it."""
     doctor_diff: list[DoctorDiff] | None = Field(default=None, exclude_if=_is_none)
     dns: list[DnsCheck] | None = Field(default=None, exclude_if=_is_none)
 
@@ -531,6 +536,12 @@ class Verdict(Strict):
     composition_before: Composition
     composition_after: Composition
     steps: list[Step]
+    plan_steps: Annotated[int, Field(ge=0)] | None = Field(
+        default=None, exclude_if=_is_none
+    )
+    """DM-250: the steps of ``main`` the run ran for its role -- the ``M`` of
+    "step N of M"; absent -- a verdict of a machine before it, or a verb
+    without a plan."""
     report: Report
     junit: Junit | None = Field(default=None, exclude_if=_is_none)
     log_ref: Text | None = Field(default=None, exclude_if=_is_none)
@@ -638,6 +649,7 @@ def build_verdict(
     report: dict[str, Json] = {
         "failures": [dict(item) for item in failures],
         "incomplete": incomplete,
+        "acted": list[Json](outcome.acted),
     }
     if outcome.mode == "doctor":
         report["doctor_diff"] = [
@@ -671,6 +683,7 @@ def build_verdict(
             *(_step("restore", record) for record in outcome.restore),
             *(_step("finally", record) for record in outcome.finally_),
         ],
+        **({} if outcome.plan_steps is None else {"plan_steps": outcome.plan_steps}),
         "report": report,
         **({"log_ref": f"journal/{run_id}.jsonl"} if journal else {}),
         **({} if command is None else {"command": command}),

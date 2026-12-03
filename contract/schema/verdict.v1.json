@@ -597,6 +597,14 @@
     "Report": {
       "additionalProperties": false,
       "properties": {
+        "acted": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Acted",
+          "type": "array"
+        },
         "dns": {
           "items": {
             "$ref": "#/$defs/DnsCheck"
@@ -1033,6 +1041,11 @@
     "passport_version": {
       "minimum": 1,
       "title": "Passport Version",
+      "type": "integer"
+    },
+    "plan_steps": {
+      "minimum": 0,
+      "title": "Plan Steps",
       "type": "integer"
     },
     "report": {

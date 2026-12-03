@@ -1,12 +1,15 @@
 name: release
 
-# A release of the machine is a tag v{__version__} on the first parent of main
-# (TZ section 10.2), made by the button alone -- Actions, release, Run
-# workflow on main (DM-125; DM-187 closed the way of a pushed tag, DM-119).
-# The first step of the release job names the tag and the commit -- TAG and
-# SHA, every later step reads them -- and refuses, before anything is made: a
-# run off main, a tag that exists, a version not after the last. Tier 1 runs
-# on the commit first, with every check of ci.yml. The pinned build backend,
+# A release of the machine is a tag vX.Y.Z on the first parent of main (TZ
+# section 10.2), made by the button alone -- Actions, release, Run workflow on
+# main, the version asked (DM-125, DM-119; DM-250: no commit carries the
+# version -- the code says 0.0.0.dev0, the release writes the tag's version
+# into its build). The job choose names the tag and the commit -- TAG and SHA,
+# every later step reads them -- and refuses, before anything is made: a run
+# off main, a version not of the form, a tag that exists, a version not after
+# the last; the commit is the newest of the first parent of main on which
+# ci.yml finished green and a run of tier3.yml ran every group green. Tier 1
+# runs on that commit first, with every check of ci.yml. The pinned build backend,
 # the runtime and the package are installed before any step holds the job
 # token; on that commit the run of ci.yml (a push to main) must have finished
 # green, and a run of tier3.yml where every group ran green -- a push of some
@@ -25,6 +28,11 @@ name: release
 
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: "the version to release, X.Y.Z"
+        required: true
+        type: string
 
 concurrency:
   group: release
@@ -38,11 +46,100 @@ defaults:
     shell: bash
 
 jobs:
+  choose:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      sha: ${{ steps.commit.outputs.sha }}
+    steps:
+      # checked out with every tag: the button reads the tags and the history
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # The tag of this release, from the version asked: its form is checked
+      # here, before any step uses it -- in a sed expression, a path, an asset
+      # name.
+      - name: the tag and the commit of this release
+        id: tag
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ]; then
+            echo "a release is made by the button alone, not by $GITHUB_EVENT_NAME"
+            exit 1
+          fi
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "the release is run on main, not $GITHUB_REF"
+            exit 1
+          fi
+          tag="v$VERSION"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "tag '$tag' is not vX.Y.Z"
+            exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then
+            echo "$tag exists: this version is released"
+            exit 1
+          fi
+          git tag --list "v*" > "$RUNNER_TEMP/tags"
+          last=$({ grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' "$RUNNER_TEMP/tags" || true; } | sort -V | tail -n 1)
+          if [ -n "$last" ] && [ "$(printf '%s\n%s\n' "$last" "$tag" | sort -V | tail -n 1)" != "$tag" ]; then
+            echo "$tag is not after $last"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "release $tag ($GITHUB_EVENT_NAME)"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --require-hashes -r requirements-build.lock
+      # the runtime and the package for tools/ and tier3/groups.py
+      - run: python -m pip install --no-index --find-links wheels/ --require-hashes -r requirements.lock
+      - run: python -m pip install --no-index --no-deps --no-build-isolation -e .
+      # The commit: the newest of the first parent of main on which ci.yml (a
+      # push) finished green and a run of tier3.yml ran every group green --
+      # a push of some groups is never a release's (DM-125) -- no waiting.
+      - name: the last commit of main with ci and tier 3 green
+        id: commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPTH: "50"
+        run: |
+          # into a file, not a pipe: rev-list into a reader that leaves early
+          # dies of SIGPIPE, which pipefail turns into a refusal
+          git rev-list --first-parent -n "$DEPTH" origin/main > "$RUNNER_TEMP/first-parent"
+          found=""
+          while read -r sha; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$sha&event=push&per_page=100" > "$RUNNER_TEMP/runs-ci.json"
+            python3 tools/release_commit.py "$RUNNER_TEMP/runs-ci.json" || continue
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/tier3.yml/runs?head_sha=$sha&per_page=100" > "$RUNNER_TEMP/runs-tier3.json"
+            rm -rf "$RUNNER_TEMP/tier3-jobs"
+            mkdir -p "$RUNNER_TEMP/tier3-jobs"
+            for id in $(python3 -c 'import json, sys; print(" ".join(str(r["id"]) for r in json.load(open(sys.argv[1]))["workflow_runs"]))' "$RUNNER_TEMP/runs-tier3.json"); do
+              gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?per_page=100" > "$RUNNER_TEMP/tier3-jobs/$id.json"
+            done
+            python3 tier3/groups.py --full-run "$RUNNER_TEMP/runs-tier3.json" "$RUNNER_TEMP/tier3-jobs" || continue
+            found="$sha"
+            break
+          done < "$RUNNER_TEMP/first-parent"
+          if [ -z "$found" ]; then
+            echo "no commit of the last $DEPTH of main has ci and tier 3 green: no release"
+            exit 1
+          fi
+          echo "sha=$found" >> "$GITHUB_OUTPUT"
+          echo "the release is $found"
+
   tier1:
+    needs: choose
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          ref: ${{ needs.choose.outputs.sha }}
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
@@ -115,62 +212,42 @@ jobs:
           fi
 
   release:
-    needs: tier1
+    needs: [choose, tier1]
     runs-on: ubuntu-24.04
     environment: release  # main only (DM-187, D2)
     permissions:
       contents: write
       actions: read
     steps:
-      # checked out with every tag: the button reads the version and the tags
+      # checked out at the chosen commit, with the history of main
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          ref: ${{ needs.choose.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
-      # The tag and the commit of this release, for every later step (DM-119):
-      # a pushed tag and its commit, or the button's v{__version__} and the
-      # head of main. The tag is a name anyone who can push a tag chooses: its
-      # form is checked here, before any step uses it -- in a sed expression,
-      # a path, an asset name.
-      - name: the tag and the commit of this release
+      # The tag and the commit choose named -- the only step that reads them
+      # from the job's needs; every later step reads TAG and SHA.
+      - name: the tag and the commit choose named
+        env:
+          CHOSEN_TAG: ${{ needs.choose.outputs.tag }}
+          CHOSEN_SHA: ${{ needs.choose.outputs.sha }}
         run: |
-          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ]; then
-            echo "a release is made by the button alone, not by $GITHUB_EVENT_NAME"
+          if [[ ! "$CHOSEN_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || [[ ! "$CHOSEN_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "choose named no tag or no commit"
             exit 1
           fi
-          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
-            echo "the release is run on main, not $GITHUB_REF"
+          if [ "$(git rev-parse HEAD)" != "$CHOSEN_SHA" ]; then
+            echo "the checkout is not $CHOSEN_SHA"
             exit 1
           fi
-          version=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' pridem/__init__.py)
-          tag="v$version"
-          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "tag '$tag' is not vX.Y.Z"
-            exit 1
-          fi
-          if git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then
-            echo "$tag exists: this version is released -- raise __version__"
-            exit 1
-          fi
-          git tag --list "v*" > "$RUNNER_TEMP/tags"
-          last=$({ grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' "$RUNNER_TEMP/tags" || true; } | sort -V | tail -n 1)
-          if [ -n "$last" ] && [ "$(printf '%s\n%s\n' "$last" "$tag" | sort -V | tail -n 1)" != "$tag" ]; then
-            echo "$tag is not after $last"
-            exit 1
-          fi
-          echo "TAG=$tag" >> "$GITHUB_ENV"
-          echo "SHA=$GITHUB_SHA" >> "$GITHUB_ENV"
-          echo "release $tag at $GITHUB_SHA ($GITHUB_EVENT_NAME)"
+          echo "TAG=$CHOSEN_TAG" >> "$GITHUB_ENV"
+          echo "SHA=$CHOSEN_SHA" >> "$GITHUB_ENV"
+          echo "release $CHOSEN_TAG at $CHOSEN_SHA"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
-      - name: tag is v{__version__} on the first parent of main
+      - name: the commit is on the first parent of main
         run: |
-          version=$(python -c 'import re, pathlib; print(re.search(r"__version__ = \"([^\"]+)\"", pathlib.Path("pridem/__init__.py").read_text()).group(1))')
-          if [ "$TAG" != "v$version" ]; then
-            echo "tag $TAG is not v$version (pridem/__init__.py)"
-            exit 1
-          fi
           # into a file, not a pipe: grep -q stops at the first match, and
           # rev-list writing a long history into the closed pipe dies of
           # SIGPIPE, which pipefail turns into a refusal
@@ -188,20 +265,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SHA&event=push&per_page=100" > "$RUNNER_TEMP/runs-ci.yml.json"
-          python3 - "$RUNNER_TEMP/runs-ci.yml.json" <<'EOF'
-          import json
-          import sys
-
-          with open(sys.argv[1], encoding="utf-8") as handle:
-              runs = json.load(handle)["workflow_runs"]
-          if not runs:
-              sys.exit("ci.yml has not run on this commit: no release")
-          last = max(runs, key=lambda run: run["run_number"])
-          state = last["conclusion"] if last["status"] == "completed" else last["status"]
-          if state != "success":
-              sys.exit(f"ci.yml on this commit is {state}: {last['html_url']}")
-          print(f"ci.yml on this commit is green: {last['html_url']}")
-          EOF
+          python3 tools/release_commit.py "$RUNNER_TEMP/runs-ci.yml.json"
           # tier 3: a run where every group ran green -- a push of some groups
           # is never a release's (DM-125); by a push or by hand
           gh api "repos/$GITHUB_REPOSITORY/actions/workflows/tier3.yml/runs?head_sha=$SHA&per_page=100" > "$RUNNER_TEMP/runs-tier3.json"
@@ -211,7 +275,23 @@ jobs:
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?per_page=100" > "$RUNNER_TEMP/tier3-jobs/$id.json"
           done
           python3 tier3/groups.py --full-run "$RUNNER_TEMP/runs-tier3.json" "$RUNNER_TEMP/tier3-jobs"
+      # The tag's version, into the tree of this build alone -- no commit
+      # carries it (DM-250): the one line of the version of development.
+      - name: the version of the tag, into the build
+        run: |
+          if [ "$(grep -c '^__version__ = "0.0.0.dev0"$' pridem/__init__.py)" != 1 ]; then
+            echo "pridem/__init__.py holds no version of development"
+            exit 1
+          fi
+          sed -i "s/^__version__ = \"0.0.0.dev0\"\$/__version__ = \"${TAG#v}\"/" pridem/__init__.py
+          grep -x "__version__ = \"${TAG#v}\"" pridem/__init__.py
       - run: python -m pip wheel --no-deps --no-build-isolation --no-index -w dist .
+      # The version inside the wheel is the tag's: its metadata and its code.
+      - name: the wheel is the version of the tag
+        run: |
+          wheel="dist/pridem-${TAG#v}-py3-none-any.whl"
+          unzip -p "$wheel" "pridem-${TAG#v}.dist-info/METADATA" | grep -x "Version: ${TAG#v}"
+          unzip -p "$wheel" pridem/__init__.py | grep -x "__version__ = \"${TAG#v}\""
       - name: install.sh with its pins
         run: |
           wheel="dist/pridem-${TAG#v}-py3-none-any.whl"

@@ -4620,6 +4620,44 @@ DM183_VERB = """\
 """
 
 
+def _running_since() -> dict[str, str]:
+    """Every running container of the box's stacks: its id -> when it started."""
+    ids = _stdout(
+        ["docker", "ps", "-q", "--no-trunc", "--filter", "label=pridem.stack"]
+    )
+    if not ids:
+        return {}
+    lines = _stdout(
+        ["docker", "inspect", "--format", "{{.Id}} {{.State.StartedAt}}", *ids]
+    )
+    return dict(line.split(" ", 1) for line in lines)
+
+
+def test_probe_DM_250_an_update_with_nothing_changed_stops_nothing(
+    tmp_path: Path, mirror: Path
+) -> None:
+    """DM-250 (GooDo: a brand's update with the same versions stopped the
+    services and the site was down): an update with a passport, then the
+    same update again -- nothing changed, so the second run acts nowhere
+    (``report.acted`` empty), and every container of the box is the one that
+    ran before, started when it started. Measured into the run's journal
+    (par0 14.3): the steps that acted in the first run and in the second."""
+    assert (OPT / "current").is_symlink(), "the whole install runs first"
+    file = _passport(tmp_path, version=44)
+    first, printed = _install(file, "update")
+    assert first.result == "green", printed
+    before = _running_since()
+    again, printed = _install(file, "update")
+    warnings.warn(
+        f"DM-250 measure: acted {first.report.acted} then {again.report.acted}",
+        stacklevel=1,
+    )
+    assert again.result == "green", printed
+    assert again.report.acted == [], printed
+    assert before and _running_since() == before
+    assert again.plan_steps is not None and again.plan_steps > 0
+
+
 def test_probe_DM_248_a_test_box_stands_on_a_tag(tmp_path: Path, mirror: Path) -> None:
     """DM-248, the first case of the card (GooDo on a tag of velo): a test box
     whose passport names a tag stands on it -- ``update`` fetches the tag, the
@@ -6966,8 +7004,17 @@ def _release_after(version: str) -> tuple[str, str]:
     clone, bare = work / "clone", Path("/tmp/tier3/primer-next.git")  # noqa: S108
     shutil.rmtree(bare, ignore_errors=True)
     _run(["git", "clone", "--quiet", "/tmp/tier3/primer.git", str(clone)])  # noqa: S108
+    # DM-250: the commit carries the version of development, the run's build
+    # its own -- the line of the version is replaced, whatever it says
     init = clone / "pridem" / "__init__.py"
-    init.write_text(init.read_text().replace(f'"{version}"', f'"{new}"'))
+    text, count = re.subn(
+        r'^__version__ = "[^"]+"$',
+        f'__version__ = "{new}"',
+        init.read_text(),
+        flags=re.M,
+    )
+    assert count == 1, "one line of the version"
+    init.write_text(text)
     who = ["-c", "user.name=tier3", "-c", "user.email=tier3@primer.invalid"]
     _run(["git", "-C", str(clone), *who, "commit", "--quiet", "-am", f"release {tag}"])
     _run(["git", "-C", str(clone), "tag", tag])

@@ -4,7 +4,8 @@ name: tier3
 # that a box does not have -- docker, Python outside the system one -- goes
 # first, so the bootstrap is real. The wheel is built in the run from the pinned
 # backend; install.sh gets its pins from this run -- the pushed commit under a
-# temporary tag v{__version__} in a local bare clone, the wheel by file:// --
+# temporary tag v0.0.0 in a local bare clone (DM-250: the code says
+# 0.0.0.dev0, the build of the run 0.0.0), the wheel by file:// --
 # and installs the machine the way it installs a box. Then the tier 3 probes run
 # as root against the installed binary. No step depends on the directory it
 # starts in: the job runs in the clone ($GITHUB_WORKSPACE, checked out first)
@@ -176,6 +177,15 @@ jobs:
           sudo apt-get -o DPkg::Lock::Timeout=600 install -y python3-venv
           python3 -m venv /tmp/build
           /tmp/build/bin/python -m pip install --require-hashes -r "$GITHUB_WORKSPACE/requirements-build.lock"
+          # DM-250: the code carries the version of development; the run
+          # installs the machine as a release does -- vX.Y.Z -- so its build
+          # says 0.0.0, written into this run's tree alone
+          init="$GITHUB_WORKSPACE/pridem/__init__.py"
+          if [ "$(grep -c '^__version__ = "0.0.0.dev0"$' "$init")" != 1 ]; then
+            echo "the code holds no version of development"
+            exit 1
+          fi
+          sed -i 's/^__version__ = "0.0.0.dev0"$/__version__ = "0.0.0"/' "$init"
           /tmp/build/bin/python -m pip wheel --no-deps --no-build-isolation --no-index -w /tmp/tier3/dist "$GITHUB_WORKSPACE"
       - name: the week, for the key of apt's cache
         id: week

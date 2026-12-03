@@ -13,12 +13,14 @@ migration"; more than one is red too -- both before anything is written. One
 head is compared with the
 revision the running application reports (``/health.alembic_head``, TZ 11,
 read by ``observe`` of DM-15): the same -- no ``act``, the point of no return
-is not crossed; another, no answer, no running ``app`` (a first install) --
-``act``. With no answer, a plan that acts reads the database's own revision
-in ``check`` (``alembic current --verbose``, its database up by
-``depends_on``): one the code does not hold is ``db-ahead`` before the point of
-no return, which the plan crosses when ``act`` begins (DM-186, B14). ``check``
-of ``doctor`` starts no database.
+is not crossed; another -- ``act``. With no head said -- no answer, a
+``/health`` without ``alembic_head`` (a service), no running ``app`` -- a plan
+that acts reads the database's own revision in ``check`` (``alembic current
+--verbose``, its database up by ``depends_on``; it stops nothing): the
+image's head -- no ``act`` (DM-250: nothing changed is nothing stopped); one
+the code does not hold is ``db-ahead`` before the point of no return, which
+the plan crosses when ``act`` begins (DM-186, B14); another or none (a first
+install) -- ``act``. ``check`` of ``doctor`` starts no database.
 
 ``act`` runs the declared ``migrate`` in ``run --rm <app>`` -- its database
 comes up by ``depends_on`` -- and ``verify`` reads ``alembic current`` back:
@@ -315,7 +317,13 @@ class Migrate(Step):
             # before the plan crosses the point of no return at ``act`` -- by a
             # plan that acts; ``doctor`` brings no container up (DM-186, B14).
             # One the code does not hold is db-ahead here (``_current``).
-            self.had_data = bool(self._current(ctx))
+            now = self._current(ctx)
+            self.had_data = bool(now)
+            if now == [head]:
+                # the database is at the image's head: nothing to migrate --
+                # nothing stopped, dumped or run again (DM-250: a service whose
+                # /health says no head was migrated on every update)
+                return CheckResult(False, None, {**data, "read": "database"})
         params: dict[str, Json] = {"entry": self.compose.entry, "head": head}
         return CheckResult(True, local_code("migrate", params), data)
 

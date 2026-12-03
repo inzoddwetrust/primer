@@ -518,15 +518,16 @@ def test_no_checkout_keeps_the_job_token() -> None:
 
     Changed by DM-233 and DM-236: ci.yml checks out in the shards and in
     report, tier3.yml in its job map too -- eight in all, none with the
-    token."""
+    token. Changed by DM-250: release.yml checks out in choose too -- nine."""
     total = 0
     for file in sorted(WORKFLOWS.glob("*.yml")):
         count, problems = checkout_problems(file.read_text())
         assert problems == [], file.name
         total += count
-    # the pair: ci 2 (test, report; DM-236), release 2, tag 1 (DM-187: the
-    # guard of a pushed tag), tier3 3 (plan, box, map; DM-233)
-    assert total == 8
+    # the pair: ci 2 (test, report; DM-236), release 3 (choose, tier1,
+    # release; DM-250), tag 1 (DM-187: the guard of a pushed tag), tier3 3
+    # (plan, box, map; DM-233)
+    assert total == 9
     text = CI.read_text()
     flag = "          persist-credentials: false\n"
     planted = {

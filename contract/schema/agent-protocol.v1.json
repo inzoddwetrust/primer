@@ -2190,6 +2190,14 @@
     "Report": {
       "additionalProperties": false,
       "properties": {
+        "acted": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Acted",
+          "type": "array"
+        },
         "dns": {
           "items": {
             "$ref": "#/$defs/DnsCheck"
@@ -3032,6 +3040,11 @@
           "title": "Event",
           "type": "string"
         },
+        "index": {
+          "minimum": 1,
+          "title": "Index",
+          "type": "integer"
+        },
         "name": {
           "minLength": 1,
           "title": "Name",
@@ -3064,6 +3077,11 @@
           "format": "date-time",
           "title": "Started",
           "type": "string"
+        },
+        "total": {
+          "minimum": 1,
+          "title": "Total",
+          "type": "integer"
         }
       },
       "required": [
@@ -3183,6 +3201,11 @@
         "passport_version": {
           "minimum": 1,
           "title": "Passport Version",
+          "type": "integer"
+        },
+        "plan_steps": {
+          "minimum": 0,
+          "title": "Plan Steps",
           "type": "integer"
         },
         "report": {

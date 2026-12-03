@@ -400,6 +400,7 @@ class Gc(Step):
     """Remove what the box no longer needs, by labels, and measure it."""
 
     name = "gc"
+    quiet = True  # changes nothing that runs (DM-250: report.acted)
     title = "Clean up"
     order = 1
     modes = GC_MODES

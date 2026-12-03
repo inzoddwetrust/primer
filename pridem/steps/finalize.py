@@ -82,6 +82,7 @@ class Finalize(Step):
     """``current`` of every stack and ``state.json``, after the final check."""
 
     name = "finalize"
+    quiet = True  # changes nothing that runs (DM-250: report.acted)
     title = "Switch to the new release"
     order = 2
     modes = ALL_MODES

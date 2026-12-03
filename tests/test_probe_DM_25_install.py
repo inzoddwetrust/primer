@@ -392,14 +392,22 @@ def test_release_builds_only_after_tier1_of_the_same_commit() -> None:
 
     Changed by DM-187 (S8): the button alone -- the owner's decision of DM-125
     ("the button makes the tag"); a pushed tag releases nothing, tag.yml reads
-    it (tag-moved)."""
+    it (tag-moved).
+
+    Changed by DM-250: the button asks the version; ``choose`` names the
+    commit, tier 1 and the release check it out -- the release needs both."""
     document = _release()
     triggers = document.get(True, document.get("on"))  # YAML reads `on` as true
-    assert triggers == {"workflow_dispatch": None}
+    assert isinstance(triggers, dict) and list(triggers) == ["workflow_dispatch"]
+    assert list(triggers["workflow_dispatch"]["inputs"]) == ["version"]
     jobs = document["jobs"]
     assert isinstance(jobs, dict)
     release = jobs["release"]
-    assert isinstance(release, dict) and release["needs"] == "tier1"
+    assert isinstance(release, dict) and release["needs"] == ["choose", "tier1"]
+    assert jobs["tier1"]["needs"] == "choose"
+    for job in ("tier1", "release"):
+        [checkout] = [s for s in jobs[job]["steps"] if "actions/checkout" in str(s)]
+        assert checkout["with"]["ref"] == "${{ needs.choose.outputs.sha }}", job
     tier1 = " ".join(_runs(jobs["tier1"]))
     for check in (
         "ruff check .",
@@ -417,12 +425,14 @@ def test_release_builds_only_after_tier1_of_the_same_commit() -> None:
 
 def test_release_checks_the_tag_builds_pinned_and_publishes_two_assets() -> None:
     """Changed by DM-119, on the dispatcher's word: the owner's decision -- the
-    button of the release; one logic of both ways through ``TAG`` and ``SHA``:
-    the tag is checked against the version by ``$TAG``."""
+    button of the release; one logic of both ways through ``TAG`` and ``SHA``.
+    Changed by DM-250: no version in the code -- the tag's goes into the build
+    (``0.0.0.dev0`` replaced, one line) and the wheel is read back for it."""
     jobs = _release()["jobs"]
     assert isinstance(jobs, dict)
     runs = "\n".join(_runs(jobs["release"]))
-    assert 'if [ "$TAG" != "v$version" ]' in runs
+    assert "grep -c '^__version__ = \"0.0.0.dev0\"$' pridem/__init__.py" in runs
+    assert 'unzip -p "$wheel" "pridem-${TAG#v}.dist-info/METADATA"' in runs
     assert "git rev-list --first-parent origin/main" in runs
     assert "pip install --require-hashes -r requirements-build.lock" in runs
     assert "pip wheel --no-deps --no-build-isolation --no-index" in runs

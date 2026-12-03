@@ -483,6 +483,7 @@ class RestoreTimers(_HostStep):
     """``finally``: start exactly the timers ``wait_host_quiet`` recorded."""
 
     name = "restore_timers"
+    quiet = True  # changes nothing that runs (DM-250: report.acted)
     title = "Start the apt timers again"
     idle = "restored"
     order = 1

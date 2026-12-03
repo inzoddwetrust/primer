@@ -287,6 +287,9 @@ class _Run:
     sink_failed: bool = False
     green: list[tuple[str, Step, CheckResult]] = field(default_factory=list)
     """Steps of ``main`` verified green, with their check: the final check."""
+    acted: list[str] = field(default_factory=list)
+    """``<stack>/<step>`` of every step whose ``act`` began, but the quiet
+    ones (DM-250: none -- nothing changed, nothing stopped)."""
 
 
 SINK_FAILED = Incomplete("journal", Code("write-failed"))
@@ -351,6 +354,13 @@ class Plan:
             *(step for _, step in _chosen(known, self._selected)),
             *(step for _, step in (*self._restore, *self._finally)),
         ]
+        self._main_known: list[Step] = [
+            step for _, step in _chosen(known, self._selected)
+        ]
+        """The steps of ``main`` known so far: a deferred stack adds its own
+        when it is made -- the ``M`` of "step N of M" grows then (DM-250)."""
+        self._index = 0
+        """The ``N`` of the last step of ``main`` started."""
         self._pairs: set[tuple[str, str]] = {
             (stack.name, step.name) for stack in known for step in stack.steps
         }
@@ -497,7 +507,15 @@ class Plan:
             self._pairs.update(pairs)
         chosen = _chosen(made, self._selected)
         self._named.extend(step for _, step in chosen)
+        self._main_known.extend(step for _, step in chosen)
         return chosen
+
+    def _total(self) -> int:
+        """The steps of ``main`` the run knows it runs: its role's (DM-250)."""
+        role = self._role
+        return sum(
+            1 for step in self._main_known if step.roles is None or role in step.roles
+        )
 
     # --- the run --------------------------------------------------------------
 
@@ -547,6 +565,8 @@ class Plan:
                 and state.crossed
                 and not any(step.crossed_data() for step in state.crossed_by),
                 interrupted=state.interrupted,
+                acted=tuple(state.acted),
+                plan_steps=self._total(),
             )
         )
 
@@ -650,7 +670,21 @@ class Plan:
         reason: Code | None = None
         started = self._now()
         begin = self._clock()
-        self._emit(StepStarted(phase, stack, step.name, step.order, started))
+        if phase == "main":
+            self._index += 1
+            self._emit(
+                StepStarted(
+                    phase,
+                    stack,
+                    step.name,
+                    step.order,
+                    started,
+                    index=self._index,
+                    total=max(self._total(), self._index),
+                )
+            )
+        else:
+            self._emit(StepStarted(phase, stack, step.name, step.order, started))
         try:
             if step.final_check:
                 fact = self._final_check()
@@ -661,6 +695,8 @@ class Plan:
                     if step.point_of_no_return:
                         state.crossed = True
                         state.crossed_by.append(step)
+                    if not (step.quiet or step.for_the_run):
+                        state.acted.append(f"{stack}/{step.name}")
                     step.act(ctx, check)
                 verified = step.verify(ctx, check)
                 fact = dict(verified.fact)

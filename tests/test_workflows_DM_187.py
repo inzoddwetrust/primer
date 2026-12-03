@@ -116,7 +116,10 @@ def release_problems(text: str) -> list[str]:
     document = yaml.safe_load(text)
     triggers = document.get(True, document.get("on"))
     problems: list[str] = []
-    if triggers != {"workflow_dispatch": None}:
+    # DM-250: the button asks the version -- its one input
+    if list(triggers or {}) != ["workflow_dispatch"] or list(
+        (triggers["workflow_dispatch"] or {}).get("inputs", {})
+    ) != ["version"]:
         problems.append("a release by something else than the button")
     job = document["jobs"]["release"]
     if job.get("environment") != "release":
@@ -177,6 +180,9 @@ def test_the_release_makes_its_tag_where_it_is_not() -> None:
         "a pushed tag releases": text.replace(
             "on:\n  workflow_dispatch:\n",
             'on:\n  push:\n    tags: ["v*"]\n  workflow_dispatch:\n',
+        ),
+        "no version asked": text.replace(
+            "    inputs:\n      version:", "    x:\n      y:", 1
         ),
     }
     for label, defect in planted.items():

@@ -320,8 +320,9 @@ def test_the_gate_comes_first_with_its_permission() -> None:
     planted["the gate may fail"] = text.replace(
         gate_line, gate_line + "        continue-on-error: true\n"
     )
-    planted["the release job may fail"] = text.replace(
-        "    needs: tier1\n", "    needs: tier1\n    continue-on-error: true\n"
+    planted["the release job may fail"] = text.replace(  # DM-250: needs choose too
+        "    needs: [choose, tier1]\n",
+        "    needs: [choose, tier1]\n    continue-on-error: true\n",
     )
     planted["tier 1 conditional"] = text.replace(
         "  tier1:\n", "  tier1:\n    if: github.ref == 'refs/heads/x'\n"
