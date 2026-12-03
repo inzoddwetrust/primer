@@ -1586,8 +1586,8 @@ def test_tier3_reinstall_keeps_the_persistent_volume(tmp_path: Path) -> None:
     files = _container(FILES, "files")
     _stdout(["docker", "exec", files, "sh", "-c", f"echo {MARK} > /srv/files/mark"])
     _psql("INSERT INTO app_settings (key, value) VALUES ('dm86-gone', 'x')")
-    # DM-110, on the dispatcher's word: the owner's decision of 17.11 --
-    # reinstall confirms the server's name on any role
+    # DM-110: reinstall takes the server's name; on a test box it asks none,
+    # a name given is still checked (DM-248)
     verdict, printed = _verdict_of(
         "reinstall",
         "--passport",
@@ -4501,8 +4501,9 @@ def test_probe_DM_141_no_verdict_lost_on_the_runner() -> None:
 
 def test_tier3_a_project_verb_runs_in_its_service(tmp_path: Path, mirror: Path) -> None:
     """DM-86, pass 3, on the box the earlier tests left: ``set-setting`` --
-    destructive -- without ``--confirm`` is refused and writes nothing; with
-    the box's name it writes its row, in ``app``; ``count-settings`` runs in
+    destructive -- with another server's name is refused and writes nothing;
+    without a name it writes its row on this test box (DM-248: a test box asks
+    no name), and with the box's name too, in ``app``; ``count-settings`` runs in
     ``postgres`` (``exec`` in the live container), its output in the
     journal. The pair: a copy of the blank whose ``count-settings`` is for
     ``prod`` alone -- refused on this box of ``test``; the copy carries the
@@ -4510,9 +4511,14 @@ def test_tier3_a_project_verb_runs_in_its_service(tmp_path: Path, mirror: Path) 
     journal (par0 14.3): the lines ``count-settings`` printed."""
     assert (OPT / "current").is_symlink(), "the whole install runs first"
     _psql("DELETE FROM app_settings WHERE key = 'dm86-verb'")
-    code, out, err = _pridem("verb", "set-setting", "key=dm86-verb", "value=v")
-    assert code == 1 and "--confirm" in "\n".join(err), (out, err)
+    code, out, err = _pridem(
+        "verb", "set-setting", "key=dm86-verb", "value=v", "--confirm", "tier3-other"
+    )
+    assert code == 1 and "--confirm tier3-env" in "\n".join(err), (out, err)
     assert _psql("SELECT value FROM app_settings WHERE key = 'dm86-verb'") == []
+    unnamed, printed = _verdict_of("verb", "set-setting", "key=dm86-verb", "value=u")
+    assert unnamed.result == "green", printed  # DM-248: no name on a test box
+    assert _psql("SELECT value FROM app_settings WHERE key = 'dm86-verb'") == ["u"]
     verdict, printed = _verdict_of(
         "verb", "set-setting", "key=dm86-verb", "value=v", "--confirm", "tier3-env"
     )
@@ -5327,8 +5333,8 @@ def test_tier3_destroy_takes_the_blank_off_the_box() -> None:
         ["docker", "inspect", "-f", "{{.Created}} {{json .Mounts}}", files]
     )
     print("DM-106 measure: the container of files", mounted)
-    # DM-110, on the dispatcher's word: the owner's decision of 17.11 --
-    # destroy confirms the server's name on any role
+    # DM-110: destroy takes the server's name; on a test box it asks none, a
+    # name given is still checked (DM-248)
     verdict, printed = _verdict_of("destroy", "--confirm", "tier3-env")
     assert verdict.result == "green", printed
     after = _volumes()
@@ -5654,15 +5660,15 @@ def test_probe_DM_24_sigkill_leaves_the_lock_to_the_grandchild(
 
 def test_tier3_destroy_all_wipes_the_persistent_volume() -> None:
     """DM-86, pass 4, after ``destroy``: the volume of ``primer-blank-files``
-    stayed. ``destroy --all`` without ``--confirm`` -- refused, the volume
-    there; with the server's name -- green, the volume gone and named wiped,
-    ``kept-volumes.json`` gone."""
+    stayed. ``destroy --all`` with another server's name -- refused, the volume
+    there; without a name on this test box (DM-248: a test box asks no name)
+    -- green, the volume gone and named wiped, ``kept-volumes.json`` gone."""
     assert not (OPT / "current").exists(), "destroy runs first"
     assert _stdout(["docker", "volume", "ls", "-q", "--filter", f"name={FILES_VOLUME}"])
-    code, out, err = _pridem("destroy", "--all")
+    code, out, err = _pridem("destroy", "--all", "--confirm", "tier3-other")
     assert code == 1 and "--confirm tier3-env" in "\n".join(err), (out, err)
     assert _stdout(["docker", "volume", "ls", "-q", "--filter", f"name={FILES_VOLUME}"])
-    verdict, printed = _verdict_of("destroy", "--all", "--confirm", "tier3-env")
+    verdict, printed = _verdict_of("destroy", "--all")
     assert verdict.result == "green", printed
     facts = {(s.stack, s.name): s.verify or {} for s in verdict.steps}
     assert facts[("pridem-destroy", "remove_objects")]["wiped_volumes"] == [
