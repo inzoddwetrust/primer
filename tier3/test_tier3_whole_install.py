@@ -3834,7 +3834,8 @@ def test_tier3_a_dump_of_the_blank_restores_what_was_in_it() -> None:
     assert verdict.result == "green", printed
     [dump] = [s for s in verdict.steps if s.name == "db_dump"]
     path = Path(str((dump.verify or {})["path"]))
-    manifest = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
+    # DM-228: the backup's manifest.json names the dump
+    [manifest] = json.loads((path.parent / "manifest.json").read_text())["databases"]
     print(
         "DM-86 measure:",
         {
@@ -3865,7 +3866,7 @@ def test_tier3_a_dump_of_the_blank_restores_what_was_in_it() -> None:
     insurance = Path(str(facts["db_dump"]["path"]))
     print("DM-94 measure:", {"insurance": str(insurance), "fact": facts["db_restore"]})
     assert facts["db_restore"]["insurance"] == str(insurance), facts
-    assert insurance.is_file() and insurance.with_suffix(".json").is_file()
+    assert insurance.is_file() and (insurance.parent / "manifest.json").is_file()
     assert insurance.parent != path.parent, (insurance, path)
     verdict, printed = _verdict_of(
         "db", "restore", STACK, str(insurance), "--confirm", "tier3-env"

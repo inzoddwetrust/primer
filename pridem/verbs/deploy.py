@@ -56,7 +56,14 @@ from pridem.steps.rollback import ROLLBACK_CHECK
 from pridem.steps.sources import COMMIT, Hold
 from pridem.verbs.asker import terminal_asker
 from pridem.verbs.base import Context, Destructive, OptionKind, Refused, Verb
-from pridem.verbs.plans import Wanted, deploy_plan, destroy_plan, source_of
+from pridem.verbs.plans import (
+    PANEL_BACKUP,
+    Wanted,
+    deploy_plan,
+    destroy_plan,
+    restore_source,
+    source_of,
+)
 from pridem.verbs.run import Planned, Session, read_copy, run_plan_verb
 
 TRY = r"^[A-Za-z0-9][A-Za-z0-9._-]*=\d+\.\d+\.\d+$"
@@ -228,20 +235,6 @@ def _component(
     return Hold(commit=commit, packages=True, services=True), {name: version}
 
 
-def _restore_dir(ctx: Context, given: str | None) -> Path | None:
-    """The directory of ``install --restore`` -- refused before the plan when
-    it is no directory or the box is not clean (``state.json`` there: a box
-    with a composition is updated, never installed over, DM-87)."""
-    if given is None:
-        return None
-    directory = Path(given)
-    if not directory.is_dir():
-        raise Refused("restore-not-dumps", {"given": given})
-    if (ctx.root / STATE).exists():
-        raise Refused("restore-not-clean", {"state": str(ctx.root / STATE)})
-    return directory.resolve()
-
-
 def _plan_verb(name: str, mode: PlanMode) -> Callable[[Strict, Context], int]:
     """The run of a verb of the deploy plan."""
 
@@ -277,9 +270,14 @@ def _plan_verb(name: str, mode: PlanMode) -> Callable[[Strict, Context], int]:
             tries = {**tries, **tried}
         if isinstance(args, ReinstallArgs):
             new_secrets = args.new_secrets
-        restore = (
-            _restore_dir(ctx, args.restore) if isinstance(args, InstallArgs) else None
-        )
+        given = args.restore if isinstance(args, InstallArgs) else None
+        if given is not None and not given.startswith(PANEL_BACKUP):
+            if not Path(given).is_dir():
+                raise Refused("restore-not-dumps", {"given": given})
+        if given is not None and (ctx.root / STATE).exists():
+            # a box with a composition is updated, never installed over (DM-87)
+            raise Refused("restore-not-clean", {"state": str(ctx.root / STATE)})
+        restore, backup_id = restore_source(ctx, given)
         wanted = Wanted(
             mode=name if name in ("install", "reinstall", "doctor") else "deploy",
             source=source,
@@ -288,6 +286,7 @@ def _plan_verb(name: str, mode: PlanMode) -> Callable[[Strict, Context], int]:
             new_secrets=new_secrets,
             ask=_asker(ctx, name),
             restore=restore,
+            backup_id=backup_id,
             hold=hold,
         )
 

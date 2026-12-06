@@ -139,6 +139,7 @@
             "registration-damaged",
             "report-no-verdict",
             "report-verdict-damaged",
+            "restore-not-a-backup",
             "restore-not-clean",
             "restore-not-dumps",
             "rollback-no-current",

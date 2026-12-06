@@ -517,10 +517,11 @@ def _service_components(
     return out
 
 
-Part = Literal["agent", "edge", "egress", "timer:gc", "timer:ssl_renew"]
+Part = Literal["agent", "edge", "egress", "timer:gc", "timer:ssl_renew", "timer:backup"]
 _PARTS: tuple[tuple[Part, str], ...] = (
     ("timer:gc", "pridem-gc.timer"),
     ("timer:ssl_renew", "pridem-ssl-renew.timer"),
+    ("timer:backup", "pridem-backup.timer"),  # DM-228: on prod, by the policy
 )
 
 
@@ -536,6 +537,11 @@ def _machine_parts(
         )
         parts.append(MachinePart(part="agent", state=(agent or ["unknown"])[0].strip()))
         for part, unit in _PARTS:
+            if (
+                part == "timer:backup"
+                and not (ctx.fs_root / "etc" / "systemd" / "system" / unit).exists()
+            ):
+                continue  # the backup's timer is prod's, by the policy (DM-228)
             found = _lines(
                 ctx,
                 [

@@ -20,6 +20,7 @@ from data_support import blank_box
 from test_verbs_data import compose as data_compose
 from test_verbs_data import lines
 
+from pridem.backup import PARTIAL, VolumeFile, record, seal
 from pridem.events import Code
 from pridem.interrupt import Interrupt
 from pridem.runner import FakeCall, FakeRunner, OnLine, Result
@@ -30,10 +31,11 @@ from pridem.steps.edge import NGINX_IMAGE
 
 VOLUME = "blank_files"
 THROWAWAY = ("docker", "run", "--rm", "--network", "none", "--pull", "never")
-DUMP_SH = 'tar -czf "/to/$1.tar.gz" -C /from . && find /from -type f | wc -l'
+# DM-228: the owner's layout -- volumes/<volume>.tar, no gzip
+DUMP_SH = 'tar -cf "/to/$1.tar" -C /from . && find /from -type f | wc -l'
 RESTORE_SH = (
     '[ -z "$(ls -A /to)" ] || exit 3; '
-    'tar -xzf "/from/$1.tar.gz" -C /to && find /to -type f | wc -l'
+    'tar -xf "/from/$1.tar" -C /to && find /to -type f | wc -l'
 )
 
 
@@ -87,7 +89,7 @@ below are written as docker gets them, by literal, not by the code's form."""
 def _dump_call(directory: Path, volume: str = VOLUME) -> FakeCall:
     argv = (*THROWAWAY,
             "--mount", f"type=volume,source={volume},target=/from,readonly",
-            "--mount", f"type=bind,source={directory},target=/to",
+            "--mount", f"type=bind,source={directory / 'volumes'},target=/to",
             "--entrypoint", "sh", NGINX_IMAGE, "-c", DUMP_SH, "sh", volume)  # fmt: skip
     return FakeCall(argv, lines=lines("2"))
 
@@ -95,14 +97,15 @@ def _dump_call(directory: Path, volume: str = VOLUME) -> FakeCall:
 def test_a_volume_is_archived_as_a_regular_file_with_its_manifest(
     tmp_path: Path,
 ) -> None:
-    """The archive of ``blank_files``: a file -- 0600, its sha256 and two files
-    in ``<volume>.volume.json``. The pair: the ``tar`` leaves a link out of the
+    """The archive of ``blank_files``: a file -- 0600, its size, sha256 and two
+    files recorded for the backup's manifest (DM-228: ``volumes/<volume>.tar``,
+    one ``manifest.json``). The pair: the ``tar`` leaves a link out of the
     container -- ``container-file``, the link removed, the host's file as it
-    was, no manifest."""
+    was, nothing recorded."""
     blank_box(tmp_path)
     cs = data_compose(tmp_path)
     directory = tmp_path / "opt" / "pridem" / "backups" / RUN
-    archive = directory / f"{VOLUME}.tar.gz"
+    archive = directory / "volumes" / f"{VOLUME}.tar"
     step = VolumeDump(cs, directory=directory)
     calls = [_listed(cs, VOLUME), _tar_here(), _dump_call(directory)]
 
@@ -113,11 +116,12 @@ def test_a_volume_is_archived_as_a_regular_file_with_its_manifest(
         found = step.check(_ctx(r))
         step.act(_ctx(r), found)
         fact = step.verify(_ctx(r), found).fact
-    manifest = json.loads((directory / f"{VOLUME}.volume.json").read_text())
+    [manifest] = json.loads((directory / PARTIAL).read_text())["volumes"]
     digest = hashlib.sha256(b"\x1f\x8b-archive").hexdigest()
     assert manifest == {
         "entry": "blank",
         "volume": VOLUME,
+        "file": f"volumes/{VOLUME}.tar",
         "sha256": digest,
         "bytes": 10,
         "files": 2,
@@ -129,7 +133,7 @@ def test_a_volume_is_archived_as_a_regular_file_with_its_manifest(
     secret.write_bytes(b"of the host\n")
     secret.chmod(0o644)
     other = tmp_path / "second" / RUN
-    archive = other / f"{VOLUME}.tar.gz"
+    archive = other / "volumes" / f"{VOLUME}.tar"
     step = VolumeDump(cs, directory=other)
     calls = [_listed(cs, VOLUME), _tar_here(), _dump_call(other)]
     with _Writes(*calls, make=lambda: os.symlink(secret, archive)) as r:
@@ -140,7 +144,7 @@ def test_a_volume_is_archived_as_a_regular_file_with_its_manifest(
         "container-file", {"stack": "blank", "path": str(archive)}
     )
     assert not os.path.lexists(archive)
-    assert not (other / f"{VOLUME}.volume.json").exists()
+    assert not (other / PARTIAL).exists()
     assert secret.read_bytes() == b"of the host\n"
     assert secret.stat().st_mode & 0o777 == 0o644
 
@@ -157,23 +161,39 @@ def test_no_tar_is_said_before_anything(tmp_path: Path) -> None:
 
 
 def _archived(directory: Path, files: int = 2) -> None:
-    directory.mkdir(parents=True)
-    archive = directory / f"{VOLUME}.tar.gz"
+    """A backup with the archive of one volume and its ``manifest.json``."""
+    (directory / "volumes").mkdir(parents=True)
+    archive = directory / "volumes" / f"{VOLUME}.tar"
     archive.write_bytes(b"\x1f\x8b-archive")
-    manifest = {
-        "entry": "blank",
-        "volume": VOLUME,
-        "sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
-        "bytes": 10,
-        "files": files,
-    }
-    (directory / f"{VOLUME}.volume.json").write_text(json.dumps(manifest))
+    record(
+        directory,
+        VolumeFile(
+            entry="blank",
+            volume=VOLUME,
+            file=f"volumes/{VOLUME}.tar",
+            sha256=hashlib.sha256(archive.read_bytes()).hexdigest(),
+            bytes=10,
+            files=files,
+        ),
+    )
+    seal(
+        directory,
+        {
+            "schema": 1,
+            "server": "box-1",
+            "role": "test",
+            "made_at": "2026-11-10T21:00:00Z",
+            "made_by": "machine 0.0.0.dev0",
+            "composition": {},
+        },
+    )
 
 
 def _restore_call(directory: Path, *, code: int = 0, files: str = "2") -> FakeCall:
     argv = (*THROWAWAY,
             "--mount", f"type=volume,source={VOLUME},target=/to",
-            "--mount", f"type=bind,source={directory},target=/from,readonly",
+            "--mount",
+            f"type=bind,source={directory / 'volumes'},target=/from,readonly",
             "--entrypoint", "sh", NGINX_IMAGE, "-c", RESTORE_SH,
             "sh", VOLUME)  # fmt: skip
     return FakeCall(argv, lines=lines(files) if code == 0 else (), code=code)
@@ -214,7 +234,7 @@ def test_a_volume_is_restored_only_into_an_empty_one(tmp_path: Path) -> None:
     assert failed.value.reason is not None
     assert failed.value.reason.code == "restored-differs"
     # an archive changed since its manifest
-    (directory / f"{VOLUME}.tar.gz").write_bytes(b"other")
+    (directory / "volumes" / f"{VOLUME}.tar").write_bytes(b"other")
     with FakeRunner() as runner, pytest.raises(StepFailed) as failed:
         VolumeRestore(cs, directory=directory).check(_ctx(runner, "install"))
     assert failed.value.reason is not None

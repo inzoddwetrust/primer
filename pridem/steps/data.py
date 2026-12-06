@@ -66,13 +66,26 @@ import re
 import shlex
 import shutil
 import stat
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import ClassVar, Literal, Protocol
 
+from pridem.backup import (
+    VOLUMES,
+    BackupDamaged,
+    DatabaseFile,
+    VolumeFile,
+    dump_file,
+    made_by_backup,
+    read_given,
+    record,
+    seal,
+    volume_file,
+)
+from pridem.backup import problems as backup_problems
+from pridem.backup import read_manifest as read_backup
 from pridem.events import Code, Json
 from pridem.runner import TAIL_LINES, CommandFailed, RunnerError, Stream
-from pridem.stacks.env import write_private
 from pridem.steps.base import (
     NO_NETWORK,
     NO_PULL,
@@ -277,13 +290,18 @@ def _toc(ctx: StepContext, path: Path, image: str) -> int:
     return sum(1 for line in lines if line.strip() and not line.startswith(";"))
 
 
-def read_manifest(path: Path) -> dict[str, Json] | None:
-    """``<entry>.json`` beside a dump; ``None`` -- none, or not a mapping."""
+def manifest_of_dump(path: Path) -> dict[str, Json] | None:
+    """What the backup's ``manifest.json`` says of the dump at ``path`` (the
+    backup is its directory, DM-228); ``None`` -- no manifest there, or none
+    that names the file: a dump of another hand (DM-87)."""
     try:
-        found = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        manifest = read_backup(path.parent)
+    except BackupDamaged:
         return None
-    return found if isinstance(found, dict) else None
+    for item in manifest.databases:
+        if item.file == path.name:
+            return item.model_dump(mode="json")
+    return None
 
 
 def clean_inside(
@@ -316,7 +334,11 @@ def _clean_partial(ctx: StepContext, partial: Path) -> None:
 
 
 class DbDump(Step):
-    """The database of one entry, dumped to ``backups/<run_id>/<entry>.dump``."""
+    """The database of one entry, dumped to ``<directory>/db-<entry>.dump``
+    and recorded for the backup's ``manifest.json`` (DM-228); ``sealed`` --
+    the dump is a backup of its own (``db dump``, the insurance of ``db
+    restore``, ``dump_before_migrate``): its manifest is written right after
+    it."""
 
     name = "db_dump"
     title = "Dump the database"
@@ -337,21 +359,27 @@ class DbDump(Step):
         "dump-drift": "the dump of {stack} at {path} is not what was written",
     }
 
-    def __init__(self, compose: ComposeStack, *, directory: Path, run_id: str) -> None:
+    def __init__(
+        self,
+        compose: ComposeStack,
+        *,
+        directory: Path,
+        run_id: str,
+        sealed: Callable[[], dict[str, Json]] | None = None,
+    ) -> None:
         self.compose = compose
         self.directory = directory
         self.run_id = run_id
+        self.sealed = sealed
+        """The head of the manifest when the dump is a backup of its own."""
+        self.item: DatabaseFile | None = None
         self.head_unread = False
         """``alembic current`` failed after the dump was read: the dump and its
         manifest stay, without ``alembic_head`` (DM-186, E11)."""
 
     @property
     def path(self) -> Path:
-        return self.directory / f"{self.compose.entry}.dump"
-
-    @property
-    def manifest(self) -> Path:
-        return self.directory / f"{self.compose.entry}.json"
+        return self.directory / dump_file(self.compose.entry)
 
     def check(self, ctx: StepContext) -> CheckResult:
         found, image, _ = _found(ctx, self.compose)
@@ -374,7 +402,7 @@ class DbDump(Step):
         )
         # a path inside the database's container, not on the box
         inside = f"/tmp/pridem-{self.run_id}-{self.compose.entry}.dump"  # noqa: S108
-        partial = self.directory / f"{self.compose.entry}.dump.partial"
+        partial = self.directory / f"{dump_file(self.compose.entry)}.partial"
         for place in (self.directory.parent, self.directory):
             place.mkdir(exist_ok=True, mode=0o700)
             place.chmod(0o700)
@@ -416,41 +444,46 @@ class DbDump(Step):
                 head = _head(ctx, self.compose)
             except (StepFailed, RunnerError):  # the dump is kept all the same (E11)
                 head, self.head_unread = None, True
-            manifest: dict[str, Json] = {
-                "stack": self.compose.stack.name,
+            fields: dict[str, Json] = {
                 "entry": self.compose.entry,
-                "release": self.compose.ref,
-                "commit": release_commit(ctx, self.compose),  # a service's: not a tag
+                "stack": self.compose.stack.name,
+                "file": dump_file(self.compose.entry),
                 "bytes": size,
                 "sha256": digest,
                 "toc": toc,
+                "release": self.compose.ref,
+                "commit": release_commit(ctx, self.compose),  # a service's: no tag
             }
-            if head is not None:
-                manifest["alembic_head"] = head
+            if head is not None:  # absent, never null: not read (E11)
+                fields["alembic_head"] = head
+            item = DatabaseFile.model_validate(fields)
             partial.replace(self.path)
             named = True
-            write_private(self.manifest, json.dumps(manifest, indent=2) + "\n")
+            record(self.directory, item)
+            self.item = item
+            if self.sealed is not None:
+                seal(self.directory, self.sealed())
         finally:  # a dump that failed leaves no .partial (R2-E15)
             if not named:
                 _clean_partial(ctx, partial)
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
-        manifest = read_manifest(self.manifest)
+        item = self.item
         path = str(self.path)
-        if manifest is None or not self.path.is_file():
+        if item is None or not self.path.is_file():
             raise StepFailed("dump-drift", {"stack": self.compose.entry, "path": path})
         size, digest = self.path.stat().st_size, sha256_of(self.path)
-        if manifest.get("sha256") != digest:  # the same digest, the same size
+        if item.sha256 != digest:  # the same digest, the same size
             raise StepFailed("dump-drift", {"stack": self.compose.entry, "path": path})
         fact: dict[str, Json] = {
             "stack": self.compose.entry,
             "path": path,
             "bytes": size,
             "sha256": digest,
-            "toc": manifest.get("toc"),
+            "toc": item.toc,
         }
-        if "alembic_head" in manifest:
-            fact["alembic_head"] = manifest["alembic_head"]
+        if item.alembic_head is not None:
+            fact["alembic_head"] = item.alembic_head
         if self.head_unread:  # kept, said (E11)
             return Verified(fact, incomplete=Code("head-unread", {
                 "stack": self.compose.entry, "path": path,
@@ -492,12 +525,20 @@ class DumpBeforeMigrate(Step):
     }
 
     def __init__(
-        self, migrate: Migrate, compose: ComposeStack, *, box_root: Path, run_id: str
+        self,
+        migrate: Migrate,
+        compose: ComposeStack,
+        *,
+        box_root: Path,
+        run_id: str,
+        sealed: Callable[[], dict[str, Json]],
     ) -> None:
         self.migrate = migrate
         self.compose = compose
         self.home = box_root / BACKUPS / MIGRATE_BACKUPS
-        self.dump = DbDump(compose, directory=self.home / run_id, run_id=run_id)
+        self.dump = DbDump(
+            compose, directory=self.home / run_id, run_id=run_id, sealed=sealed
+        )
         self.dropped: list[str] = []
 
     def check(self, ctx: StepContext) -> CheckResult:
@@ -544,9 +585,6 @@ class DumpBeforeMigrate(Step):
         return Verified(fact, incomplete=verified.incomplete)
 
 
-VOLUME_MANIFEST = ".volume.json"
-"""The manifest of an archive of a volume: ``<volume>.volume.json`` beside
-``<volume>.tar.gz`` -- entry, volume, sha256, bytes, files (DM-87 C)."""
 _THROWAWAY = ("docker", "run", "--rm", "--network", "none", "--pull", "never")
 
 
@@ -582,9 +620,11 @@ class VolumeDump(Step):
     """``backup`` of an entry of ``persistent: true`` (DM-87 C): every named
     volume of its compose project archived -- ``tar`` in a throwaway container
     of ``NGINX_IMAGE``, the volume read only, the box's directory of the run
-    written -- the file taken by ``own_copy`` (a regular file only, by one
-    descriptor), its sha256 and the number of its files in a manifest beside
-    it. The files of people are in the backup, not only the databases."""
+    written -- into ``volumes/<volume>.tar`` (DM-228: the owner's layout, no
+    gzip), the file taken by ``own_copy`` (a regular file only, by one
+    descriptor), its size, sha256 and the number of its files recorded for the
+    backup's ``manifest.json``. The files of people are in the backup, not
+    only the databases."""
 
     name = "volume_dump"
     title = "Archive the persistent volumes"
@@ -600,7 +640,7 @@ class VolumeDump(Step):
     def __init__(self, compose: ComposeStack, *, directory: Path) -> None:
         self.compose = compose
         self.directory = directory
-        self.archived: list[dict[str, Json]] = []
+        self.archived: list[VolumeFile] = []
 
     def check(self, ctx: StepContext) -> CheckResult:
         volumes = _volumes(ctx, self.compose)
@@ -617,15 +657,18 @@ class VolumeDump(Step):
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        into = self.directory / VOLUMES
+        into.mkdir(exist_ok=True, mode=0o700)
+        into.chmod(0o700)
         for volume in (str(v) for v in _list(check.data.get("volumes"))):
-            archive = self.directory / f"{volume}.tar.gz"
+            archive = self.directory / volume_file(volume)
             _, lines = out(
                 ctx,
                 [*_THROWAWAY,
                  "--mount", f"type=volume,source={volume},target=/from,readonly",
-                 "--mount", f"type=bind,source={self.directory},target=/to",
+                 "--mount", f"type=bind,source={into},target=/to",
                  "--entrypoint", "sh", NGINX_IMAGE,
-                 "-c", 'tar -czf "/to/$1.tar.gz" -C /from . && '
+                 "-c", 'tar -cf "/to/$1.tar" -C /from . && '
                  "find /from -type f | wc -l", "sh", volume],
                 timeout=DUMP_TIMEOUT_S,
             )  # fmt: skip
@@ -637,40 +680,59 @@ class VolumeDump(Step):
                 }
                 raise StepFailed("container-file", path)
             size, digest = owned
-            manifest: dict[str, Json] = {
-                "entry": self.compose.entry,
-                "volume": volume,
-                "sha256": digest,
-                "bytes": size,
-                "files": _count(lines),
-            }
-            write_private(
-                self.directory / f"{volume}{VOLUME_MANIFEST}",
-                json.dumps(manifest, indent=2) + "\n",
+            item = VolumeFile(
+                entry=self.compose.entry,
+                volume=volume,
+                file=volume_file(volume),
+                bytes=size,
+                sha256=digest,
+                files=_count(lines),
             )
-            self.archived.append(manifest)
+            record(self.directory, item)
+            self.archived.append(item)
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
-        for manifest in self.archived:
-            archive = self.directory / f"{manifest['volume']}.tar.gz"
-            if sha256_of(archive) != manifest["sha256"]:
+        for item in self.archived:
+            archive = self.directory / item.file
+            if sha256_of(archive) != item.sha256:
                 path: dict[str, Json] = {
                     "stack": self.compose.entry,
                     "path": str(archive),
                 }
                 raise StepFailed("container-file", path)
-        return Verified(
-            {"stack": self.compose.entry, "volumes": list[Json](self.archived)}
-        )
+        said = [item.model_dump(mode="json") for item in self.archived]
+        return Verified({"stack": self.compose.entry, "volumes": list[Json](said)})
+
+
+def _volumes_back(
+    compose: ComposeStack, found: list[dict[str, Json]], check: CheckResult
+) -> Verified:
+    """The files counted in each volume put back, against the manifest."""
+    wanted = {
+        str(m["volume"]): m.get("files")
+        for m in _list(check.data.get("volumes"))
+        if isinstance(m, dict)
+    }
+    for seen in found:
+        if seen["files"] != wanted.get(str(seen["volume"])):
+            params: dict[str, Json] = {
+                "stack": compose.entry,
+                "volume": seen["volume"],
+                "found": seen["files"],
+                "files": wanted.get(str(seen["volume"])),
+            }
+            raise StepFailed("restored-differs", params)
+    return Verified({"stack": compose.entry, "volumes": list[Json](found)})
 
 
 class VolumeRestore(Step):
     """``install --restore`` of an entry of ``persistent: true`` (DM-87 C):
     before its first ``up``, its volumes made by ``compose create`` (with
-    compose's labels, nothing started) and every archive of the directory
-    whose manifest names this entry unpacked into its volume -- only an empty
-    one (``volume-not-empty``: nothing written); the number of files read
-    back against the manifest. No archive of the entry -- nothing to do."""
+    compose's labels, nothing started) and every archive the backup's
+    ``manifest.json`` names for this entry (``volumes/<volume>.tar``, DM-228)
+    unpacked into its volume -- only an empty one (``volume-not-empty``:
+    nothing written); the number of files read back against the manifest. No
+    archive of the entry -- nothing to do."""
 
     name = "volume_restore"
     title = "Restore the persistent volumes"
@@ -692,22 +754,22 @@ class VolumeRestore(Step):
         self.found: list[dict[str, Json]] = []
 
     def _manifests(self) -> list[dict[str, Json]]:
-        found: list[dict[str, Json]] = []
-        for path in sorted(self.directory.glob(f"*{VOLUME_MANIFEST}")):
-            document = json.loads(path.read_text(encoding="utf-8"))
-            if (
-                isinstance(document, dict)
-                and document.get("entry") == self.compose.entry
-            ):
-                found.append(document)
-        return found
+        try:
+            manifest = read_backup(self.directory)
+        except BackupDamaged:
+            return []
+        return [
+            item.model_dump(mode="json")
+            for item in manifest.volumes
+            if item.entry == self.compose.entry
+        ]
 
     def check(self, ctx: StepContext) -> CheckResult:
         manifests = self._manifests()
         if not manifests:
             return CheckResult(False, None, {"volumes": []})
         for manifest in manifests:
-            archive = self.directory / f"{manifest['volume']}.tar.gz"
+            archive = self.directory / str(manifest["file"])
             if not archive.is_file() or sha256_of(archive) != manifest.get("sha256"):
                 raise StepFailed("archive-drift", {"path": str(archive)})
         if not _has_tar(ctx):
@@ -727,10 +789,11 @@ class VolumeRestore(Step):
                 ctx,
                 [*_THROWAWAY,
                  "--mount", f"type=volume,source={volume},target=/to",
-                 "--mount", f"type=bind,source={self.directory},target=/from,readonly",
+                 "--mount", f"type=bind,source={self.directory / VOLUMES},"
+                 "target=/from,readonly",
                  "--entrypoint", "sh", NGINX_IMAGE,
                  "-c", '[ -z "$(ls -A /to)" ] || exit 3; '
-                 'tar -xzf "/from/$1.tar.gz" -C /to && find /to -type f | wc -l',
+                 'tar -xf "/from/$1.tar" -C /to && find /to -type f | wc -l',
                  "sh", volume],
                 expect=(0, 3),
                 timeout=DUMP_TIMEOUT_S,
@@ -744,23 +807,76 @@ class VolumeRestore(Step):
             self.found.append({"volume": volume, "files": _count(lines)})
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
-        wanted = {
-            str(m["volume"]): m.get("files")
-            for m in _list(check.data.get("volumes"))
-            if isinstance(m, dict)
-        }
-        for seen in self.found:
-            if seen["files"] != wanted.get(str(seen["volume"])):
-                params: dict[str, Json] = {
-                    "stack": self.compose.entry,
-                    "volume": seen["volume"],
-                    "found": seen["files"],
-                    "files": wanted.get(str(seen["volume"])),
-                }
-                raise StepFailed("restored-differs", params)
-        return Verified(
-            {"stack": self.compose.entry, "volumes": list[Json](self.found)}
+        return _volumes_back(self.compose, self.found, check)
+
+
+class VolumeReplace(Step):
+    """``restore`` on a live server (DM-228): every archive the backup's
+    manifest names for this entry put in place of its volume -- the entry's
+    services stopped first (nothing writes the volume), the volume emptied,
+    the archive unpacked, the number of files read back, the services started
+    again whatever came of it. The file of a size or sha256 other than the
+    manifest's is red in ``check``, before anything is stopped."""
+
+    name = "volume_replace"
+    title = "Put the persistent volumes back"
+    order = 6
+    modes = COMMAND
+    point_of_no_return = True
+    codes: ClassVar[dict[str, str]] = {
+        "replace": "put the archives of {entry} in place of its volumes",
+        "no-tar": VolumeDump.codes["no-tar"],
+        "archive-drift": VolumeRestore.codes["archive-drift"],
+        "restored-differs": VolumeRestore.codes["restored-differs"],
+    }
+
+    def __init__(self, compose: ComposeStack, *, directory: Path) -> None:
+        self.compose = compose
+        self.directory = directory
+        self.found: list[dict[str, Json]] = []
+        self.acted = False
+
+    def check(self, ctx: StepContext) -> CheckResult:
+        manifests = VolumeRestore(self.compose, directory=self.directory)._manifests()
+        if not manifests:
+            return CheckResult(False, None, {"volumes": []})
+        for manifest in manifests:
+            archive = self.directory / str(manifest["file"])
+            if not archive.is_file() or sha256_of(archive) != manifest.get("sha256"):
+                raise StepFailed("archive-drift", {"path": str(archive)})
+        if not _has_tar(ctx):
+            raise StepFailed("no-tar", {"stack": self.compose.entry})
+        data: dict[str, Json] = {"volumes": list[Json](manifests)}
+        return CheckResult(
+            True, local_code("replace", {"entry": self.compose.entry}), data
         )
+
+    def act(self, ctx: StepContext, check: CheckResult) -> None:
+        self.acted = True
+        out(ctx, self.compose.argv("stop"), timeout=COMMAND_TIMEOUT_S)
+        try:
+            for manifest in _list(check.data.get("volumes")):
+                if not isinstance(manifest, dict):
+                    continue
+                volume = str(manifest["volume"])
+                _, lines = out(
+                    ctx,
+                    [*_THROWAWAY,
+                     "--mount", f"type=volume,source={volume},target=/to",
+                     "--mount", f"type=bind,source={self.directory / VOLUMES},"
+                     "target=/from,readonly",
+                     "--entrypoint", "sh", NGINX_IMAGE,
+                     "-c", "find /to -mindepth 1 -delete && "
+                     'tar -xf "/from/$1.tar" -C /to && find /to -type f | wc -l',
+                     "sh", volume],
+                    timeout=DUMP_TIMEOUT_S,
+                )  # fmt: skip
+                self.found.append({"volume": volume, "files": _count(lines)})
+        finally:  # the entry runs again, the volumes put back or not
+            out(ctx, self.compose.argv("start"), timeout=COMMAND_TIMEOUT_S)
+
+    def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
+        return _volumes_back(self.compose, self.found, check)
 
 
 class DataUp(Step):
@@ -848,10 +964,10 @@ class DbRestore(Step):
         restored`` (DM-87, the dispatcher's word)."""
         self.path = path
         self.manifest = manifest if manifest is not None else {}
-        self.foreign = manifest is None
-        """A dump with no manifest of the machine -- the old prod's ``pg_dump
-        -Fc`` (DM-87): read by its table of contents in the database's image,
-        its revision is ``migrate``'s to check; the fact says ``foreign``."""
+        self.named = manifest is not None
+        """The backup's ``manifest.json`` names the dump (DM-228): a backup is
+        taken by its manifest alone -- of the machine, by hand, of a server
+        without the machine (``backup --foreign``)."""
         self.order = order
         self.insurance = insurance
         """The dump of the live database ``db restore`` took first (DM-94):
@@ -868,21 +984,18 @@ class DbRestore(Step):
         known = _database_of(ctx, self.compose) if ctx.mode == "install" else None
         if ctx.mode == "install" and known is None:  # no DATABASE_URL: no dump
             return CheckResult(False, None, NO_DATABASE)
-        if self.foreign and not self.path.is_file():  # install --restore
-            expected = f"{self.path.name} (and {self.path.stem}.json, if the machine's)"
+        if not self.named:  # the backup has no dump of this entry
             missing: dict[str, Json] = {
                 "stack": self.compose.entry,
-                "expected": expected,
+                "expected": f"{self.path.name} in the backup's manifest.json",
             }
             raise StepFailed("restore-missing", missing)
         if not self.path.is_file():
             raise StepFailed("dump-drift", drift)
-        if not self.foreign and self.manifest.get("sha256") != sha256_of(self.path):
+        if self.manifest.get("sha256") != sha256_of(self.path):
             raise StepFailed("dump-drift", drift)
-        found, image, _ = known if known is not None else _found(ctx, self.compose)
+        found, _, _ = known if known is not None else _found(ctx, self.compose)
         _safe(self.compose, found)
-        if self.foreign:  # what pg_restore of this database reads (DM-87)
-            _toc(ctx, self.path, image)
         if not running(ctx, self.compose, [found.service]):  # R2-E13
             raise StepFailed(
                 "database-down", {"stack": self.compose.entry, "service": found.service}
@@ -977,8 +1090,6 @@ class DbRestore(Step):
         }
         if self.insurance is not None:
             fact["insurance"] = str(self.insurance)
-        if self.foreign:
-            fact["foreign"] = True
         if self.seeds_restored:
             fact["seeds"] = "restored"
         head = self.manifest.get("alembic_head")
@@ -1301,6 +1412,107 @@ class StartRestored(Step):
 
 def _list(value: Json) -> Sequence[Json]:
     return value if isinstance(value, list) else []
+
+
+class BackupSeal(Step):
+    """The backup of ``backup`` sealed (DM-228): its ``manifest.json`` written
+    last, from every file its steps recorded -- the dumps and the archives of
+    the volumes -- and the head of the run. A run cut before it leaves no
+    manifest: no backup."""
+
+    name = "backup_seal"
+    title = "Seal the backup"
+    order = 2
+    modes = COMMAND
+    codes: ClassVar[dict[str, str]] = {
+        "seal": "write the manifest of the backup {directory}",
+        "backup-drift": "the backup {directory} is not what its manifest says: "
+        "{problems}",
+    }
+
+    def __init__(self, directory: Path, head: Callable[[], dict[str, Json]]) -> None:
+        self.directory = directory
+        self.head = head
+
+    def check(self, ctx: StepContext) -> CheckResult:
+        return CheckResult(
+            True, local_code("seal", {"directory": str(self.directory)}), {}
+        )
+
+    def act(self, ctx: StepContext, check: CheckResult) -> None:
+        self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        seal(self.directory, self.head())
+
+    def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
+        manifest = read_backup(self.directory)
+        found = backup_problems(self.directory, manifest)
+        if found:
+            raise StepFailed(
+                "backup-drift",
+                {"directory": str(self.directory), "problems": list[Json](found)},
+            )
+        size = sum(d.bytes for d in manifest.databases) + sum(
+            v.bytes for v in manifest.volumes
+        )
+        return Verified(
+            {
+                "directory": str(self.directory),
+                "databases": len(manifest.databases),
+                "volumes": len(manifest.volumes),
+                "bytes": size,
+            }
+        )
+
+
+class BackupPrune(Step):
+    """The backups of ``backup`` the agent gave the Panel, but the newest
+    given (DM-228): removed, under the box's lock -- the box keeps the last
+    backup given and every one not given (``agent/backups.json``); the
+    backups of other runs are not its own to remove. Closes the growth of
+    ``backups/`` the KNOWN CEILING of DM-86 named, for the backups of
+    ``backup``."""
+
+    name = "backup_prune"
+    title = "Remove the backups given"
+    order = 3
+    modes = COMMAND
+    quiet = True  # nothing that runs, nothing a person deployed
+    codes: ClassVar[dict[str, str]] = {
+        "prune": "remove the backups given to the Panel: {runs}",
+        "prune-left": "the backups {runs} are still on the box",
+    }
+
+    def __init__(self, box_root: Path) -> None:
+        self.box_root = box_root
+
+    def _doomed(self) -> list[str]:
+        given = sorted(read_given(self.box_root).given)
+        home = self.box_root / BACKUPS
+        return [
+            run
+            for run in given[:-1]
+            if (home / run).is_dir()
+            and not (home / run).is_symlink()
+            and made_by_backup(self.box_root, run)
+        ]
+
+    def check(self, ctx: StepContext) -> CheckResult:
+        doomed = self._doomed()
+        if not doomed:
+            return CheckResult(False, None, {"runs": []})
+        runs: dict[str, Json] = {"runs": list[Json](doomed)}
+        return CheckResult(True, local_code("prune", runs), runs)
+
+    def act(self, ctx: StepContext, check: CheckResult) -> None:
+        for run in (str(r) for r in _list(check.data.get("runs"))):
+            shutil.rmtree(self.box_root / BACKUPS / run)
+
+    def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
+        runs = [str(r) for r in _list(check.data.get("runs"))]
+        left = [r for r in runs if (self.box_root / BACKUPS / r).exists()]
+        if left:
+            raise StepFailed("prune-left", {"runs": list[Json](left)})
+        return Verified({"removed": list[Json](runs)})
 
 
 class BackupScope(Step):

@@ -1,8 +1,13 @@
 """``timers``: the box's own timers, systemd units the machine writes (TZ 7.3).
 
-Two pairs in ``/etc/systemd/system``, a oneshot service and its timer each:
+Pairs in ``/etc/systemd/system``, a oneshot service and its timer each:
 
 - ``pridem-gc`` -- ``pridem --timer gc`` on ``policies.timers.gc``;
+- ``pridem-backup`` -- ``pridem --timer backup`` daily, on ``prod`` with
+  ``policies.backup.enabled`` alone (DM-228: the box backs itself up with the
+  Panel away; the agent gives the backup to the Panel when it is back). A box
+  that no longer asks it -- another role, the policy off -- has the pair
+  stopped, disabled and removed;
 - ``pridem-ssl-renew`` -- ``pridem --timer ssl renew`` daily, started up to
   ``RENEW_DELAY`` later at random (``RandomizedDelaySec``), so boxes do not
   all ask Let's Encrypt at midnight: the passport has no field for it, and
@@ -54,7 +59,12 @@ RENEW_CALENDAR = "daily"
 """When the renewal timer runs: a constant of the machine, not a passport field."""
 RENEW_DELAY = "1h"
 """The renewal timer's random delay; ``gc`` has none: its load is the box's own."""
-DELAYS = {"pridem-ssl-renew.timer": RENEW_DELAY}
+BACKUP_TIMER = "pridem-backup.timer"
+BACKUP_CALENDAR = "daily"
+BACKUP_DELAY = "30m"
+"""The backup's random delay: the boxes of an owner do not all dump at
+midnight."""
+DELAYS = {"pridem-ssl-renew.timer": RENEW_DELAY, BACKUP_TIMER: BACKUP_DELAY}
 TIMER_MODES: frozenset[Mode] = frozenset({"install", "deploy", "reinstall"})
 
 
@@ -89,10 +99,21 @@ def _timer(verb: str, calendar: str, delay: str | None) -> str:
 
 def units(passport: Passport) -> dict[str, tuple[str, str]]:
     """``<timer unit> -> (verb, calendar)`` of the box."""
-    return {
+    found = {
         "pridem-gc.timer": ("gc", passport.policies.timers.gc),
         "pridem-ssl-renew.timer": ("ssl renew", RENEW_CALENDAR),
     }
+    if passport.server.role == "prod" and passport.policies.backup.enabled:
+        found[BACKUP_TIMER] = ("backup", BACKUP_CALENDAR)
+    return found
+
+
+def unwanted(passport: Passport, unit_dir: Path) -> list[str]:
+    """The files of the backup's pair on a box that no longer asks it."""
+    if BACKUP_TIMER in units(passport):
+        return []
+    names = (BACKUP_TIMER, BACKUP_TIMER.removesuffix(".timer") + ".service")
+    return [name for name in names if (unit_dir / name).exists()]
 
 
 def unit_files(passport: Passport) -> dict[str, str]:
@@ -141,6 +162,7 @@ class Timers(Step):
         "not-enabled": "{timer} is {state}, not enabled",
         "not-active": "{timer} is {state}, not active",
         "not-loaded": "systemd holds an older text of {unit} after daemon-reload",
+        "unit-left": "{path} is still on the box: its timer is no longer asked",
     }
 
     def __init__(self, *, fetched: Fetched, root: Path = Path("/")) -> None:
@@ -168,8 +190,11 @@ class Timers(Step):
             name for name in sorted(unit_files(self._passport())) if _stale(ctx, name)
         ]
 
+    def _unwanted(self) -> list[str]:
+        return unwanted(self._passport(), self.root / UNIT_DIR)
+
     def check(self, ctx: StepContext) -> CheckResult:
-        files = self._differs()
+        files = self._differs() + self._unwanted()
         stale = self._stale(ctx)
         stopped = [
             timer
@@ -187,10 +212,15 @@ class Timers(Step):
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:
         texts = unit_files(self._passport())
+        gone = self._unwanted()
+        if BACKUP_TIMER in gone:  # stopped and disabled before its files go
+            out(ctx, ["systemctl", "disable", "--now", BACKUP_TIMER])
+        for name in gone:
+            self._path(name).unlink()
         changed = self._differs()
         for name in changed:
             _write(self._path(name), texts[name])
-        if changed or self._stale(ctx):
+        if changed or gone or self._stale(ctx):
             out(ctx, ["systemctl", "daemon-reload"])
         timers = sorted(units(self._passport()))
         out(ctx, ["systemctl", "enable", *timers])
@@ -199,6 +229,8 @@ class Timers(Step):
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         for name in self._differs():
             raise StepFailed("unit-differs", {"path": str(self._path(name))})
+        for name in self._unwanted():
+            raise StepFailed("unit-left", {"path": str(self._path(name))})
         for name in self._stale(ctx):
             raise StepFailed("not-loaded", {"unit": name})
         facts: list[Json] = []

@@ -74,6 +74,8 @@ def _destructive_runs(dump: Path) -> dict[Case, list[list[str]]]:
         ("seed", "reset_only", True): [[*seed, "--reset-only"]],
         ("seed", "reset_all", True): [["seed", STACK, "--reset-all"]],
         ("verb", "declared"): [["verb", "set-setting", "key=k", "value=v"]],
+        # DM-228: a whole backup put back on the live server
+        ("restore", "always"): [["restore", str(dump.parent)]],
     }
 
 

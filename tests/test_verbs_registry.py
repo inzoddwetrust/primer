@@ -45,6 +45,7 @@ MARKS: dict[str, tuple[str, bool, Destructive, Values]] = {
         (("action", ("connect",)),),
     ),
     "backup": ("data", True, NEVER, ()),
+    "restore": ("data", True, ALWAYS, ()),  # DM-228: a whole backup put back
     "seed": (
         "data",
         True,
@@ -68,8 +69,9 @@ def test_the_marks_of_every_verb_literally() -> None:
     registry is not here until its marks are named.
 
     Changed by DM-163: ``self-update``, of the server, on a box, never
-    destructive -- 24 verbs."""
-    assert len(MARKS) == 24
+    destructive -- 24 verbs. Changed by DM-228: ``restore``, of the data, on a
+    box, always destructive -- 25."""
+    assert len(MARKS) == 25
     assert list(VERBS) == list(MARKS)
     for name, verb in VERBS.items():
         found = (verb.group, verb.on_box, verb.destructive, verb.no_verdict)
@@ -106,7 +108,7 @@ def test_the_groups_are_six_in_their_order_and_none_is_empty() -> None:
             "reinstall",
             "destroy",
         ],
-        "data": ["db", "backup", "seed"],
+        "data": ["db", "backup", "restore", "seed"],
         "host": ["gc", "ssl"],
         "logs": ["report", "logs"],
         "project": ["verb"],
@@ -174,7 +176,7 @@ def test_confirm_is_an_option_of_exactly_the_verbs_with_a_destructive_mark() -> 
     never, and no other verb does."""
     takes = {name for name, verb in VERBS.items() if "--confirm" in verb.options}
     marked = {name for name, verb in VERBS.items() if verb.destructive != NEVER}
-    assert takes == marked == {"reinstall", "destroy", "db", "seed", "verb"}
+    assert takes == marked == {"reinstall", "destroy", "db", "restore", "seed", "verb"}
 
 
 def test_only_check_does_not_work_on_a_box() -> None:

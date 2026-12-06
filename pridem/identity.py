@@ -205,14 +205,21 @@ def sign_verdict(seed: bytes, verdict: Mapping[str, Json]) -> str:
 
 
 def signed_headers(
-    seed: bytes, box_id: str, method: str, path: str, body: bytes, time: int
+    seed: bytes,
+    box_id: str,
+    method: str,
+    path: str,
+    body: bytes,
+    time: int,
+    *,
+    digest: str | None = None,
 ) -> dict[str, str]:
     """The headers of a request of the agent signed by the box: its
     ``box_id``, the time (UTC seconds), the signature of ``signing_string``
     and the protocol's version (not signed, see ``pridem.protocol``). ``path``
     is the request's path as sent, ``/agent/v1/...`` with no query. The
     Panel's reader of these headers is ``pridem.protocol.signed_headers``."""
-    message = signing_string(method, path, time, body).encode("utf-8")
+    message = signing_string(method, path, time, body, digest=digest).encode("utf-8")
     return {
         BOX_HEADER: box_id,
         TIME_HEADER: str(time),

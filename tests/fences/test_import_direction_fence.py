@@ -51,6 +51,7 @@ LAYERS: Layers = (
         "leaf",
         (
             "pridem",
+            "pridem.backup",
             "pridem.contract",
             "pridem.events",
             "pridem.protocol",
@@ -118,6 +119,7 @@ LAYERS: Layers = (
             "pridem.steps.sources",
             "pridem.steps.ssl",
             "pridem.steps.rollback",
+            "pridem.steps.backups",
             "pridem.steps.reconnect",
             "pridem.steps.tests",
             "pridem.steps.timers",
@@ -151,6 +153,7 @@ LAYERS: Layers = (
         "top",
         (
             "pridem.agent",
+            "pridem.agent.backups",
             "pridem.agent.client",
             "pridem.agent.command",
             "pridem.agent.envelope",

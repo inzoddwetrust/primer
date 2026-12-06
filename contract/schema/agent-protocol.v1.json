@@ -88,6 +88,126 @@
       "title": "AfterInterrupt",
       "type": "object"
     },
+    "BackupAccepted": {
+      "additionalProperties": false,
+      "description": "The answer to an offer: the Panel's id of the backup and the files it\nholds whole already -- an offer after a cut is not sent twice.",
+      "properties": {
+        "backup_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+          "title": "Backup Id",
+          "type": "string"
+        },
+        "have": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Have",
+          "type": "array"
+        }
+      },
+      "required": [
+        "backup_id",
+        "have"
+      ],
+      "title": "BackupAccepted",
+      "type": "object"
+    },
+    "BackupManifest": {
+      "additionalProperties": false,
+      "description": "``manifest.json`` of a backup (see the module).",
+      "properties": {
+        "composition": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Composition",
+          "type": "object"
+        },
+        "databases": {
+          "items": {
+            "$ref": "#/$defs/DatabaseFile"
+          },
+          "title": "Databases",
+          "type": "array"
+        },
+        "made_at": {
+          "format": "date-time",
+          "title": "Made At",
+          "type": "string"
+        },
+        "made_by": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Made By",
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "test",
+            "prod",
+            "preview",
+            "unknown"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "schema": {
+          "const": 1,
+          "title": "Schema",
+          "type": "integer"
+        },
+        "server": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Server",
+          "type": "string"
+        },
+        "volumes": {
+          "items": {
+            "$ref": "#/$defs/VolumeFile"
+          },
+          "title": "Volumes",
+          "type": "array"
+        }
+      },
+      "required": [
+        "schema",
+        "server",
+        "role",
+        "made_at",
+        "made_by",
+        "composition",
+        "databases",
+        "volumes"
+      ],
+      "title": "BackupManifest",
+      "type": "object"
+    },
+    "BackupOffer": {
+      "additionalProperties": false,
+      "description": "``POST backups``: a backup the box made, its run and its manifest --\nthe files follow, one ``PUT backups/<id>/files/<file>`` each, a stream\nsigned by its sha256, then ``POST backups/<id>/done``. The Panel keeps\nthe backup where it keeps backups, encrypted by its own key.",
+      "properties": {
+        "manifest": {
+          "$ref": "#/$defs/BackupManifest"
+        },
+        "run_id": {
+          "minLength": 1,
+          "title": "Run Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "manifest"
+      ],
+      "title": "BackupOffer",
+      "type": "object"
+    },
     "BoxSnapshot": {
       "additionalProperties": false,
       "description": "The state of a box, measured at ``measured_at``.\n\n``lock_open_by`` -- the processes that hold the file of the box's lock\nopen, read from ``/proc``: an open file of the lock, not a test of\n``flock`` (taking the lock, even for a moment, is a write). A command\nrunning, or a process it left behind -- never more.\n\n``journals_without_verdict`` -- the journals in ``journal/`` that have no\nverdict in ``history/``. A run going on now and a run that died are not\ntold apart: the lock keeps the name of a verb, not a ``run_id``. The\nnext command under the lock (``recover``) gives a dead run its verdict.",
@@ -365,6 +485,7 @@
             "registration-damaged",
             "report-no-verdict",
             "report-verdict-damaged",
+            "restore-not-a-backup",
             "restore-not-clean",
             "restore-not-dumps",
             "rollback-no-current",
@@ -646,6 +767,67 @@
         "services"
       ],
       "title": "Components",
+      "type": "object"
+    },
+    "DatabaseFile": {
+      "additionalProperties": false,
+      "description": "The dump of the database of an entry.",
+      "properties": {
+        "alembic_head": {
+          "title": "Alembic Head",
+          "type": "string"
+        },
+        "bytes": {
+          "minimum": 0,
+          "title": "Bytes",
+          "type": "integer"
+        },
+        "commit": {
+          "title": "Commit",
+          "type": "string"
+        },
+        "entry": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Entry",
+          "type": "string"
+        },
+        "file": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "File",
+          "type": "string"
+        },
+        "release": {
+          "title": "Release",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "stack": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Stack",
+          "type": "string"
+        },
+        "toc": {
+          "minimum": 0,
+          "title": "Toc",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "entry",
+        "stack",
+        "file",
+        "bytes",
+        "sha256",
+        "toc"
+      ],
+      "title": "DatabaseFile",
       "type": "object"
     },
     "Disk": {
@@ -1684,7 +1866,7 @@
     },
     "MachinePart": {
       "additionalProperties": false,
-      "description": "A part of the machine on the box (DM-231): ``agent`` -- its unit;\n``edge``, ``egress`` -- their containers; ``timer:gc``,\n``timer:ssl_renew`` -- their timers, with the next run.",
+      "description": "A part of the machine on the box (DM-231): ``agent`` -- its unit;\n``edge``, ``egress`` -- their containers; ``timer:gc``,\n``timer:ssl_renew``, ``timer:backup`` (prod, by the policy; DM-228) --\ntheir timers, with the next run.",
       "properties": {
         "next_at": {
           "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ$",
@@ -1697,7 +1879,8 @@
             "edge",
             "egress",
             "timer:gc",
-            "timer:ssl_renew"
+            "timer:ssl_renew",
+            "timer:backup"
           ],
           "title": "Part",
           "type": "string"
@@ -3295,6 +3478,54 @@
         "signed_on_send"
       ],
       "title": "VerdictEnvelope",
+      "type": "object"
+    },
+    "VolumeFile": {
+      "additionalProperties": false,
+      "description": "The archive of a named volume of an entry.",
+      "properties": {
+        "bytes": {
+          "minimum": 0,
+          "title": "Bytes",
+          "type": "integer"
+        },
+        "entry": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Entry",
+          "type": "string"
+        },
+        "file": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "File",
+          "type": "string"
+        },
+        "files": {
+          "title": "Files",
+          "type": "integer"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "volume": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Volume",
+          "type": "string"
+        }
+      },
+      "required": [
+        "entry",
+        "volume",
+        "file",
+        "bytes",
+        "sha256",
+        "files"
+      ],
+      "title": "VolumeFile",
       "type": "object"
     }
   },

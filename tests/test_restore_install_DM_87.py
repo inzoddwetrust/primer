@@ -4,21 +4,26 @@ Before ``stop_for_migrate`` of each entry that migrates -- a service's and
 the product's -- its database alone (``data_up``), its dump into a new
 database (``db_restore``, no point of no return) and in its place
 (``db_swap``); seeds of ``when: install`` do not run (the data is the
-dump's). A dump with no manifest of the machine -- the old prod's -- is
-``foreign``: read by its table of contents, its revision left to
-``migrate``. Refused before the plan: a directory that is not one, a box with
-a composition.
+dump's). A backup is taken by its ``manifest.json`` alone (DM-228): an entry
+whose dump it does not name is ``restore-missing`` -- a server without the
+machine is backed up by ``backup --foreign`` into the same form. Refused
+before the plan: a directory that is not one, a box with a composition, a
+directory that is not a whole backup.
+
+Changed by DM-228, on the dispatcher's word 06.12: the dump of the old prod
+with no manifest (``foreign``, DM-87) is gone -- its probe
+``test_a_foreign_dump_is_read_by_the_image_of_its_database`` with it.
 """
 
 import io
-import json
 from pathlib import Path
 
 from data_support import blank_box
 from services_support import deferred, planned
-from test_verbs_data import IMAGE, config_call, lines, running_call
 from test_verbs_data import compose as data_compose
+from test_verbs_data import config_call, running_call
 
+from pridem.backup import DatabaseFile, dump_file, record, seal
 from pridem.cli import run as cli
 from pridem.events import Code
 from pridem.interrupt import Interrupt
@@ -52,12 +57,24 @@ def test_the_restore_comes_before_the_migration_of_every_migrating_entry(
     """With ``--restore``: comms (a service) and aivis (the product) each get
     ``data_up``, ``db_restore``, ``db_swap`` before ``stop_for_migrate`` and
     ``migrate``; the product's seeds of ``when: install`` are not in the
-    ladder. The dump of comms has the machine's manifest beside it -- not
-    foreign; the product's has none -- foreign. The pair: without
+    ladder. The backup's manifest names the dump of comms; the product's it
+    does not -- ``restore-missing`` at its check (DM-228). The pair: without
     ``--restore``, the ladder is as it was."""
     dumps = tmp_path / "dumps"
     dumps.mkdir()
-    (dumps / "comms.json").write_text(json.dumps({"sha256": "0" * 64}))
+    (dumps / dump_file("comms")).write_bytes(b"PGDMP")
+    record(
+        dumps,
+        DatabaseFile(
+            entry="comms",
+            stack="comms",
+            file=dump_file("comms"),
+            bytes=5,
+            sha256="0" * 64,
+            toc=1,
+        ),
+    )
+    seal(dumps, HEAD)
     made, _ = planned(tmp_path / "with", "full", restore=dumps)
     services = deferred(made, machine.SERVICES)
     product = deferred(made, machine.PRODUCT)
@@ -74,9 +91,9 @@ def test_the_restore_comes_before_the_migration_of_every_migrating_entry(
         for step in stack.steps
         if isinstance(step, DbRestore)
     }
-    assert restores["comms"].foreign is False
-    assert restores["aivis"].foreign is True
-    assert restores["aivis"].path == dumps / "aivis.dump"
+    assert restores["comms"].named is True
+    assert restores["aivis"].named is False
+    assert restores["aivis"].path == dumps / dump_file("aivis")
     swaps = [s for stack in every for s in stack.steps if isinstance(s, DbSwap)]
     assert [s.order for s in swaps] == [10, 10, 10]  # comms, payments, aivis
     assert all(s.point_of_no_return for s in swaps)
@@ -91,17 +108,29 @@ def test_the_restore_comes_before_the_migration_of_every_migrating_entry(
     assert "seeds" in _second_half(plain_stacks, "aivis")  # type: ignore[arg-type]
 
 
+HEAD: dict[str, object] = {
+    "schema": 1,
+    "server": "box-1",
+    "role": "test",
+    "made_at": "2026-11-10T21:00:00Z",
+    "made_by": "machine 0.0.0.dev0",
+    "composition": {},
+}
+"""The head of a backup's manifest written by hand (DM-228)."""
+
+
 def _ctx(runner: FakeRunner) -> StepContext:
     return StepContext(runner, "install", "test", "x", lambda *_: None, Interrupt())
 
 
 def test_a_missing_dump_names_the_files_it_expects(tmp_path: Path) -> None:
-    """No ``<entry>.dump`` in the directory: ``restore-missing`` names the
-    file (and its manifest) -- after the compose is read, to know the entry
+    """The backup's manifest names no dump of the entry: ``restore-missing``
+    names the file it expects -- after the compose is read, to know the entry
     has a database (FIX 2), and before any other command."""
     blank_box(tmp_path)
     cs = data_compose(tmp_path)
-    step = DbRestore(cs, path=tmp_path / "dumps" / "blank.dump", manifest=None, order=9)
+    path = tmp_path / "dumps" / dump_file("blank")
+    step = DbRestore(cs, path=path, manifest=None, order=9)
     with FakeRunner(config_call(cs)) as runner:
         try:
             step.check(_ctx(runner))
@@ -109,34 +138,8 @@ def test_a_missing_dump_names_the_files_it_expects(tmp_path: Path) -> None:
             reason = failed.reason
     assert reason == Code(
         "restore-missing",
-        {"stack": "blank", "expected": "blank.dump (and blank.json, if the machine's)"},
+        {"stack": "blank", "expected": "db-blank.dump in the backup's manifest.json"},
     )
-
-
-def test_a_foreign_dump_is_read_by_the_image_of_its_database(tmp_path: Path) -> None:
-    """A dump with no manifest: no sha256 to check against; ``pg_restore
-    --list`` of the database's image reads it -- one it cannot read is red
-    before the restore. The fact says ``foreign``."""
-    blank_box(tmp_path)
-    cs = data_compose(tmp_path)
-    dump = tmp_path / "old-prod" / "blank.dump"
-    dump.parent.mkdir()
-    dump.write_bytes(b"PGDMP\x00old")
-    toc = FakeCall(
-        (
-            "docker", "run", "--rm", "--network", "none", "--cap-drop", "ALL",
-            "--pull", "never", "--mount",
-            f"type=bind,source={dump},target=/primer/db.dump,readonly",
-            "--", IMAGE, "pg_restore", "--list", "/primer/db.dump",
-        ),
-        lines=lines("1; 2615 2200 SCHEMA - public", "2; 1259 16385 TABLE public t"),
-    )  # fmt: skip
-    step = DbRestore(cs, path=dump, manifest=None, order=9)
-    with FakeRunner(
-        config_call(cs), toc, running_call(cs, "postgres", "c-pg")
-    ) as runner:
-        found = step.check(_ctx(runner))
-    assert found.needed and step.foreign
 
 
 def test_data_up_starts_the_database_alone_and_waits(tmp_path: Path) -> None:
@@ -285,13 +288,13 @@ def test_the_final_check_of_a_restore_reads_no_temporary_database(
     from test_verbs_data import _a_dump as a_dump
 
     from pridem.plan import Plan, StackSteps
-    from pridem.steps.data import read_manifest
+    from pridem.steps.data import manifest_of_dump
     from pridem.steps.finalize import FinalCheck
 
     blank_box(tmp_path, name="box-1")
     cs = data_compose(tmp_path)
     path = a_dump(tmp_path)
-    manifest = read_manifest(path.with_suffix(".json"))
+    manifest = manifest_of_dump(path)
     assert manifest is not None and manifest.get("alembic_head")  # the machine's
     restore = DbRestore(cs, path=path, manifest=manifest, order=9)
     swap = DbSwap(restore, order=10)

@@ -30,6 +30,7 @@ from plan_support import Journal, ScriptedStep
 from test_verbs_data import Copying, dump_calls, git_call, head_call
 from test_verbs_data import compose as data_compose
 
+from pridem.backup import dump_file
 from pridem.events import Code, Json
 from pridem.interrupt import Interrupt
 from pridem.runner import FakeCall, FakeRunner
@@ -39,6 +40,17 @@ from pridem.steps.data import BACKUPS, MIGRATE_BACKUPS, DumpBeforeMigrate
 from pridem.steps.migrate import Migrate
 
 RUN = "2026-11-29T10:00:00Z-dd04"
+
+MANIFEST_HEAD: dict[str, Json] = {
+    "schema": 1,
+    "server": "box-1",
+    "role": "test",
+    "made_at": "2026-11-10T21:00:00Z",
+    "made_by": "machine 0.0.0.dev0",
+    "run_id": RUN,
+    "composition": {},
+}
+"""The head of the manifest of a dump before a migration (DM-228)."""
 
 
 class _Migrating:
@@ -65,6 +77,7 @@ def _step(root: Path, migrating: _Migrating) -> DumpBeforeMigrate:
         data_compose(root),
         box_root=root / "opt" / "pridem",
         run_id=RUN,
+        sealed=lambda: dict(MANIFEST_HEAD),  # DM-228: a dump of its own is a backup
     )
 
 
@@ -111,7 +124,7 @@ def test_the_first_dump_before_migrate_makes_its_directories(tmp_path: Path) -> 
     assert fact["dumped"] is True and fact["dropped"] == []
     for place in (box.root / BACKUPS, box.root / BACKUPS / MIGRATE_BACKUPS):
         assert place.stat().st_mode & 0o777 == 0o700, place
-    assert (directory / "blank.dump").is_file()
+    assert (directory / dump_file("blank")).is_file()
 
 
 def test_the_dump_before_migrate_keeps_the_newest_three_runs(tmp_path: Path) -> None:
@@ -142,7 +155,7 @@ def test_the_dump_before_migrate_keeps_the_newest_three_runs(tmp_path: Path) -> 
         "2026-11-03T00:00:00Z-cccc",
         RUN,
     ]
-    assert (directory / "blank.dump").is_file() and asked.is_dir()
+    assert (directory / dump_file("blank")).is_file() and asked.is_dir()
 
 
 @pytest.fixture

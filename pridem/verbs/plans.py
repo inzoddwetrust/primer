@@ -71,12 +71,16 @@ health; the product's ``up`` still comes after the provider's.
 """
 
 import os
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
 from pridem import __version__
+from pridem.backup import BackupDamaged, dump_file
+from pridem.backup import problems as backup_problems
+from pridem.backup import read_manifest as read_backup
 from pridem.identity import Registration, RegistrationDamaged, read_registration
 from pridem.plan import Deferred, Stack, StackSteps
 from pridem.stacks import names as machine
@@ -85,6 +89,7 @@ from pridem.stacks.options import switched_on
 from pridem.stacks.passport import Passport
 from pridem.stacks.schema import Derived, Product, Service
 from pridem.stacks.seams import Pair, SeamMemory, installed, pairs
+from pridem.steps.backups import FetchBackup, incoming
 from pridem.steps.base import Step
 from pridem.steps.build import Build
 from pridem.steps.compose import ComposeStack
@@ -95,7 +100,7 @@ from pridem.steps.data import (
     DumpBeforeMigrate,
     Seeds,
     VolumeRestore,
-    read_manifest,
+    manifest_of_dump,
 )
 from pridem.steps.destroy import STACK as DESTROY_STACK
 from pridem.steps.destroy import destroy_steps
@@ -143,8 +148,8 @@ from pridem.steps.tests import TestReport, Tests
 from pridem.steps.timers import timer_steps
 from pridem.steps.types import Types
 from pridem.steps.up import Up
-from pridem.verbs.base import Refused
-from pridem.verbs.run import Planned, Session
+from pridem.verbs.base import Context, Refused
+from pridem.verbs.run import Planned, Session, backup_head
 
 PRODUCT = machine.PRODUCT
 """The stack of the step ``ladder`` while the product's entries are unknown."""
@@ -219,6 +224,9 @@ class Wanted:
     ``rollback_check`` measures the migrations before any step acts (DM-24)."""
     restore: Path | None = None
     """``install --restore``: the directory of the stacks' dumps (DM-87)."""
+    backup_id: str | None = None
+    """``install --restore panel:<id>``: the backup the Panel gives, fetched
+    into ``restore`` by the plan's first step (DM-228)."""
     hold: Hold | None = None
     """``update <component>`` (DM-237): what stays as the box runs it."""
     ask: Ask | None = None
@@ -442,7 +450,11 @@ def deploy_plan(
         """The dump of an entry's database before its ``migrate`` acts
         (DM-87, protocol 6.4): it acts only when ``migrate`` does."""
         return DumpBeforeMigrate(
-            migrate, migrate.compose, box_root=box.root, run_id=session.run_id
+            migrate,
+            migrate.compose,
+            box_root=box.root,
+            run_id=session.run_id,
+            sealed=backup_head(session),
         )
 
     def restoring(
@@ -454,9 +466,9 @@ def deploy_plan(
         (``db_swap``) -- an entry whose app names no ``DATABASE_URL`` has none:
         the three steps find it at their ``check`` (the compose is read there,
         not here) and do nothing, its dump not asked (FIX 2). The dump is
-        ``<entry>.dump`` of the directory; its manifest ``<entry>.json``, when
-        the machine made it -- without one the dump is the old prod's,
-        ``foreign``. None without ``--restore``."""
+        ``db-<entry>.dump`` of the backup, which its ``manifest.json`` names
+        (DM-228); none named -- ``restore-missing``. None without
+        ``--restore``."""
         stage = stack.stacks[entry]
         if wanted.restore is None:
             return []
@@ -468,11 +480,11 @@ def deploy_plan(
         )
         if stage.migrate is None or stage.app is None:
             return volumes
-        manifest = read_manifest(wanted.restore / f"{entry}.json")
+        dump = wanted.restore / dump_file(entry)
         restore = DbRestore(
             compose,
-            path=wanted.restore / f"{entry}.dump",
-            manifest=manifest,
+            path=dump,
+            manifest=manifest_of_dump(dump),
             order=9,
             seeds_restored=any(s.when == "install" for s in stage.seeds.values()),
         )
@@ -853,7 +865,28 @@ def deploy_plan(
             )
         ]
 
+    fetching: list[Stack] = (
+        []
+        if wanted.backup_id is None
+        else [
+            StackSteps(
+                machine.BACKUP,
+                [
+                    FetchBackup(
+                        box.root,
+                        wanted.backup_id,
+                        registration=lambda: read_registration(box.root),
+                        owner=os.geteuid(),
+                        requests=wanted.requests,
+                        downloads=HttpTransport,
+                        now=lambda: datetime.now(UTC),
+                    )
+                ],
+            )
+        ]
+    )
     stacks: list[Stack] = [
+        *fetching,  # the backup first, checked whole before anything (DM-228)
         StackSteps(machine.HOST, host),
         StackSteps(machine.PASSPORT, first),
         # policies.host once the passport is read, before destroy of reinstall
@@ -911,3 +944,42 @@ def destroy_plan(
     ``everything`` -- ``destroy --all`` (DM-86)."""
     steps = destroy_steps(fs_root, box=session.box, everything=everything)
     return Planned([StackSteps(DESTROY_STACK, steps, root=True)])
+
+
+PANEL_BACKUP = "panel:"
+"""``install --restore panel:<id>``: a backup the Panel keeps (DM-228)."""
+BACKUP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+
+
+def restore_source(ctx: Context, given: str | None) -> tuple[Path | None, str | None]:
+    """The backup of ``install --restore`` / ``restore``: a directory on the
+    box, checked whole by its manifest before the plan; or ``panel:<id>`` --
+    the Panel's, fetched by the plan's first step (``fetch_backup``) into
+    ``backups/incoming/<id>`` and checked there before anything stops."""
+    if given is None or not given.startswith(PANEL_BACKUP):
+        return restore_dir(ctx, given), None
+    backup_id = given.removeprefix(PANEL_BACKUP)
+    if BACKUP_ID.fullmatch(backup_id) is None:
+        raise Refused("restore-not-dumps", {"given": given})
+    return incoming(ctx.root, backup_id), backup_id
+
+
+def restore_dir(ctx: Context, given: str | None) -> Path | None:
+    """The directory of ``install --restore`` -- refused before the plan when
+    it is no directory or not a whole backup (DM-228)."""
+    if given is None:
+        return None
+    directory = Path(given)
+    if not directory.is_dir():
+        raise Refused("restore-not-dumps", {"given": given})
+    # a backup is taken by its manifest.json alone, its files read against it
+    # -- size and sha256 -- before anything is made (DM-228)
+    try:
+        found = backup_problems(directory, read_backup(directory))
+    except BackupDamaged as damaged:
+        found = [str(damaged)]
+    if found:
+        raise Refused(
+            "restore-not-a-backup", {"given": given, "problems": "; ".join(found)}
+        )
+    return directory.resolve()

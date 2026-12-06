@@ -21,14 +21,18 @@ body it does not read, a 4xx with no refusal, a 2xx of another form);
 
 from collections.abc import Callable
 from datetime import datetime
+from pathlib import Path
 from typing import Literal
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from pydantic import BaseModel, ValidationError
 
 from pridem.identity import BaseMismatch as BaseMismatch
 from pridem.identity import Registration, agent_base, signed_headers
 from pridem.protocol import (
+    CONTENT_SHA256_HEADER,
+    BackupAccepted,
+    BackupOffer,
     Command,
     CommandRefusal,
     CommandRefusalCode,
@@ -42,9 +46,11 @@ from pridem.protocol import (
     VerdictEnvelope,
 )
 from pridem.report.refusal import Busy, Coded
-from pridem.steps.identity import Answer, Requests
+from pridem.steps.identity import Answer, Requests, Uploads
 
 REQUEST_TIMEOUT_S = 30.0
+UPLOAD_TIMEOUT_S = 600.0
+"""One block of a stream: a link that says nothing this long is cut."""
 """Every request but the long-poll."""
 POLL_MARGIN_S = 10.0
 """The long-poll waits ``poll_s`` and this more for the Panel's answer."""
@@ -87,7 +93,11 @@ class PanelClient:
         seed: bytes,
         requests: Requests,
         now: Callable[[], datetime],
+        uploads: Uploads | None = None,
     ) -> None:
+        self.uploads = uploads
+        """How a file of a backup goes as a stream (DM-228); ``None`` -- the
+        agent sends no backup (a test's client of the other messages)."""
         self.base = agent_base(registration)
         self.box_id = registration.box_id
         self.poll_s = registration.poll_s
@@ -106,7 +116,16 @@ class PanelClient:
         )
         if message is not None:
             headers["Content-Type"] = "application/json"
-        answer = self._requests.request(method, url, body, headers, timeout)
+        return self._answered(
+            self._requests.request(method, url, body, headers, timeout)
+        )
+
+    @staticmethod
+    def _empty(answer: Answer) -> None:
+        if answer.status != 204:
+            raise Unread(answer.status)
+
+    def _answered(self, answer: Answer) -> Answer:
         if answer.status >= 500:
             raise PanelDown(answer.status)
         if answer.status >= 400:
@@ -117,10 +136,39 @@ class PanelClient:
             raise Refused(refusal.code, answer.status)
         return answer
 
-    @staticmethod
-    def _empty(answer: Answer) -> None:
-        if answer.status != 204:
+    # --- backups (DM-228) -------------------------------------------------------
+
+    def offer(self, offer: BackupOffer) -> BackupAccepted:
+        """``POST backups``: the Panel's id of the backup, the files it has."""
+        answer = self._send("POST", "backups", offer, REQUEST_TIMEOUT_S)
+        if answer.status not in (200, 201):
             raise Unread(answer.status)
+        try:
+            return BackupAccepted.model_validate_json(answer.body)
+        except ValidationError:
+            raise Unread(answer.status) from None
+
+    def upload(self, backup_id: str, name: str, path: Path, sha256: str) -> None:
+        """``PUT backups/<id>/files/<name>``: the file as a stream, signed by
+        its sha256 (``CONTENT_SHA256_HEADER``); 204."""
+        if self.uploads is None:
+            raise RuntimeError("no way to stream a file: the client has no uploads")
+        url = f"{self.base}backups/{backup_id}/files/{quote(name)}"
+        time = int(self._now().timestamp())
+        headers = signed_headers(
+            self._seed, self.box_id, "PUT", urlsplit(url).path, b"", time, digest=sha256
+        )
+        headers[CONTENT_SHA256_HEADER] = sha256
+        headers["Content-Type"] = "application/octet-stream"
+        self._empty(
+            self._answered(self.uploads.upload(url, path, headers, UPLOAD_TIMEOUT_S))
+        )
+
+    def done(self, backup_id: str) -> None:
+        """``POST backups/<id>/done``: every file sent; 204."""
+        self._empty(
+            self._send("POST", f"backups/{backup_id}/done", None, REQUEST_TIMEOUT_S)
+        )
 
     def heartbeat(self, beat: Heartbeat) -> None:
         """``POST heartbeat``: 204."""

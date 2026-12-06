@@ -13,6 +13,7 @@ a strict ``FakeRunner`` and the real file system.
   database's own revision is read before the point of no return.
 """
 
+import json
 import os
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
@@ -35,7 +36,7 @@ from compose_support import (
 )
 from compose_support import compose as migrate_compose
 from compose_support import run as run_entry
-from data_support import STACK, blank_box
+from data_support import STACK, blank_box, recorded
 from plan_support import Journal, ScriptedStep
 from test_verbs_admin import _connect_calls, _freeze, _out, _Stamped
 from test_verbs_data import (
@@ -47,6 +48,7 @@ from test_verbs_data import (
     plan,
 )
 
+from pridem.backup import dump_file
 from pridem.events import Code, PlanOutcome
 from pridem.interrupt import Interrupt
 from pridem.report.codes import ExitCode
@@ -161,7 +163,7 @@ def test_probe_DM_186_S5_a_link_from_the_container_changes_nothing_on_the_host(
         box = blank_box(root)
         cs = compose(root)
         directory = backups_dir(box.root, RUN_ID)
-        partial = directory / f"{STACK}.dump.partial"
+        partial = directory / f"{dump_file(STACK)}.partial"
         step = DbDump(cs, directory=directory, run_id=RUN_ID)
         calls = dump_calls(cs, directory)[:-1]  # refused before the table of contents
         with _BringsOut(*calls, make=make) as runner:
@@ -242,13 +244,13 @@ def test_probe_DM_186_E11_a_dump_outlives_an_unread_revision(
     )
     with _BringsOut(*dump_calls(cs, directory), unread, git_call(cs), make=_dump) as r:
         outcome = plan([step], r)
-    path = directory / f"{STACK}.dump"
+    path = directory / dump_file(STACK)
     assert outcome.code is ExitCode.INCOMPLETE, outcome.steps
     assert [e.reason for e in outcome.incomplete] == [
         Code("db_dump:head-unread", {"stack": STACK, "path": str(path)})
     ]
     assert path.read_bytes() == b"PGDMP\x00dump"
-    manifest = (directory / f"{STACK}.json").read_text()
+    manifest = json.dumps(recorded(directory, STACK))
     assert '"sha256"' in manifest and "alembic_head" not in manifest
 
 
@@ -270,7 +272,7 @@ def test_probe_DM_186_B13_an_empty_database_is_a_dump(tmp_path: Path) -> None:
         outcome = plan([step], runner)
     assert outcome.code is ExitCode.OK, outcome.steps
     assert outcome.steps[0].verify["toc"] == 0
-    assert (directory / f"{STACK}.dump").exists()
+    assert (directory / dump_file(STACK)).exists()
 
 
 # --- B14 --------------------------------------------------------------------------
@@ -420,11 +422,10 @@ def _swap_only(
     """``db_swap`` alone after a green ``db_restore``'s check data."""
     from test_verbs_data import config_call
 
-    from pridem.steps.data import DbRestore, DbSwap
-    from pridem.steps.data import read_manifest as manifest_of
+    from pridem.steps.data import DbRestore, DbSwap, manifest_of_dump
 
     root, cs, path = _restore_box(tmp_path)
-    manifest = manifest_of(path.with_suffix(".json"))
+    manifest = manifest_of_dump(path)
     assert manifest is not None
     swap = DbSwap(DbRestore(cs, path=path, manifest=manifest))
     with FakeRunner(config_call(cs), *calls(cs)) as runner:

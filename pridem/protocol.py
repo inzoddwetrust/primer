@@ -84,6 +84,7 @@ from pydantic import (
 )
 from pydantic.json_schema import models_json_schema
 
+from pridem.backup import BackupManifest
 from pridem.contract import SCHEMA_DIR, SERVER_NAME, ContractSchema, Strict, schema_text
 from pridem.events import Json
 from pridem.report.box_snapshot import BoxSnapshot, Moment
@@ -219,6 +220,30 @@ class PassportDelivery(Strict):
     encrypted for the box yet: ``Refusal {passport-none}``."""
 
     passport: Annotated[str, Field(min_length=1, max_length=PASSPORT_MAX)]
+
+
+# --- backups (DM-228) ---------------------------------------------------------------
+
+CONTENT_SHA256_HEADER = "X-Pridem-Content-Sha256"
+"""The sha256 of a file of a backup the request streams: what it signs."""
+
+
+class BackupOffer(Strict):
+    """``POST backups``: a backup the box made, its run and its manifest --
+    the files follow, one ``PUT backups/<id>/files/<file>`` each, a stream
+    signed by its sha256, then ``POST backups/<id>/done``. The Panel keeps
+    the backup where it keeps backups, encrypted by its own key."""
+
+    run_id: Text
+    manifest: BackupManifest
+
+
+class BackupAccepted(Strict):
+    """The answer to an offer: the Panel's id of the backup and the files it
+    holds whole already -- an offer after a cut is not sent twice."""
+
+    backup_id: Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")]
+    have: list[Text]
 
 
 # --- heartbeat --------------------------------------------------------------------
@@ -375,12 +400,16 @@ def signed_headers(headers: Mapping[str, str]) -> SignedHeaders:
         raise HeaderMissing(f"not of its form: {', '.join(fields)}") from None
 
 
-def signing_string(method: str, path: str, time: int, body: bytes) -> str:
+def signing_string(
+    method: str, path: str, time: int, body: bytes, *, digest: str | None = None
+) -> str:
     """What the box signs: ``method \\n path \\n time \\n sha256(body)``,
     the method upper case, the digest in hex. The version's header is not in
-    it (see the module)."""
-    digest = hashlib.sha256(body).hexdigest()
-    return f"{method.upper()}\n{path}\n{time}\n{digest}"
+    it (see the module). ``digest`` -- a body sent as a stream (a file of a
+    backup, DM-228): its sha256 in hex, the one of ``CONTENT_SHA256_HEADER``
+    and of the backup's manifest; the Panel computes it of what it took."""
+    found = hashlib.sha256(body).hexdigest() if digest is None else digest
+    return f"{method.upper()}\n{path}\n{time}\n{found}"
 
 
 def verdict_bytes(verdict: Mapping[str, Json]) -> bytes:
@@ -414,6 +443,8 @@ MESSAGES: tuple[type[Strict], ...] = (
     RegisterRequest,
     RegisterResponse,
     PassportDelivery,
+    BackupOffer,
+    BackupAccepted,
     Heartbeat,
     Command,
     CommandRefusal,

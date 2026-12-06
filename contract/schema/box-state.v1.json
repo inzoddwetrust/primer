@@ -329,7 +329,7 @@
     },
     "MachinePart": {
       "additionalProperties": false,
-      "description": "A part of the machine on the box (DM-231): ``agent`` -- its unit;\n``edge``, ``egress`` -- their containers; ``timer:gc``,\n``timer:ssl_renew`` -- their timers, with the next run.",
+      "description": "A part of the machine on the box (DM-231): ``agent`` -- its unit;\n``edge``, ``egress`` -- their containers; ``timer:gc``,\n``timer:ssl_renew``, ``timer:backup`` (prod, by the policy; DM-228) --\ntheir timers, with the next run.",
       "properties": {
         "next_at": {
           "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ$",
@@ -342,7 +342,8 @@
             "edge",
             "egress",
             "timer:gc",
-            "timer:ssl_renew"
+            "timer:ssl_renew",
+            "timer:backup"
           ],
           "title": "Part",
           "type": "string"

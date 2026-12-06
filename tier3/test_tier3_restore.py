@@ -10,10 +10,17 @@ module's fixtures by its names, and the autouse ones (``_group_box``,
 ``_mirror_back_at_the_pin``) apply to this module's tests too.
 """
 
+import hashlib
+import os
+import shutil
+import threading
 import time
 import warnings
-from datetime import datetime
+from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import ClassVar
+from urllib.parse import unquote
 
 import yaml
 from test_tier3_whole_install import (  # noqa: F401 -- fixtures, by name
@@ -33,7 +40,14 @@ from test_tier3_whole_install import (  # noqa: F401 -- fixtures, by name
     mirror,
 )
 
+from pridem import identity
+from pridem.agent.backups import Giver, give, waiting
+from pridem.agent.client import PanelClient
+from pridem.backup import read_manifest as read_backup
+from pridem.backup import record, seal
+from pridem.protocol import CONTENT_SHA256_HEADER, BackupOffer
 from pridem.report.schema import Verdict
+from pridem.steps.identity import HttpTransport
 
 
 def test_probe_DM_87_an_old_schema_restores_and_migrates(tmp_path: Path) -> None:
@@ -43,13 +57,14 @@ def test_probe_DM_87_an_old_schema_restores_and_migrates(tmp_path: Path) -> None
     #191): the "revision below the head" of the blank is the empty schema
     -- ``downgrade -1`` leaves no revision. So the probe holds what the blank
     can show: a table of data the code does not know (``dm87_kept``) in that
-    empty schema, its database dumped (``db dump`` -- one database, as the old
-    prod's dump comes; ``backup`` follows the passport's policy, off on this
-    box), the manifest of the blank's dump gone (the old prod's has none),
-    ``destroy``, ``install --restore`` of that directory: the database alone
-    up, the dump restored (``foreign``), ``migrate`` brings the schema to the
-    head, the data is there, the ``app`` started after ``migrate`` ended. A
-    move over ten migrations is the rehearsal of velo, not this probe.
+    empty schema, its database dumped (``db dump`` -- one database a run;
+    ``backup`` follows the passport's policy, off on this box), the dumps put
+    in one backup with one ``manifest.json`` (DM-228: a backup is taken by its
+    manifest; the old prod's is ``backup --foreign``), ``destroy``, ``install
+    --restore`` of that directory: the database alone up, the dump restored,
+    ``migrate`` brings the schema to the head, the data is there, the ``app``
+    started after ``migrate`` ended. A move over ten migrations is the
+    rehearsal of velo, not this probe.
 
     Measured into the run's log first (par0 14.3): the composition of the box,
     which stacks have no ``DATABASE_URL`` (``db dump`` refuses them before its
@@ -104,9 +119,10 @@ def test_probe_DM_87_an_old_schema_restores_and_migrates(tmp_path: Path) -> None
             path = Path(str(dump.verify["path"]))
             if directory is None:
                 directory = path.parent
-            elif path.parent != directory:  # one directory for install --restore
+            elif path.parent != directory:  # one backup for install --restore
                 path.rename(directory / path.name)
-                path.with_suffix(".json").rename(directory / f"{path.stem}.json")
+                for item in read_backup(path.parent).databases:  # DM-228
+                    record(directory, item)
     measured["dumped"] = dumped
     measured["no DATABASE_URL"] = no_database
     measured["install --restore expects"] = sorted(
@@ -116,7 +132,10 @@ def test_probe_DM_87_an_old_schema_restores_and_migrates(tmp_path: Path) -> None
     )
     warnings.warn(f"DM-87 A measure: {measured}", stacklevel=1)
     assert directory is not None, "no dump of the blank's database"
-    (directory / f"{STACK}.json").unlink()  # the old prod's: no manifest
+    sealed = read_backup(directory).model_dump(mode="json", by_alias=True)
+    for kind in ("databases", "volumes"):
+        sealed.pop(kind)
+    seal(directory, sealed)  # one manifest of every dump moved in (DM-228)
 
     mark = time.monotonic()
     verdict, printed = _verdict_of("destroy", "--confirm", "tier3-env")
@@ -134,7 +153,7 @@ def test_probe_DM_87_an_old_schema_restores_and_migrates(tmp_path: Path) -> None
     warnings.warn(f"group time so far: {_group_elapsed_s():.0f} s", stacklevel=1)
     assert verdict.result in ("green", "incomplete"), printed
     restore = facts[(STACK, "db_restore")]
-    assert restore.verify is not None and restore.verify.get("foreign") is True
+    assert restore.status == "ok", printed
     migrate = facts[(STACK, "migrate")]
     assert migrate.status == "ok", printed
     assert _psql("SELECT version_num FROM alembic_version") == head
@@ -264,3 +283,149 @@ def test_probe_DM_87_a_move_keeps_data_and_files(tmp_path: Path) -> None:
     assert _psql("SELECT v FROM dm87_moved") == ["moved"]
     assert _in_volume(FILES_VOLUME, 'cat "/v/dm87 a file.txt"') == ["people"]
     warnings.warn(f"DM-87 C took {time.monotonic() - started:.0f} s", stacklevel=1)
+
+
+class _BackupPanel(BaseHTTPRequestHandler):
+    """The Panel's side of the backups (DM-228), on the loopback of the run:
+    an offer kept, each file as its stream, done; the manifest and the files
+    given back. In memory -- the Panel's own keeping is the Panel's."""
+
+    manifest: ClassVar[bytes] = b""
+    files: ClassVar[dict[str, bytes]] = {}
+    done: ClassVar[list[str]] = []
+    seen: ClassVar[list[tuple[str, str, int]]] = []
+
+    def log_message(self, *args: object) -> None:
+        return
+
+    def _answer(self, status: int, body: bytes = b"") -> None:
+        self.seen.append((self.command, self.path, status))
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self) -> None:  # noqa: N802 -- http.server's name
+        body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        if self.path == "/agent/v1/backups":
+            offer = BackupOffer.model_validate_json(body)
+            type(self).manifest = offer.manifest.model_dump_json(by_alias=True).encode()
+            self._answer(201, b'{"backup_id": "bk-228", "have": []}')
+        elif self.path == "/agent/v1/backups/bk-228/done":
+            self.done.append("bk-228")
+            self._answer(204)
+        else:
+            self._answer(404)
+
+    def do_PUT(self) -> None:  # noqa: N802
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        name = unquote(self.path.removeprefix("/agent/v1/backups/bk-228/files/"))
+        if hashlib.sha256(body).hexdigest() != self.headers[CONTENT_SHA256_HEADER]:
+            self._answer(422, b'{"code": "signature-bad"}')
+            return
+        self.files[name] = body
+        self._answer(204)
+
+    def do_GET(self) -> None:  # noqa: N802
+        if self.path == "/agent/v1/backups/bk-228/manifest":
+            self._answer(200, self.manifest)
+            return
+        name = unquote(self.path.removeprefix("/agent/v1/backups/bk-228/files/"))
+        if name not in self.files:
+            self._answer(404)
+            return
+        self._answer(200, self.files[name])
+
+
+def test_probe_DM_228_a_move_through_the_panel(tmp_path: Path) -> None:
+    """DM-228, group q, after the move of part C (its box restored, the
+    backup policy on): a move through the Panel. Data in the database
+    (``dm228_moved``) and a file in the persistent volume; ``backup``; the
+    machine's agent code gives it to a Panel on the loopback -- the manifest,
+    each file as a stream signed by its sha256, done; ``destroy`` and the
+    volume removed; ``install --restore panel:<id>`` -- ``fetch_backup`` takes
+    it back from the Panel, file by file against the manifest, then the
+    restore. The data and the file are there.
+
+    Measured into the run's journal (par0 14.3): the sizes given, the time of
+    each step, the requests the Panel saw."""
+    assert (OPT / "current").is_symlink(), "the group's box is installed"
+    steps: dict[str, float] = {}
+    _psql("CREATE TABLE dm228_moved (v text)")
+    _psql("INSERT INTO dm228_moved VALUES ('through the panel')")
+    _in_volume(FILES_VOLUME, 'echo panel > "/v/dm228 a file.txt"')
+    mark = time.monotonic()
+    verdict, printed = _verdict_of("backup")
+    steps["backup"] = round(time.monotonic() - mark, 1)
+    assert verdict.result == "green", printed
+    box = Path("/opt/pridem")
+    _BackupPanel.files, _BackupPanel.done, _BackupPanel.seen = {}, [], []
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _BackupPanel)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    origin = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        identity.mint_key(box)  # the box's key and a registration to that Panel
+        identity.write_registration(
+            box,
+            identity.Registration.model_validate(
+                {
+                    "box_id": "tier3-dm228",
+                    "server_name": "tier3-env",
+                    "agent_url": "https://panel.tier3/agent/v1/",
+                    "heartbeat_s": 30,
+                    "full_state_s": 300,
+                    "poll_s": 60,
+                    "panel": origin,
+                    "registered_at": "2026-12-06T10:00:00Z",
+                }
+            ),
+        )
+        registration = identity.read_registration(box)
+        assert registration is not None
+        seed = identity.load_seed(box, os.geteuid())
+        transport = HttpTransport()
+        client = PanelClient(
+            registration, seed, transport, lambda: datetime.now(UTC), transport
+        )
+
+        def offer(made: BackupOffer) -> tuple[str, list[str]]:
+            accepted = client.offer(made)
+            return accepted.backup_id, list(accepted.have)
+
+        giver = Giver(offer, client.upload, client.done)
+        said: list[str] = []
+        mark = time.monotonic()
+        runs = waiting(box)  # part C's backup too: oldest first, the newest last
+        assert runs, "the backup of this probe waits to be given"
+        for run in runs:
+            assert give(box, run, giver, said.append)
+        steps["give"] = round(time.monotonic() - mark, 1)
+        assert _BackupPanel.done == ["bk-228"] * len(runs), _BackupPanel.seen
+
+        mark = time.monotonic()
+        verdict, printed = _verdict_of("destroy", "--confirm", "tier3-env")
+        steps["destroy"] = round(time.monotonic() - mark, 1)
+        assert verdict.result == "green", printed
+        _run(["docker", "volume", "rm", FILES_VOLUME])  # a new box has none
+        mark = time.monotonic()
+        verdict, printed = _verdict_of(
+            "install",
+            "--passport",
+            str(_box_passport(tmp_path, backup=True)),
+            "--restore",
+            "panel:bk-228",
+        )
+        steps["install --restore panel"] = round(time.monotonic() - mark, 1)
+        fetched = [s for s in verdict.steps if s.name == "fetch_backup"]
+        warnings.warn(
+            f"DM-228 measure: {said}, {steps}, the Panel saw "
+            f"{_BackupPanel.seen}, fetch {[s.verify for s in fetched]}",
+            stacklevel=1,
+        )
+        assert verdict.result in ("green", "incomplete"), printed
+        assert [s.status for s in fetched] == ["ok"], printed
+        assert _psql("SELECT v FROM dm228_moved") == ["through the panel"]
+        assert _in_volume(FILES_VOLUME, 'cat "/v/dm228 a file.txt"') == ["panel"]
+    finally:
+        server.shutdown()
+        shutil.rmtree(box / "agent", ignore_errors=True)  # the group's box: no Panel

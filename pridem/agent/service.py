@@ -78,6 +78,7 @@ from typing import TextIO
 from pydantic import TypeAdapter, ValidationError
 
 from pridem import __version__
+from pridem.agent.backups import Giver, give, waiting
 from pridem.agent.client import (
     BaseMismatch,
     PanelClient,
@@ -107,6 +108,7 @@ from pridem.identity import (
 )
 from pridem.identity import agent_lock as agent_lock
 from pridem.protocol import (
+    BackupOffer,
     Command,
     EventBatch,
     Heartbeat,
@@ -294,6 +296,7 @@ class Agent:
             self.pause(BUSY_PAUSE_S)
             return
         self.sync()
+        self.give_backups()
         asked = self.monotonic()
         command = self.client.next_command()
         if command is not None:
@@ -414,6 +417,22 @@ class Agent:
             self._retried = now
         for start in range(0, len(runs), HISTORY_BATCH):
             self._send_verdicts(runs[start : start + HISTORY_BATCH], lines=True)
+
+    def give_backups(self) -> None:
+        """Every backup of ``backup`` not given yet, to the Panel, oldest
+        first (``pridem/agent/backups.py``, DM-228). A failed request raises
+        to the queue's loop: what did not go stays waiting."""
+        if self.client.uploads is None:
+            return
+        client = self.client
+
+        def offer(made: BackupOffer) -> tuple[str, list[str]]:
+            accepted = client.offer(made)
+            return accepted.backup_id, list(accepted.have)
+
+        giver = Giver(offer, client.upload, client.done)
+        for run_id in waiting(self.root):
+            give(self.root, run_id, giver, self.say)
 
     def cursor(self) -> Cursor:
         """The cursor, read once; a damaged file said and taken as none."""
@@ -659,7 +678,10 @@ def run_agent(
     except (FileNotFoundError, KeyDamaged):
         raise Refusal("agent-key-damaged") from None
     try:
-        client = PanelClient(registration, seed, requests or HttpTransport(), now)
+        transport = requests or HttpTransport()
+        # a file of a backup goes as a stream -- by http.client alone (DM-228)
+        uploads = transport if isinstance(transport, HttpTransport) else None
+        client = PanelClient(registration, seed, transport, now, uploads)
     except BaseMismatch as mismatch:
         raise Refusal("agent-base-mismatch", {"mismatch": str(mismatch)}) from None
     machine = runner if runner is not None else SubprocessRunner()

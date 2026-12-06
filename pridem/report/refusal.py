@@ -107,6 +107,7 @@ REFUSALS: Mapping[str, str] = {
         "update {product}"
     ),
     "restore-not-dumps": "install --restore: {given} is no directory of dumps",
+    "restore-not-a-backup": "{given} is not a whole backup -- {problems}",
     "restore-not-clean": (
         "install --restore: the box is not clean -- it has a composition "
         "({state}); restore a dump into it with pridem db restore"

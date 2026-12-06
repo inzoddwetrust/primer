@@ -21,31 +21,40 @@ and the dump is the way back -- said before ``pg_restore`` and in the fact.
 """
 
 import json
+import os
 import re
 import shlex
 import sys
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, ClassVar, Literal
 
 import yaml
+from pydantic import Field
 
+from pridem.backup import dump_file
+from pridem.backup import read_manifest as read_backup
 from pridem.contract import Strict
 from pridem.events import Json, Secrets
+from pridem.identity import read_registration
 from pridem.interrupt import Interrupted
-from pridem.plan import StackSteps
+from pridem.plan import Deferred, Stack, StackSteps
 from pridem.runner import Interactive, RunnerError, Stream
 from pridem.stacks import names as machine
 from pridem.stacks.loader import ContractError
 from pridem.stacks.schema import Ident, Product, Seed, Service, load_primer_yaml
 from pridem.state import Box
-from pridem.steps.base import Step, StepFailed
+from pridem.steps.backups import FetchBackup
+from pridem.steps.base import CheckResult, Step, StepContext, StepFailed, Verified
 from pridem.steps.compose import ComposeStack, verb_entry, verb_service
 from pridem.steps.data import (
     BACKUPS,
     SERVICE_ACTIONS,
+    BackupPrune,
     BackupScope,
+    BackupSeal,
     DbDump,
     DbMigrate,
     DbReset,
@@ -58,18 +67,22 @@ from pridem.steps.data import (
     StartRestored,
     StopForRestore,
     VolumeDump,
+    VolumeReplace,
     backups_dir,
+    manifest_of_dump,
     own_copy,
-    read_manifest,
 )
 from pridem.steps.finalize import current_link
 from pridem.steps.gc import CONNECT_DIR
+from pridem.steps.identity import HttpTransport
 from pridem.steps.migrate import StartStopped, StopForMigrate, Stopped
 from pridem.steps.tests import database
 from pridem.verbs.base import Context, Destructive, NoArgs, Refused, Verb
+from pridem.verbs.plans import panel_requests, restore_source
 from pridem.verbs.run import (
     Planned,
     Session,
+    backup_head,
     box_secrets,
     read_copy,
     run_plan_verb,
@@ -168,12 +181,12 @@ def _dump(
     """A dump of ``db_dump`` for this entry, and its manifest."""
     home = (ctx.root / BACKUPS).resolve()
     path = Path(given).resolve()
-    if home not in path.parents or path.name != f"{compose.entry}.dump":
+    if home not in path.parents or path.name != dump_file(compose.entry):
         raise Refused(
             "dump-not-found",
             {"given": given, "entry": compose.entry, "home": str(home)},
         )
-    manifest = read_manifest(path.with_suffix(".json"))
+    manifest = manifest_of_dump(path)  # the backup's manifest.json (DM-228)
     if manifest is None or not path.is_file():
         raise Refused("dump-no-manifest", {"given": given})
     if (manifest.get("stack"), manifest.get("entry")) != (
@@ -210,7 +223,12 @@ def _db(args: Strict, ctx: Context) -> int:
 
         def dump(session: Session) -> Planned:
             directory = backups_dir(session.box.root, session.run_id)
-            step = DbDump(compose, directory=directory, run_id=session.run_id)
+            step = DbDump(
+                compose,
+                directory=directory,
+                run_id=session.run_id,
+                sealed=backup_head(session),  # a backup of its own (DM-228)
+            )
             return Planned([StackSteps(compose.entry, [step], root=True)])
 
         return run_plan_verb(
@@ -231,7 +249,12 @@ def _db(args: Strict, ctx: Context) -> int:
         entry's (DM-94): a red dump stops the ladder before anything is
         stopped; the dump is the way back."""
         directory = backups_dir(session.box.root, session.run_id)
-        insurance = DbDump(compose, directory=directory, run_id=session.run_id)
+        insurance = DbDump(
+            compose,
+            directory=directory,
+            run_id=session.run_id,
+            sealed=backup_head(session),
+        )
         stopped = Stopped()
         restoring = DbRestore(
             compose, path=path, manifest=manifest, insurance=insurance.path
@@ -311,7 +334,13 @@ def _backup(args: Strict, ctx: Context) -> int:
             "no_database": list[Json](without),
             "volumes": [c.entry for c in kept],
         }
-        stacks.append(StackSteps(machine.BACKUP, [BackupScope(scope)], root=True))
+        sealing = BackupSeal(directory, backup_head(session))  # last: DM-228
+        pruning = BackupPrune(session.box.root)  # the given, but the newest
+        stacks.append(
+            StackSteps(
+                machine.BACKUP, [BackupScope(scope), sealing, pruning], root=True
+            )
+        )
         return Planned(stacks)
 
     return run_plan_verb(ctx, verb="backup", mode="command", make=every)
@@ -327,7 +356,192 @@ DB = Verb(
     destructive=Destructive(when=(("action", ("restore", "reset")),)),
     no_verdict=(("action", ("connect",)),),  # a session on a terminal
 )
-BACKUP = Verb("backup", NoArgs, _backup, group="data")
+BACKUP = Verb("backup", NoArgs, _backup, timer=True, group="data")  # DM-228
+
+
+class RestoreArgs(Strict):
+    """``restore <dir | panel:<id>>``: a backup put back on a live server."""
+
+    backup: Annotated[str, Field(min_length=1)]
+    confirm: str | None = None
+
+
+class RestoreScope(Step):
+    """What ``restore`` puts back (DM-228): the entries the backup's manifest
+    names -- each one the box runs, or red before anything is stopped."""
+
+    name = "restore_scope"
+    title = "Read what the backup puts back"
+    order = 1
+    modes = frozenset({"command"})
+    codes: ClassVar[dict[str, str]] = {
+        "entry-absent": "the backup holds {entries}, which the box does not run",
+    }
+
+    def __init__(self, directory: Path, entries: frozenset[str]) -> None:
+        self.directory = directory
+        self.entries = entries
+
+    def check(self, ctx: StepContext) -> CheckResult:
+        manifest = read_backup(self.directory)
+        named = sorted(
+            {i.entry for i in manifest.databases} | {v.entry for v in manifest.volumes}
+        )
+        absent = [entry for entry in named if entry not in self.entries]
+        if absent:
+            raise StepFailed("entry-absent", {"entries": list[Json](absent)})
+        return CheckResult(False, None, {"entries": list[Json](named)})
+
+    def act(self, ctx: StepContext, check: CheckResult) -> None:
+        raise AssertionError("restore_scope never acts")
+
+    def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
+        manifest = read_backup(self.directory)
+        return Verified(
+            {
+                "entries": check.data.get("entries", []),
+                "from": manifest.server,
+                "made_at": manifest.made_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            }
+        )
+
+
+def _restore(args: Strict, ctx: Context) -> int:
+    """``restore`` (DM-228): a whole backup put back on a live server. Every
+    database the manifest names: the live one dumped first (the way back),
+    the entry's services stopped, the dump into a new database and in place
+    of the live one (``db_swap``: the point of no return), the services
+    started; every volume it names: the entry stopped, the volume emptied,
+    the archive unpacked, the entry started. A backup of a directory is
+    checked whole before the lock; one of the Panel (``panel:<id>``) is
+    fetched and checked by the plan's first step -- before anything stops.
+    On prod and preview the server's name (``--confirm``); a test box asks
+    none (DM-248)."""
+    if not isinstance(args, RestoreArgs):
+        raise TypeError("restore takes RestoreArgs")
+    directory, backup_id = restore_source(ctx, args.backup)
+    if directory is None:  # restore_source refuses or names one
+        raise Refused("restore-not-dumps", {"given": args.backup})
+    entries = {
+        entry: (stack, made)
+        for stack, made in box_entries(ctx, strict=True)
+        for entry in made.stacks
+    }
+
+    def confirmed(box: Box) -> None:
+        _confirmed(ctx, "restore", args.confirm)  # the copy read under the lock
+
+    def stacks_of(session: Session) -> list[StackSteps]:
+        manifest = read_backup(directory)
+        insurance_dir = backups_dir(session.box.root, session.run_id)
+        stopped_all = stopped
+        found: list[StackSteps] = []
+        dumps: list[Step] = []
+        for item in manifest.databases:
+            if item.entry not in entries:  # restore_scope is red on it first
+                continue
+            stack, made = entries[item.entry]
+            compose = compose_of(ctx, stack, made, item.entry)
+            insurance = DbDump(
+                compose,
+                directory=insurance_dir,
+                run_id=session.run_id,
+                sealed=backup_head(session),
+            )
+            dumps.append(insurance)
+            restoring = DbRestore(
+                compose,
+                path=directory / item.file,
+                manifest=item.model_dump(mode="json"),
+                insurance=insurance.path,
+            )
+            swap = DbSwap(restoring)  # the point of no return (DM-186)
+            found.append(
+                StackSteps(
+                    item.entry,
+                    [
+                        StopForRestore(restoring, stopped_all, acting=swap),
+                        restoring,
+                        swap,
+                        StartRestored(compose, stopped_all, order=4),
+                    ],
+                )
+            )
+        for entry in sorted({v.entry for v in manifest.volumes} & set(entries)):
+            stack, made = entries[entry]
+            compose = compose_of(ctx, stack, made, entry)
+            found.append(
+                StackSteps(
+                    f"{entry}-volumes", [VolumeReplace(compose, directory=directory)]
+                )
+            )
+        # the way back first, every one: a red dump stops before anything stops
+        ordered = [StackSteps(machine.BACKUP, dumps), *found] if dumps else found
+        if ordered:  # the last stack is the root: a plan runs its root last
+            ordered[-1] = replace(ordered[-1], root=True)
+        return ordered
+
+    stopped = Stopped()
+
+    def plan(session: Session) -> Planned:
+        scope = StackSteps(
+            machine.RESTORE, [RestoreScope(directory, frozenset(entries))]
+        )
+        fetching: list[Stack] = []
+        if backup_id is not None:
+            fetching = [
+                StackSteps(
+                    machine.BACKUP + "-fetch",
+                    [
+                        FetchBackup(
+                            session.box.root,
+                            backup_id,
+                            registration=lambda: read_registration(session.box.root),
+                            owner=os.geteuid(),
+                            requests=panel_requests,
+                            downloads=HttpTransport,
+                            now=lambda: datetime.now(UTC),
+                        )
+                    ],
+                )
+            ]
+            later = Deferred(
+                machine.RESTORE + "-entries",
+                lambda: stacks_of(session),
+                after="restore_scope",
+                root=True,
+            )
+            return Planned(
+                [*fetching, scope, later],
+                finally_=[StackSteps(machine.STOPPED, [StartStopped(stopped)])],
+            )
+        entries_of = stacks_of(session)
+        if not entries_of:  # a backup of nothing: the scope alone, the root
+            scope = replace(scope, root=True)
+        return Planned(
+            [scope, *entries_of],
+            finally_=[StackSteps(machine.STOPPED, [StartStopped(stopped)])],
+        )
+
+    return run_plan_verb(
+        ctx,
+        verb="restore",
+        mode="command",
+        make=plan,
+        args={"backup": args.backup},
+        before=confirmed,
+    )
+
+
+RESTORE = Verb(
+    "restore",
+    RestoreArgs,
+    _restore,
+    positionals=("backup",),
+    options={"--confirm": ("confirm", "value")},
+    group="data",
+    destructive=Destructive(always=True),
+)
 
 
 def _role(ctx: Context, verb: str) -> str:

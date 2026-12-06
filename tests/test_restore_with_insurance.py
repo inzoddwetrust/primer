@@ -35,10 +35,11 @@ from test_verbs_data import (
     running_call,
 )
 
+from pridem.backup import dump_file
 from pridem.events import Code
 from pridem.plan import Plan, StackSteps
 from pridem.runner import CommandFailed, FakeCall, OnLine, Result
-from pridem.steps.data import DbDump, DbRestore, backups_dir, read_manifest
+from pridem.steps.data import DbDump, DbRestore, backups_dir, manifest_of_dump
 
 
 def _insurance_dir(fs_root: Path) -> Path:
@@ -81,7 +82,7 @@ def test_the_way_back_is_said_before_pg_restore(tmp_path: Path) -> None:
     command of the restore, and in its fact."""
     blank_box(tmp_path, name="box-1")
     path = _a_dump(tmp_path)
-    manifest = read_manifest(path.with_suffix(".json"))
+    manifest = manifest_of_dump(path)
     assert manifest is not None
     cs = compose(tmp_path)
     back = tmp_path / "back.dump"
@@ -165,7 +166,7 @@ def test_a_database_that_does_not_run_is_refused_before_anything_stops(
         "service": "postgres",
     }
     assert [s.status for s in verdict.steps[1:4]] == ["skipped"] * 3
-    manifest = read_manifest(path.with_suffix(".json"))
+    manifest = manifest_of_dump(path)
     assert manifest is not None
     step = DbRestore(cs, path=path, manifest=manifest)
     with Copying(config_call(cs), running_call(cs, "postgres")) as runner:
@@ -263,8 +264,8 @@ def test_a_dump_that_fails_leaves_no_file_anywhere(tmp_path: Path, fails: str) -
         outcome = plan([step], runner)
     assert outcome.steps[0].reason is not None
     assert outcome.steps[0].reason.code == "command-failed"
-    assert not (directory / f"{STACK}.dump.partial").exists()
-    assert not (directory / f"{STACK}.dump").exists()
+    assert not (directory / f"{dump_file(STACK)}.partial").exists()
+    assert not (directory / dump_file(STACK)).exists()
 
 
 def test_an_empty_dump_leaves_no_partial(tmp_path: Path) -> None:
@@ -283,14 +284,14 @@ def test_an_empty_dump_leaves_no_partial(tmp_path: Path) -> None:
     with Copying(*calls) as runner:
         outcome = plan([step], runner)
     assert outcome.steps[0].status == "ok", outcome.steps
-    assert not (directory / f"{STACK}.dump.partial").exists()
-    assert (directory / f"{STACK}.dump").exists()
+    assert not (directory / f"{dump_file(STACK)}.partial").exists()
+    assert (directory / dump_file(STACK)).exists()
 
 
 def test_a_restore_that_fails_leaves_no_file_in_the_container(tmp_path: Path) -> None:
     blank_box(tmp_path, name="box-1")
     path = _a_dump(tmp_path)
-    manifest = read_manifest(path.with_suffix(".json"))
+    manifest = manifest_of_dump(path)
     assert manifest is not None
     cs = compose(tmp_path)
     step = DbRestore(cs, path=path, manifest=manifest)

@@ -1,0 +1,187 @@
+{
+  "$defs": {
+    "DatabaseFile": {
+      "additionalProperties": false,
+      "description": "The dump of the database of an entry.",
+      "properties": {
+        "alembic_head": {
+          "title": "Alembic Head",
+          "type": "string"
+        },
+        "bytes": {
+          "minimum": 0,
+          "title": "Bytes",
+          "type": "integer"
+        },
+        "commit": {
+          "title": "Commit",
+          "type": "string"
+        },
+        "entry": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Entry",
+          "type": "string"
+        },
+        "file": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "File",
+          "type": "string"
+        },
+        "release": {
+          "title": "Release",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "stack": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Stack",
+          "type": "string"
+        },
+        "toc": {
+          "minimum": 0,
+          "title": "Toc",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "entry",
+        "stack",
+        "file",
+        "bytes",
+        "sha256",
+        "toc"
+      ],
+      "title": "DatabaseFile",
+      "type": "object"
+    },
+    "VolumeFile": {
+      "additionalProperties": false,
+      "description": "The archive of a named volume of an entry.",
+      "properties": {
+        "bytes": {
+          "minimum": 0,
+          "title": "Bytes",
+          "type": "integer"
+        },
+        "entry": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Entry",
+          "type": "string"
+        },
+        "file": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "File",
+          "type": "string"
+        },
+        "files": {
+          "title": "Files",
+          "type": "integer"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "volume": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Volume",
+          "type": "string"
+        }
+      },
+      "required": [
+        "entry",
+        "volume",
+        "file",
+        "bytes",
+        "sha256",
+        "files"
+      ],
+      "title": "VolumeFile",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "``manifest.json`` of a backup (see the module).",
+  "properties": {
+    "composition": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Composition",
+      "type": "object"
+    },
+    "databases": {
+      "items": {
+        "$ref": "#/$defs/DatabaseFile"
+      },
+      "title": "Databases",
+      "type": "array"
+    },
+    "made_at": {
+      "format": "date-time",
+      "title": "Made At",
+      "type": "string"
+    },
+    "made_by": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Made By",
+      "type": "string"
+    },
+    "role": {
+      "enum": [
+        "test",
+        "prod",
+        "preview",
+        "unknown"
+      ],
+      "title": "Role",
+      "type": "string"
+    },
+    "run_id": {
+      "title": "Run Id",
+      "type": "string"
+    },
+    "schema": {
+      "const": 1,
+      "title": "Schema",
+      "type": "integer"
+    },
+    "server": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Server",
+      "type": "string"
+    },
+    "volumes": {
+      "items": {
+        "$ref": "#/$defs/VolumeFile"
+      },
+      "title": "Volumes",
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema",
+    "server",
+    "role",
+    "made_at",
+    "made_by",
+    "composition",
+    "databases",
+    "volumes"
+  ],
+  "title": "backup manifest v1",
+  "type": "object"
+}

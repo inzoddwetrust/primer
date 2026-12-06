@@ -10,10 +10,11 @@ from pathlib import Path
 
 import pytest
 from compose_support import current_lines
-from data_support import SHA, STACK, blank_box
+from data_support import SHA, STACK, blank_box, recorded
 from plan_support import ListSink
 from refusal_support import no_verdict
 
+from pridem.backup import DatabaseFile, dump_file, record, seal
 from pridem.cli import run as cli
 from pridem.events import Code, Json, PlanOutcome
 from pridem.plan import Plan, StackSteps
@@ -111,7 +112,7 @@ def dump_calls(
     code: int = 0,
     run_id: str = RUN_ID,
 ) -> list[FakeCall]:
-    partial = directory / f"{STACK}.dump.partial"
+    partial = directory / f"{dump_file(STACK)}.partial"
     calls = [
         config_call(cs),
         running_call(cs, "postgres", "c-pg"),
@@ -296,16 +297,17 @@ def test_db_dump_writes_the_dump_and_its_manifest_under_the_box(tmp_path: Path) 
     cs, directory, step = dumped(tmp_path)
     box_root = tmp_path / "opt" / "pridem"
     assert directory == box_root / "backups" / RUN_ID
-    path = directory / f"{STACK}.dump"
+    path = directory / dump_file(STACK)
     assert path.read_bytes() == b"PGDMP\x00dump"
     assert path.stat().st_mode & 0o777 == 0o600
     assert directory.stat().st_mode & 0o777 == 0o700
     assert (box_root / "backups").stat().st_mode & 0o777 == 0o700
-    assert not (directory / f"{STACK}.dump.partial").exists()
-    manifest = json.loads((directory / f"{STACK}.json").read_text())
-    assert manifest == {
+    assert not (directory / f"{dump_file(STACK)}.partial").exists()
+    manifest = recorded(directory, STACK)
+    assert manifest == {  # DM-228: one manifest.json of the backup, the file named
         "stack": STACK,
         "entry": STACK,
+        "file": dump_file(STACK),
         "release": SHA,
         "commit": "c" * 40,
         "bytes": len(b"PGDMP\x00dump"),
@@ -335,8 +337,8 @@ def test_an_empty_table_of_contents_is_red_and_no_dump_is_named(tmp_path: Path) 
     with Copying(*calls) as runner:
         outcome = plan([step], runner)
     assert outcome.code is ExitCode.OK, outcome.steps
-    assert (directory / f"{STACK}.dump").exists()
-    manifest = json.loads((directory / f"{STACK}.json").read_text())
+    assert (directory / dump_file(STACK)).exists()
+    manifest = recorded(directory, STACK)
     assert manifest["toc"] == 0 and "alembic_head" not in manifest
 
 
@@ -349,8 +351,8 @@ def test_a_red_pg_dump_leaves_no_dump(tmp_path: Path) -> None:
         outcome = plan([step], runner)
     assert outcome.steps[0].reason is not None
     assert outcome.steps[0].reason.code == "command-failed"
-    assert not (directory / f"{STACK}.dump").exists()
-    assert not (directory / f"{STACK}.json").exists()
+    assert not (directory / dump_file(STACK)).exists()
+    assert not (directory / "manifest.json").exists()
 
 
 def test_a_database_that_does_not_run_is_red_before_the_dump(tmp_path: Path) -> None:
@@ -375,9 +377,9 @@ def test_verify_reads_the_dump_back(tmp_path: Path) -> None:
     cs, directory, step = dumped(tmp_path)
     with FakeRunner() as runner:
         fact = step.verify(context(runner), CheckResult(False)).fact
-    assert fact["sha256"] == sha256_of(directory / f"{STACK}.dump")
+    assert fact["sha256"] == sha256_of(directory / dump_file(STACK))
     for changed in (b"PGDMP\x00dumq", b"PGDMP\x00dump+"):  # the content; the size
-        (directory / f"{STACK}.dump").write_bytes(changed)
+        (directory / dump_file(STACK)).write_bytes(changed)
         with FakeRunner() as runner, pytest.raises(StepFailed) as raised:
             step.verify(context(runner), CheckResult(False))
         assert raised.value.reason.code == "dump-drift"
@@ -538,7 +540,7 @@ def insurance_calls(fs_root: Path, cs: ComposeStack) -> list[FakeCall]:
 
 def insurance_path(fs_root: Path) -> Path:
     directory = backups_dir(fs_root / "opt" / "pridem", INSURANCE_RUN)
-    return directory / f"{STACK}.dump"
+    return directory / dump_file(STACK)
 
 
 @pytest.mark.parametrize("role", ["test", "preview", "prod"])
@@ -602,20 +604,36 @@ def _a_dump(fs_root: Path, entry: str = STACK, run_id: str = RUN_ID) -> Path:
     manifest."""
     directory = backups_dir(fs_root / "opt" / "pridem", run_id)
     directory.mkdir(parents=True, exist_ok=True)
-    path = directory / f"{entry}.dump"
+    path = directory / dump_file(entry)
     path.write_bytes(b"PGDMP\x00dump")
-    manifest: dict[str, Json] = {
-        "stack": STACK,
-        "entry": entry,
-        "release": SHA,
-        "commit": SHA,
-        "bytes": path.stat().st_size,
-        "sha256": sha256_of(path),
-        "toc": 2,
-        "alembic_head": HEAD,
-    }
-    (directory / f"{entry}.json").write_text(json.dumps(manifest))
+    # DM-228: the backup's manifest.json names the dump
+    record(
+        directory,
+        DatabaseFile(
+            entry=entry,
+            stack=STACK,
+            file=dump_file(entry),
+            bytes=path.stat().st_size,
+            sha256=sha256_of(path),
+            toc=2,
+            release=SHA,
+            commit=SHA,
+            alembic_head=HEAD,
+        ),
+    )
+    seal(directory, MANIFEST_HEAD)
     return path
+
+
+MANIFEST_HEAD: dict[str, object] = {
+    "schema": 1,
+    "server": "box-1",
+    "role": "test",
+    "made_at": "2026-11-10T21:00:00Z",
+    "made_by": "machine 0.0.0.dev0",
+    "composition": {},
+}
+"""The head of a backup's manifest written by hand (DM-228)."""
 
 
 def test_db_restore_takes_a_dump_of_db_dump_for_that_entry_alone(
@@ -631,15 +649,18 @@ def test_db_restore_takes_a_dump_of_db_dump_for_that_entry_alone(
     other = path.with_name("other.dump")
     other.write_bytes(b"x")
     bare = _a_dump(tmp_path, run_id="2026-11-10T22:00:00Z-cd34")
-    bare.with_suffix(".json").unlink()
+    (bare.parent / "manifest.json").unlink()  # DM-228: the backup's manifest
+
+    def edited(path: Path, key: str, value: str) -> None:
+        manifest = path.parent / "manifest.json"
+        document = json.loads(manifest.read_text())
+        document["databases"][0][key] = value
+        manifest.write_text(json.dumps(document))
+
     foreign = _a_dump(tmp_path, run_id="2026-11-10T23:00:00Z-ef56")
-    manifest = json.loads(foreign.with_suffix(".json").read_text())
-    manifest["entry"] = "storage"
-    foreign.with_suffix(".json").write_text(json.dumps(manifest))
+    edited(foreign, "entry", "storage")
     alien = _a_dump(tmp_path, run_id="2026-11-10T23:30:00Z-ab78")
-    manifest = json.loads(alien.with_suffix(".json").read_text())
-    manifest["stack"] = "velo"  # the same entry name, another product's
-    alien.with_suffix(".json").write_text(json.dumps(manifest))
+    edited(alien, "stack", "velo")  # the same entry name, another product's
     for given, said in (
         (outside, "is no dump of blank"),
         (other, "is no dump of blank"),
@@ -820,7 +841,14 @@ def test_backup_dumps_the_services_before_the_product_and_names_the_rest(
 
     code, out, _ = _cli(tmp_path, ["backup"], Refusing())
     verdict = _verdict(out)
-    assert [s.stack for s in verdict.steps] == ["comms", STACK, "pridem-backup"]
+    # DM-228: the backup is sealed -- its manifest.json -- and the backups
+    # the agent gave, but the newest, are removed
+    assert [s.stack for s in verdict.steps] == [
+        "comms",
+        STACK,
+        *["pridem-backup"] * 3,
+    ]
+    assert [s.name for s in verdict.steps[-2:]] == ["backup_seal", "backup_prune"]
     assert verdict.steps[-1].status == "skipped"  # after the red comms dump
     del code
 

@@ -281,6 +281,10 @@ SAMPLES: dict[str, tuple[dict[str, Json], list[str]]] = {
     ),
     "deploy": ({"ref": "9a1c4e2"}, ["9a1c4e2"]),
     "rollback": ({}, []),
+    "restore": (  # DM-228
+        {"backup": "panel:bk-1", "confirm": "velo-dev"},
+        ["panel:bk-1", "--confirm", "velo-dev"],
+    ),
     "doctor": ({}, []),
     "reinstall": (
         {"new_secrets": True, "confirm": "velo-dev"},

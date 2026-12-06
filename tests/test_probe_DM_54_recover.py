@@ -57,6 +57,7 @@ ARGV = {
     "destroy": ["destroy", "--confirm", NAMED],
     "db": ["db", "dump", "blank"],
     "backup": ["backup"],
+    "restore": ["restore", "<backup>"],  # DM-228: a backup laid on the box
     "seed": ["seed", "--list"],
     "verb": ["verb", "count-settings"],
     "rollback": ["rollback", "--passport", PASSPORT],
@@ -67,7 +68,7 @@ ARGV = {
     "self-update": ["self-update", "v0.1.99"],
 }
 """The command line of each verb with a verdict."""
-ON_A_BOX = {"db", "backup", "seed", "verb", "start", "stop", "restart"}
+ON_A_BOX = {"db", "backup", "restore", "seed", "verb", "start", "stop", "restart"}
 """DM-86: the data verbs refuse before the run without an entry the box runs
 and the passport's copy; the probe gives them a box that runs the blank
 (``data_support.blank_box``), and their steps' commands are refused here
@@ -232,6 +233,11 @@ def test_probe_DM_54_recover_runs_before_every_plan_verb(
         _box(tmp_path)
     elif name in ON_A_BOX:
         blank_box(tmp_path)
+        if name == "restore":  # a whole backup of the blank's database
+            from test_verbs_data import _a_dump
+
+            backup = _a_dump(tmp_path).parent
+            argv = [str(backup) if word == "<backup>" else word for word in argv]
     elif name == "destroy":  # DM-110: the name is the passport's copy's
         copy = tmp_path / PASSPORT_COPY
         copy.parent.mkdir(parents=True, exist_ok=True)

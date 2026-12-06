@@ -68,6 +68,27 @@ def run(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[Body, list[B
     yield verdict, lines
 
 
+MANIFEST: dict[str, Json] = {
+    "schema": 1,
+    "server": "velo-dev",
+    "role": "test",
+    "made_at": "2026-12-06T10:00:00Z",
+    "made_by": "machine 0.0.0.dev0",
+    "composition": {"blank": "abc"},
+    "databases": [
+        {
+            "entry": "blank",
+            "stack": "blank",
+            "file": "db-blank.dump",
+            "bytes": 10,
+            "sha256": "0" * 64,
+            "toc": 2,
+        }
+    ],
+    "volumes": [],
+}
+"""A backup's manifest (DM-228)."""
+
 AGE_PUBLIC = "age1lnd9qkxjp5mu39s96ddlksq2qs7f36jnxc0hyanulcmx6fnnv4zs6u9dad"
 """A public half of an age key, as ``age-keygen`` prints it."""
 
@@ -123,6 +144,8 @@ def _samples(verdict: Body, lines: list[Body]) -> dict[str, Body]:
             "reason": {"refused": "no-entry", "params": {"verb": "db", "entry": "x"}},
         },
         "PassportDelivery": {"passport": "server:\n    name: ENC[AES256_GCM,data:x]\n"},
+        "BackupOffer": {"run_id": "2026-12-06T10:00:00Z-ab12", "manifest": MANIFEST},
+        "BackupAccepted": {"backup_id": "bk-1", "have": ["db-blank.dump"]},
         "EventBatch": {"from_seq": 1, "events": list[Json](lines)},
         "EventsAccepted": {"last_seq": len(lines)},
         "VerdictEnvelope": envelope,

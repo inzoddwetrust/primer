@@ -56,6 +56,7 @@ KNOWN CEILING: a registration the Panel took and the box did not keep.
 """
 
 import http.client
+import os
 import socket
 import ssl
 from collections.abc import Callable, Mapping
@@ -238,6 +239,117 @@ class HttpTransport:
             raise PanelUnreachable("reset") from None
         finally:
             connection.close()
+
+    def upload(
+        self, url: str, path: Path, headers: Mapping[str, str], timeout: float
+    ) -> Answer:
+        """``PUT`` of the file at ``path`` as a stream (DM-228: a file of a
+        backup is gigabytes): read from disk a block at a time, never whole
+        in memory; its length said first."""
+        return self._stream(url, path, headers, timeout)
+
+    def download(
+        self,
+        url: str,
+        path: Path,
+        headers: Mapping[str, str],
+        timeout: float,
+        limit: int,
+    ) -> Answer:
+        """``GET`` of a file as a stream into ``path`` (0600), a block at a
+        time; read past ``limit`` bytes -- the file stops there, the answer
+        is ``413`` (the manifest said less: no file of a backup is bigger
+        than it says). Another status than 200 -- its body, nothing in
+        ``path``."""
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        connection = (
+            http.client.HTTPSConnection(
+                host, parts.port, timeout=timeout, context=ssl.create_default_context()
+            )
+            if parts.scheme == "https"
+            else http.client.HTTPConnection(host, parts.port, timeout=timeout)
+        )
+        try:
+            connection.request("GET", parts.path, headers=dict(headers))
+            response = connection.getresponse()
+            if response.status != 200:
+                return Answer(response.status, response.read(self.limit + 1))
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            written = 0
+            with os.fdopen(fd, "wb") as out:
+                while block := response.read(1 << 20):
+                    written += len(block)
+                    if written > limit:
+                        return Answer(413, b"")
+                    out.write(block)
+                out.flush()
+                os.fsync(out.fileno())
+            return Answer(200, b"")
+        except socket.gaierror:
+            raise PanelUnreachable("dns") from None
+        except ssl.SSLError:
+            raise PanelUnreachable("tls") from None
+        except ConnectionRefusedError:
+            raise PanelUnreachable("refused") from None
+        except TimeoutError:
+            raise PanelUnreachable("timed-out") from None
+        except (OSError, http.client.HTTPException):
+            raise PanelUnreachable("reset") from None
+        finally:
+            connection.close()
+
+    def _stream(
+        self, url: str, path: Path, headers: Mapping[str, str], timeout: float
+    ) -> Answer:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        connection = (
+            http.client.HTTPSConnection(
+                host, parts.port, timeout=timeout, context=ssl.create_default_context()
+            )
+            if parts.scheme == "https"
+            else http.client.HTTPConnection(host, parts.port, timeout=timeout)
+        )
+        sent = {**headers, "Content-Length": str(path.stat().st_size)}
+        try:
+            with path.open("rb") as body:
+                connection.request("PUT", parts.path, body=body, headers=sent)
+            response = connection.getresponse()
+            return Answer(response.status, response.read(self.limit + 1))
+        except socket.gaierror:
+            raise PanelUnreachable("dns") from None
+        except ssl.SSLError:
+            raise PanelUnreachable("tls") from None
+        except ConnectionRefusedError:
+            raise PanelUnreachable("refused") from None
+        except TimeoutError:
+            raise PanelUnreachable("timed-out") from None
+        except (OSError, http.client.HTTPException):
+            raise PanelUnreachable("reset") from None
+        finally:
+            connection.close()
+
+
+class Downloads(Protocol):
+    """A file taken as a stream (``HttpTransport.download``)."""
+
+    def download(
+        self,
+        url: str,
+        path: Path,
+        headers: Mapping[str, str],
+        timeout: float,
+        limit: int,
+    ) -> Answer: ...
+
+
+class Uploads(Protocol):
+    """A file sent as a stream (``HttpTransport.upload``)."""
+
+    def upload(
+        self, url: str, path: Path, headers: Mapping[str, str], timeout: float
+    ) -> Answer: ...
 
 
 class BoxKey(Step):

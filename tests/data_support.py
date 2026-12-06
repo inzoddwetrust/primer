@@ -60,3 +60,19 @@ def blank_box(
     copy.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
     copy.chmod(0o600)
     return box
+
+
+def recorded(directory: Path, entry: str) -> dict[str, object]:
+    """What a backup at ``directory`` says of the dump of ``entry`` (DM-228):
+    its ``manifest.json``, else what the dumping step recorded before the
+    seal (``.manifest.partial.json``)."""
+    from pridem.backup import MANIFEST, PARTIAL, dump_file
+
+    for name in (MANIFEST, PARTIAL):
+        path = directory / name
+        if path.is_file():
+            document = json.loads(path.read_text(encoding="utf-8"))
+            for item in document.get("databases", []):
+                if item.get("file") == dump_file(entry):
+                    return dict(item)
+    raise AssertionError(f"no dump of {entry} recorded in {directory}")

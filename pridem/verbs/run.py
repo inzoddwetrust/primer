@@ -77,6 +77,8 @@ from pridem.state import (
     JournalSink,
     LockHolder,
     Recovery,
+    StateDamaged,
+    StateSchema,
 )
 from pridem.steps.base import Role, Step, StepFailed
 from pridem.steps.destroy import machine_stacks
@@ -651,3 +653,32 @@ def one_stack(stack: str, steps: Steps) -> Make:
         return Planned([StackSteps(stack, made, root=True)])
 
     return make
+
+
+def backup_head(session: Session) -> Callable[[], dict[str, Json]]:
+    """The head of a backup's ``manifest.json`` this run makes (DM-228): the
+    server and its role by the passport's copy the run began with, when, by
+    which machine, the run, the composition of ``state.json`` -- read when
+    the backup is sealed, after its files."""
+    passport = session.copy.passport
+    run_id = session.run_id
+
+    def head() -> dict[str, Json]:
+        try:
+            state = session.box.read_state()
+        except (StateDamaged, StateSchema):
+            state = None
+        composition: dict[str, Json] = (
+            {} if state is None else {k: str(v) for k, v in state.composition.items()}
+        )
+        return {
+            "schema": 1,
+            "server": "unknown" if passport is None else passport.server.name,
+            "role": "unknown" if passport is None else passport.server.role,
+            "made_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "made_by": f"machine {__version__}",
+            "run_id": run_id,
+            "composition": composition,
+        }
+
+    return head

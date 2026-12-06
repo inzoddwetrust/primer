@@ -76,8 +76,15 @@ MODES: frozenset[Mode] = frozenset({"destroy", "reinstall"})
 STACK = machine.DESTROY
 LABEL = "label=pridem.stack"
 MINTED = Path("env") / "minted.yaml"
-TIMERS = ("pridem-gc.timer", "pridem-ssl-renew.timer")
-UNITS = (*TIMERS, "pridem-gc.service", "pridem-ssl-renew.service")
+TIMERS = ("pridem-gc.timer", "pridem-ssl-renew.timer", "pridem-backup.timer")
+"""Every timer of the machine -- the backup's on prod alone (DM-228): only
+the ones present are removed."""
+UNITS = (
+    *TIMERS,
+    "pridem-gc.service",
+    "pridem-ssl-renew.service",
+    "pridem-backup.service",
+)
 KEPT = "kept-volumes.json"
 """``/opt/pridem/kept-volumes.json``: the volumes ``destroy`` keeps and their
 entries, ``{"schema": 1, "volumes": {volume: entry}}``."""

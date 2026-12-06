@@ -8,7 +8,17 @@ message on stderr, no verdict (contract 2 v1.9).
 
 from pridem.verbs.base import GROUPS, Context, Destructive, Group, Refused, Verb
 from pridem.verbs.check import CHECK
-from pridem.verbs.data import BACKUP, DB, LOGS, RESTART, SEED, START, STOP, VERB
+from pridem.verbs.data import (
+    BACKUP,
+    DB,
+    LOGS,
+    RESTART,
+    RESTORE,
+    SEED,
+    START,
+    STOP,
+    VERB,
+)
 from pridem.verbs.deploy import (
     DEPLOY,
     DESTROY,
@@ -48,6 +58,7 @@ VERBS: dict[str, Verb] = {
         REPORT,
         DB,
         BACKUP,
+        RESTORE,
         SEED,
         VERB,
         LOGS,

@@ -275,9 +275,12 @@ class Components(Strict):
 class MachinePart(Strict):
     """A part of the machine on the box (DM-231): ``agent`` -- its unit;
     ``edge``, ``egress`` -- their containers; ``timer:gc``,
-    ``timer:ssl_renew`` -- their timers, with the next run."""
+    ``timer:ssl_renew``, ``timer:backup`` (prod, by the policy; DM-228) --
+    their timers, with the next run."""
 
-    part: Literal["agent", "edge", "egress", "timer:gc", "timer:ssl_renew"]
+    part: Literal[
+        "agent", "edge", "egress", "timer:gc", "timer:ssl_renew", "timer:backup"
+    ]
     state: str
     next_at: Moment | None = Field(default=None, exclude_if=lambda v: v is None)
 
