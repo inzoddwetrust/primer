@@ -55,8 +55,7 @@
         "stack",
         "file",
         "bytes",
-        "sha256",
-        "toc"
+        "sha256"
       ],
       "title": "DatabaseFile",
       "type": "object"

@@ -967,7 +967,7 @@ class DbRestore(Step):
         self.named = manifest is not None
         """The backup's ``manifest.json`` names the dump (DM-228): a backup is
         taken by its manifest alone -- of the machine, by hand, of a server
-        without the machine (``backup --foreign``)."""
+        without the machine (``backup seal``, DM-228 B4)."""
         self.order = order
         self.insurance = insurance
         """The dump of the live database ``db restore`` took first (DM-94):

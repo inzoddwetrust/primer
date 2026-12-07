@@ -44,7 +44,8 @@ MARKS: dict[str, tuple[str, bool, Destructive, Values]] = {
         Destructive(when=(("action", ("restore", "reset")),)),
         (("action", ("connect",)),),
     ),
-    "backup": ("data", True, NEVER, ()),
+    # DM-228 B4: backup seal writes no verdict -- a file of a directory laid
+    "backup": ("data", True, NEVER, (("action", ("seal",)),)),
     "restore": ("data", True, ALWAYS, ()),  # DM-228: a whole backup put back
     "seed": (
         "data",
@@ -132,9 +133,11 @@ def test_every_value_a_mark_names_is_one_the_verb_s_arguments_take() -> None:
     """Twin SHORTAGE: a field of a mark is an argument of the verb's own model
     that its command line can give -- a positional or an option -- and each
     value is one the model takes for it (a word of its ``Literal``, ``True``
-    of a flag). The pair: the pairs are there -- seven of them."""
+    of a flag). The pair: the pairs are there -- eight of them (DM-228 B4:
+    ``backup seal``)."""
     pairs = _pairs()
-    assert len(pairs) == 7  # db: restore, reset, connect; seed: three; ssl: status
+    # db: restore, reset, connect; seed: three; ssl: status; backup: seal
+    assert len(pairs) == 8
     for name, table, field, value in pairs:
         verb = VERBS[name]
         schema = verb.args.model_json_schema()["properties"]
@@ -145,8 +148,10 @@ def test_every_value_a_mark_names_is_one_the_verb_s_arguments_take() -> None:
             assert schema[field]["type"] == "boolean" and value is True, (name, field)
             kinds = {arg: kind for arg, kind in verb.options.values()}
             assert kinds[field] == "flag", (name, field)
-        else:
-            assert value in schema[field]["enum"], (name, table, field, value)
+        else:  # a Literal, or an optional one (DM-228 B4: backup [seal])
+            kinds = schema[field].get("anyOf", [schema[field]])
+            taken = {v for k in kinds for v in k.get("enum", [k.get("const")])}
+            assert value in taken, (name, table, field, value)
 
 
 def test_no_field_and_no_value_is_named_twice_in_a_mark() -> None:

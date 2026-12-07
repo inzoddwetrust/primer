@@ -37,6 +37,7 @@ from pridem.agent.client import PanelClient
 from pridem.backup import (
     MANIFEST,
     PARTIAL,
+    BackupManifest,
     DatabaseFile,
     Given,
     VolumeFile,
@@ -504,3 +505,131 @@ def test_the_backup_timer_is_prod_s_by_its_policy(tmp_path: Path) -> None:
     (unit_dir / BACKUP_TIMER).write_text("[Timer]\n")
     assert unwanted(off, unit_dir) == [BACKUP_TIMER]
     assert unwanted(prod, unit_dir) == []
+
+
+# --- B4: a server without the machine --------------------------------------------
+
+
+def _laid(directory: Path) -> dict[str, bytes]:
+    """The dumps a person laid by hand: of ``pg_dump -Fc``, of a server
+    without the machine."""
+    directory.mkdir(parents=True)
+    dumps = {"db-entry-a.dump": b"PGDMP\x01a", "db-entry-b.dump": b"PGDMP\x01b!"}
+    for name, data in dumps.items():
+        (directory / name).write_bytes(data)
+    return dumps
+
+
+def test_probe_DM_228_a_backup_of_a_server_without_the_machine(
+    tmp_path: Path,
+) -> None:
+    """``backup seal``: the dumps laid in a directory -- each ``db-<entry>.dump``
+    of ``pg_dump -Fc`` -- made a backup of the machine's form: each file by
+    its size and sha256, no ``toc`` (``made_by: foreign``), the manifest
+    last; the restore takes it as its own. No verdict: it writes a file of the
+    directory, nothing of the box. The pairs: a file that is not a dump -- a
+    refusal, no manifest; a directory of nothing -- a refusal; a dump of the
+    machine without its ``toc`` is no manifest."""
+    laid = tmp_path / "old-server-backup"
+    dumps = _laid(laid)
+    blank_box(tmp_path)
+    history = tmp_path / "opt" / "pridem" / "history"
+    before = sorted(history.iterdir()) if history.exists() else []
+    code, out, err = _cli(
+        tmp_path,
+        ["backup", "seal", str(laid), "--server", "old-server", "--role", "prod"],
+        FakeRunner(),
+    )
+    assert code == 0, err
+    manifest = read_manifest(laid)
+    assert (manifest.server, manifest.role, manifest.made_by) == (
+        "old-server",
+        "prod",
+        "foreign",
+    )
+    found = sorted((d.entry, d.bytes, d.sha256, d.toc) for d in manifest.databases)
+    assert found == [
+        (
+            "entry-a",
+            len(dumps["db-entry-a.dump"]),
+            _sha(dumps["db-entry-a.dump"]),
+            None,
+        ),
+        (
+            "entry-b",
+            len(dumps["db-entry-b.dump"]),
+            _sha(dumps["db-entry-b.dump"]),
+            None,
+        ),
+    ]
+    assert problems(laid, manifest) == []
+    assert "sha256" in out
+    after = sorted(history.iterdir()) if history.exists() else []
+    assert after == before  # no verdict: nothing of the box written
+    ctx = Context(
+        root=tmp_path / "opt" / "pridem",
+        out=io.StringIO(),
+        err=io.StringIO(),
+        fs_root=tmp_path,
+    )
+    assert restore_source(ctx, str(laid)) == (laid.resolve(), None)
+    # the pairs: a plain SQL dump beside them -- refused, the manifest gone
+    (laid / "db-extra.dump").write_text("-- PostgreSQL database dump\n")
+    code, out, err = _cli(
+        tmp_path,
+        ["backup", "seal", str(laid), "--server", "old-server", "--role", "prod"],
+        FakeRunner(),
+    )
+    assert code == 1 and "db-extra.dump: not a dump of pg_dump -Fc" in err, err
+    assert not (laid / MANIFEST).exists()
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    code, out, err = _cli(
+        tmp_path,
+        ["backup", "seal", str(empty), "--server", "old-server", "--role", "prod"],
+        FakeRunner(),
+    )
+    assert code == 1 and "no db-<entry>.dump" in err, err
+    document = json.loads(json.dumps(HEAD))
+    document["databases"] = [
+        {
+            "entry": "x",
+            "stack": "x",
+            "file": "db-x.dump",
+            "bytes": 1,
+            "sha256": "0" * 64,
+        }
+    ]
+    document["volumes"] = []
+    with pytest.raises(ValueError, match="carries its toc"):
+        BackupManifest.model_validate_json(json.dumps(document))
+
+
+def test_probe_DM_228_a_backup_of_another_server_is_taken(tmp_path: Path) -> None:
+    """The name and the role in a manifest are where the backup came from,
+    not where it goes: ``install --restore`` and ``restore`` compare neither
+    with the box's passport -- the backup of ``old-server`` (prod) goes onto
+    ``a-box`` (test), and onto any other box."""
+    blank_box(tmp_path, role="test", name="a-box")
+    backup = _a_dump(tmp_path).parent
+    document = json.loads((backup / MANIFEST).read_text())
+    document["server"], document["role"] = "old-server", "prod"
+    (backup / MANIFEST).write_text(json.dumps(document))
+
+    class Refusing(FakeRunner):
+        def run(self, argv, **kw):  # type: ignore[no-untyped-def]
+            from pridem.runner import CommandNotStarted
+
+            raise CommandNotStarted(tuple(argv), "refused by the test")
+
+    code, out, err = _cli(tmp_path, ["--json", "restore", str(backup)], Refusing())
+    verdict = json.loads(out)
+    [scope] = [s for s in verdict["steps"] if s["name"] == "restore_scope"]
+    assert scope["status"] == "ok" and scope["verify"]["from"] == "old-server"
+    ctx = Context(
+        root=tmp_path / "opt" / "pridem",
+        out=io.StringIO(),
+        err=io.StringIO(),
+        fs_root=tmp_path,
+    )
+    assert restore_source(ctx, str(backup)) == (backup.resolve(), None)

@@ -43,8 +43,8 @@ from test_tier3_whole_install import (  # noqa: F401 -- fixtures, by name
 from pridem import identity
 from pridem.agent.backups import Giver, give, waiting
 from pridem.agent.client import PanelClient
+from pridem.backup import dump_file, record, seal
 from pridem.backup import read_manifest as read_backup
-from pridem.backup import record, seal
 from pridem.protocol import CONTENT_SHA256_HEADER, BackupOffer
 from pridem.report.schema import Verdict
 from pridem.steps.identity import HttpTransport
@@ -429,3 +429,86 @@ def test_probe_DM_228_a_move_through_the_panel(tmp_path: Path) -> None:
     finally:
         server.shutdown()
         shutil.rmtree(box / "agent", ignore_errors=True)  # the group's box: no Panel
+
+
+FOREIGN_POSTGRES = (
+    "postgres:16-alpine@sha256:"
+    "f4610795587492cd4fb887c2dc3de301b813278bb6f616992061141b5f15ac36"
+)
+"""The database of the server without the machine: the pinned image of tier 3."""
+
+
+def test_probe_DM_228_a_backup_of_a_server_without_the_machine(tmp_path: Path) -> None:
+    """DM-228 B4, group q, last: a server without the machine is a postgres
+    container the machine never made (``foreign-postgres``, not of a stack).
+    Its database is dumped by ``pg_dump -Fc`` (from the server's stdout, a
+    person's way; here through the throwaway container and ``docker cp``) into
+    a directory of its own; ``backup seal`` makes it a backup of the machine's
+    form (``made_by: foreign``, no ``toc``); ``destroy``; ``install
+    --restore`` of it: the table of the foreign server is in the blank's
+    database. The name and role of its manifest (``old-server``, ``prod``) are
+    not the box's: taken all the same.
+
+    Measured into the run's journal (par0 14.3): the manifest as sealed, the
+    time of each step."""
+    assert (OPT / "current").is_symlink(), "the group's box is installed"
+    steps: dict[str, float] = {}
+    name = "foreign-postgres"
+    _run(
+        ["docker", "run", "-d", "--name", name, "--network", "none",
+         "-e", "POSTGRES_USER=app", "-e", "POSTGRES_DB=app",
+         "-e", "POSTGRES_PASSWORD=foreign-only-here", FOREIGN_POSTGRES]
+    )  # fmt: skip
+    try:
+        began = time.monotonic()
+        while _run(
+            ["docker", "exec", name, "pg_isready", "-U", "app", "-d", "app"],
+            expect=tuple(range(256)),
+        ) != ["/var/run/postgresql:5432 - accepting connections"]:
+            assert time.monotonic() - began < 120, "the foreign database never came up"
+            time.sleep(2)
+        for sql in (
+            "CREATE TABLE dm228_foreign (v text)",
+            "INSERT INTO dm228_foreign VALUES ('from a server without the machine')",
+        ):
+            _run(["docker", "exec", name, "psql", "-U", "app", "-d", "app", "-c", sql])
+        laid = tmp_path / "old-server-backup"
+        laid.mkdir(mode=0o700)
+        mark = time.monotonic()
+        # a person takes the dump from stdout; the runner's tools read lines,
+        # not bytes -- here it goes through the throwaway container's /tmp and
+        # docker cp
+        _run(
+            ["docker", "exec", name, "sh", "-c",
+             "pg_dump -Fc -U app app > /tmp/old.dump"]
+        )  # fmt: skip
+        _run(["docker", "cp", f"{name}:/tmp/old.dump", str(laid / dump_file(STACK))])
+        steps["dump"] = round(time.monotonic() - mark, 1)
+    finally:
+        _run(["docker", "rm", "-f", name])
+    code, out, err = _pridem(
+        "backup", "seal", str(laid), "--server", "old-server", "--role", "prod"
+    )
+    assert code == 0, err
+    manifest = read_backup(laid)
+    warnings.warn(
+        f"DM-228 B4 measure: {manifest.model_dump(mode='json')}", stacklevel=1
+    )
+    assert manifest.made_by == "foreign" and manifest.databases[0].toc is None
+    mark = time.monotonic()
+    verdict, printed = _verdict_of("destroy", "--confirm", "tier3-env")
+    steps["destroy"] = round(time.monotonic() - mark, 1)
+    assert verdict.result == "green", printed
+    mark = time.monotonic()
+    verdict, printed = _verdict_of(
+        "install",
+        "--passport",
+        str(_box_passport(tmp_path, backup=True)),
+        "--restore",
+        str(laid),
+    )
+    steps["install --restore"] = round(time.monotonic() - mark, 1)
+    warnings.warn(f"DM-228 B4 steps: {steps}", stacklevel=1)
+    assert verdict.result in ("green", "incomplete"), printed
+    found = _psql("SELECT v FROM dm228_foreign")
+    assert found == ["from a server without the machine"]

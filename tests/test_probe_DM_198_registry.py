@@ -102,6 +102,10 @@ NO_VERDICT_VERBS: dict[str, list[str]] = {
 NO_VERDICT_ACTIONS: dict[Case, tuple[list[str], str]] = {
     ("ssl", "action", "status"): (["ssl", "status"], "ssl status"),
     ("db", "action", "connect"): (["db", "connect", STACK], "db connect"),
+    ("backup", "action", "seal"): (  # DM-228 B4: a directory laid by hand
+        ["backup", "seal", "/nowhere", "--server", "old-server", "--role", "prod"],
+        "backup seal",
+    ),
 }
 
 
@@ -206,6 +210,15 @@ def test_probe_DM_198_the_marks_of_the_registry_are_what_the_verbs_do(
         ("logs", {"stack": STACK}),
         ("ssl", {"action": "status"}),
         ("db", {"action": "connect", "stack": STACK}),
+        (  # DM-228 B4
+            "backup",
+            {
+                "action": "seal",
+                "directory": "/nowhere",
+                "server": "old-server",
+                "role": "prod",
+            },
+        ),
     ]
     assert {(v, a.get("action")) for v, a in queued} == {
         *((name, None) for name in NO_VERDICT_VERBS),

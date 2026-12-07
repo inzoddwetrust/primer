@@ -492,6 +492,9 @@
             "rollback-no-previous",
             "rollback-ref-off-test",
             "run-id-taken",
+            "seal-form",
+            "seal-not-a-directory",
+            "seal-not-dumps",
             "secrets-unread",
             "seed-confirm-missing",
             "seed-confirm-unasked",
@@ -824,8 +827,7 @@
         "stack",
         "file",
         "bytes",
-        "sha256",
-        "toc"
+        "sha256"
       ],
       "title": "DatabaseFile",
       "type": "object"

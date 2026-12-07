@@ -196,6 +196,8 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("test_probe_DM_87_a_move_keeps_data_and_files", "q"),
     # the move through the Panel: backup given, fetched back (DM-228)
     ("test_probe_DM_228_a_move_through_the_panel", "q"),
+    # a server without the machine: its dumps sealed, restored (DM-228 B4)
+    ("test_probe_DM_228_a_backup_of_a_server_without_the_machine", "q"),
 )
 
 NEEDS_BOX = frozenset({"c", "e", "f", "g", "h", "i", "j", "n", "p", "q"})

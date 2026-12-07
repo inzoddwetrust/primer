@@ -2,7 +2,7 @@
 
 The owner's layout (03.12), the one the machine writes and reads -- by the
 button, by its timer, by hand, and of a server without the machine
-(``backup --foreign``)::
+(``backup seal``)::
 
     <directory>/
         db-<entry>.dump        pg_dump -Fc of the database of an entry
@@ -31,7 +31,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import ConfigDict, Field, ValidationError
+from pydantic import ConfigDict, Field, ValidationError, model_validator
 
 from pridem.contract import SCHEMA_DIR, ContractSchema, Strict, schema_text
 from pridem.report.schema import Moment
@@ -65,8 +65,12 @@ class DatabaseFile(Strict):
     file: Name
     bytes: Annotated[int, Field(ge=0)]
     sha256: Sha256
-    toc: Annotated[int, Field(ge=0)]
-    """The entries ``pg_restore --list`` reads in it: 0 -- an empty database."""
+    toc: Annotated[int, Field(ge=0)] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    """The entries ``pg_restore --list`` reads in it: 0 -- an empty database;
+    absent -- a backup of a server without the machine (``made_by:
+    foreign``, DM-228 B4): ``pg_restore`` of the restore reads it."""
     release: str | None = Field(default=None, exclude_if=lambda v: v is None)
     commit: str | None = Field(default=None, exclude_if=lambda v: v is None)
     alembic_head: str | None = Field(default=None, exclude_if=lambda v: v is None)
@@ -95,12 +99,84 @@ class BackupManifest(Strict):
     role: Literal["test", "prod", "preview", "unknown"]
     made_at: Moment
     made_by: Name
-    """``machine <version>``, or ``foreign`` -- a server without the machine
-    (``backup --foreign``)."""
+    """``machine <version>``, or ``foreign`` -- dumps of a server without the
+    machine, sealed by ``backup seal`` (DM-228 B4)."""
     run_id: str | None = Field(default=None, exclude_if=lambda v: v is None)
     composition: dict[str, str]
     databases: list[DatabaseFile]
     volumes: list[VolumeFile]
+
+    @model_validator(mode="after")
+    def _toc_of_the_machine(self) -> "BackupManifest":
+        """A dump the machine made carries its table of contents; only a
+        backup of a server without the machine may lack it."""
+        if self.made_by != FOREIGN and any(d.toc is None for d in self.databases):
+            raise ValueError("a dump of the machine carries its toc")
+        return self
+
+
+FOREIGN = "foreign"
+"""``made_by`` of a backup of a server without the machine (``backup seal``)."""
+DUMP_MAGIC = b"PGDMP"
+"""The first bytes of a dump of ``pg_dump -Fc``."""
+
+
+def sealable(directory: Path) -> tuple[list[str], list[str]]:
+    """The entries of the dumps a person laid in ``directory`` -- every
+    ``db-<entry>.dump`` -- and what is wrong: a dump not a regular file, empty,
+    or not of ``pg_dump -Fc``; nothing to seal. ``([], [...])`` -- not sealed."""
+    found: list[str] = []
+    wrong: list[str] = []
+    for path in sorted(directory.glob("db-*.dump")):
+        if path.is_symlink() or not path.is_file():
+            wrong.append(f"{path.name}: not a regular file")
+            continue
+        with path.open("rb") as handle:
+            head = handle.read(len(DUMP_MAGIC))
+        if head != DUMP_MAGIC:
+            wrong.append(f"{path.name}: not a dump of pg_dump -Fc")
+            continue
+        found.append(path.name.removeprefix("db-").removesuffix(".dump"))
+    if not found and not wrong:
+        wrong.append("no db-<entry>.dump in it")
+    return (found, []) if not wrong else ([], wrong)
+
+
+def seal_foreign(
+    directory: Path, *, server: str, role: str, made_at: str
+) -> BackupManifest:
+    """``backup seal`` (DM-228 B4): the dumps a person laid -- of a server
+    without the machine -- made a backup of the machine's form: each recorded
+    by its size and sha256 (no ``toc``, no revision: the restore's
+    ``pg_restore`` and ``migrate`` read them), the manifest written last."""
+    # the seal is of what lies now: a manifest of before goes first, sealed or
+    # not -- a directory that does not seal is no backup
+    (directory / MANIFEST).unlink(missing_ok=True)
+    (directory / PARTIAL).unlink(missing_ok=True)
+    entries, wrong = sealable(directory)
+    if wrong:
+        raise BackupDamaged("; ".join(wrong))
+    for entry in entries:
+        path = directory / dump_file(entry)
+        record(
+            directory,
+            DatabaseFile(
+                entry=entry,
+                stack=entry,
+                file=dump_file(entry),
+                bytes=path.stat().st_size,
+                sha256=sha256_of(path),
+            ),
+        )
+    head: dict[str, object] = {
+        "schema": 1,
+        "server": server,
+        "role": role,
+        "made_at": made_at,
+        "made_by": FOREIGN,
+        "composition": {},
+    }
+    return seal(directory, head)
 
 
 class BackupDamaged(ValueError):

@@ -108,6 +108,12 @@ REFUSALS: Mapping[str, str] = {
     ),
     "restore-not-dumps": "install --restore: {given} is no directory of dumps",
     "restore-not-a-backup": "{given} is not a whole backup -- {problems}",
+    "seal-form": (
+        "backup seal <dir> --server <name> --role <test|prod|preview>: all three "
+        "go together, and with seal alone"
+    ),
+    "seal-not-a-directory": "backup seal: {given} is no directory",
+    "seal-not-dumps": "backup seal: {given} holds no backup to seal -- {wrong}",
     "restore-not-clean": (
         "install --restore: the box is not clean -- it has a composition "
         "({state}); restore a dump into it with pridem db restore"

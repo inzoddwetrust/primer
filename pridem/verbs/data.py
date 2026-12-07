@@ -34,9 +34,9 @@ from typing import Annotated, ClassVar, Literal
 import yaml
 from pydantic import Field
 
-from pridem.backup import dump_file
+from pridem.backup import MANIFEST, BackupDamaged, dump_file, seal_foreign
 from pridem.backup import read_manifest as read_backup
-from pridem.contract import Strict
+from pridem.contract import SERVER_NAME, Strict
 from pridem.events import Json, Secrets
 from pridem.identity import read_registration
 from pridem.interrupt import Interrupted
@@ -77,7 +77,7 @@ from pridem.steps.gc import CONNECT_DIR
 from pridem.steps.identity import HttpTransport
 from pridem.steps.migrate import StartStopped, StopForMigrate, Stopped
 from pridem.steps.tests import database
-from pridem.verbs.base import Context, Destructive, NoArgs, Refused, Verb
+from pridem.verbs.base import Context, Destructive, Refused, Verb
 from pridem.verbs.plans import panel_requests, restore_source
 from pridem.verbs.run import (
     Planned,
@@ -284,7 +284,50 @@ def _db(args: Strict, ctx: Context) -> int:
     )
 
 
+class BackupArgs(Strict):
+    """``backup`` -- a backup of the box; ``backup seal <dir> --server <name>
+    --role <role>`` -- the dumps a person laid in ``dir``, of a server without
+    the machine, made a backup of the machine's form (DM-228 B4)."""
+
+    action: Literal["seal"] | None = None
+    directory: str | None = None
+    server: Annotated[str, Field(pattern=SERVER_NAME)] | None = None
+    role: Literal["test", "prod", "preview"] | None = None
+
+
+def _seal(args: BackupArgs, ctx: Context) -> int:
+    """``backup seal``: no verdict -- it writes one file of a directory the
+    person laid, nothing of the box; what it sealed is printed."""
+    if args.directory is None or args.server is None or args.role is None:
+        raise Refused("seal-form")
+    directory = Path(args.directory)
+    if not directory.is_dir() or directory.is_symlink():
+        raise Refused("seal-not-a-directory", {"given": args.directory})
+    made_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        manifest = seal_foreign(
+            directory, server=args.server, role=args.role, made_at=made_at
+        )
+    except BackupDamaged as wrong:
+        raise Refused(
+            "seal-not-dumps", {"given": args.directory, "wrong": str(wrong)}
+        ) from None
+    for item in manifest.databases:
+        ctx.out.write(f"{item.file}  {item.bytes} bytes  sha256 {item.sha256}\n")
+    ctx.out.write(
+        f"sealed {directory / MANIFEST}: a backup of {manifest.server} "
+        f"({manifest.role}), made by {manifest.made_by}\n"
+    )
+    return 0
+
+
 def _backup(args: Strict, ctx: Context) -> int:
+    if not isinstance(args, BackupArgs):
+        raise TypeError("backup takes BackupArgs")
+    if args.action == "seal":
+        return _seal(args, ctx)
+    if (args.directory, args.server, args.role) != (None, None, None):
+        raise Refused("seal-form")
     passport = read_copy(ctx).passport
     if passport is None:
         raise Refused("no-passport-policy", {"verb": "backup"})
@@ -356,7 +399,16 @@ DB = Verb(
     destructive=Destructive(when=(("action", ("restore", "reset")),)),
     no_verdict=(("action", ("connect",)),),  # a session on a terminal
 )
-BACKUP = Verb("backup", NoArgs, _backup, timer=True, group="data")  # DM-228
+BACKUP = Verb(
+    "backup",
+    BackupArgs,
+    _backup,
+    positionals=("action", "directory"),
+    options={"--server": ("server", "value"), "--role": ("role", "value")},
+    timer=True,
+    group="data",
+    no_verdict=(("action", ("seal",)),),  # a file of a directory laid by hand
+)
 
 
 class RestoreArgs(Strict):
