@@ -282,9 +282,11 @@ def _passport(
     cache_budget: str = "3G",
     ssl: str = "self-signed",
     tls: tuple[str, str] | None = None,
+    domains: dict[str, str] | None = None,
 ) -> Path:
     """A passport of the box; the blank declares ``languages: [en, ru]`` since
-    ``BLANK_COMMIT`` 2e7580f, and an instance names its own (DM-46)."""
+    ``BLANK_COMMIT`` 2e7580f, and an instance names its own (DM-46).
+    ``domains`` -- more than the two of the blank (DM-264)."""
     data = {
         "schema": 1,
         "version": version,
@@ -293,7 +295,7 @@ def _passport(
         "languages": list(languages),
         "default_language": default_language,
         "product": {"repo": f"file://{MIRROR}", "ref": REF},
-        "domains": {"frontend": FRONTEND, "api": API},
+        "domains": {"frontend": FRONTEND, "api": API, **(domains or {})},
         "access": {"mode": "deploy-keys"},
         "asked": asked or {},
         "params": params or {},
@@ -4657,6 +4659,102 @@ def test_probe_DM_250_an_update_with_nothing_changed_stops_nothing(
     assert again.report.acted == [], printed
     assert before and _running_since() == before
     assert again.plan_steps is not None and again.plan_steps > 0
+
+
+FETCH_CLIENT = """
+import http.client, json, ssl, sys
+host, port, tls, name, path = sys.argv[1:6]
+if tls == "tls":
+    context = ssl._create_unverified_context()
+    conn = http.client.HTTPSConnection(host, int(port), context=context, timeout=60)
+else:
+    conn = http.client.HTTPConnection(host, int(port), timeout=60)
+conn.request("GET", path, headers={"Host": name})
+resp = conn.getresponse()
+body = resp.read(4096).decode("utf-8", "replace")
+print(json.dumps({"status": resp.status, "body": body}))
+"""
+"""One request and what came back: the same code through nginx of the box
+and from inside the network ``pridem`` (DM-264)."""
+SERVICE_DOMAIN = "svc.tier3-env.test"
+
+
+def _fetch(argv: list[str]) -> dict[str, object]:
+    [line] = [x for x in _stdout(argv, timeout=120) if x.startswith("{")]
+    found = json.loads(line)
+    assert isinstance(found, dict), line
+    return found
+
+
+def test_probe_DM_264_a_route_of_the_product_into_its_dependency(
+    tmp_path: Path, mirror: Path
+) -> None:
+    """DM-264: a copy of the blank declares one more domain, ``svc``, and its
+    route goes into the ``app`` of the blank's own dependency --
+    ``to: <dependency>/<its app>:<its port>``, read from the dependency's
+    release on the box. The passport names ``svc.tier3-env.test``; after
+    ``update`` the live config proxies that domain to ``<entry>-<app>``, and
+    a request through nginx of the box gets what the same request gets
+    inside the network ``pridem``; its health is nginx's own 404. The blank
+    goes back after it, for the tests after.
+
+    Measured into the run's journal (par0 14.3): the target, both answers."""
+    assert (OPT / "current").is_symlink(), "the group's install runs first"
+    primer = yaml.safe_load((OPT / "current" / "primer.yaml").read_text())
+    [dependency] = list(primer["dependencies"])
+    service = yaml.safe_load(
+        (Path("/opt") / dependency / "current" / "primer.yaml").read_text()
+    )
+    [(entry, stage)] = [(e, s) for e, s in service["stacks"].items() if s.get("app")]
+    app = stage["app"]
+    to = f"{dependency}/{app['service']}:{app['port']}"
+    copy = _copy_of_blank(tmp_path, mirror, "dm264")
+    made = yaml.safe_load((copy / "primer.yaml").read_text())
+    made["host"]["domains"].append("svc")
+    made["host"]["routes"]["svc"] = {"to": to}
+    (copy / "primer.yaml").write_text(yaml.safe_dump(made, sort_keys=False))
+    _push(copy, mirror, "DM-264: a domain of the product routed into its dependency")
+    try:
+        verdict, printed = _install(
+            _passport(tmp_path, version=43, domains={"svc": SERVICE_DOMAIN}), "update"
+        )
+        assert verdict.result == "green", printed
+        config = live_config(Path("/")).read_text(encoding="utf-8")
+        target = f"set $upstream http://{entry}-{app['service']}:{app['port']};"
+        assert target in config, config
+        through = _fetch(
+            ["python3", "-c", FETCH_CLIENT, "localhost", "443", "tls",
+             SERVICE_DOMAIN, "/"]
+        )  # fmt: skip
+        inside = _fetch(
+            ["docker", "exec", _app(), "python", "-c", FETCH_CLIENT,
+             f"{entry}-{app['service']}", str(app["port"]), "plain",
+             f"{entry}-{app['service']}", "/"]
+        )  # fmt: skip
+        closed = _fetch(
+            ["python3", "-c", FETCH_CLIENT, "localhost", "443", "tls",
+             SERVICE_DOMAIN, str(app["health"])]
+        )  # fmt: skip
+        warnings.warn(
+            f"DM-264 measure: {to} -> {target}; through {through}; inside {inside}",
+            stacklevel=1,
+        )
+        assert through == inside, (through, inside)
+        assert closed["status"] == 404, closed
+    finally:  # the blank as it was, for the tests after
+        back = _copy_of_blank(tmp_path, mirror, "dm264-back")
+        _git("-C", str(back), "commit", "-q", "--allow-empty", "-m", "DM-264: back")
+        _git(
+            "-C",
+            str(back),
+            "push",
+            "-q",
+            "--force",
+            str(mirror),
+            "HEAD:refs/heads/main",
+        )
+        verdict, printed = _install(_passport(tmp_path, version=43), "update")
+        assert verdict.result == "green", printed
 
 
 def test_probe_DM_248_a_test_box_stands_on_a_tag(tmp_path: Path, mirror: Path) -> None:

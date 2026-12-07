@@ -85,6 +85,7 @@ from pridem.stacks.env import (
 )
 from pridem.stacks.options import LITERAL, off_keys, switched_on
 from pridem.stacks.passport import PLACEHOLDER, Passport
+from pridem.stacks.routes import route_problems
 from pridem.stacks.schema import Derived, Minted, Product, Service
 from pridem.stacks.schema import Passport as FromPassport
 from pridem.stacks.seams import (
@@ -176,6 +177,10 @@ class SeamsCheck(Step):
         "seam-outside-edition": "seams from services outside the edition: {seams}",
         "edition-unknown": "edition {edition} is not in editions",
         "routes-on-co-located": "co-located services declare routes: {services}",
+        "domain-off": "the passport carries the domain {domain}, which is the "
+        "option {option}'s, and the option is off",
+        "route-dependency-off": "the route {route} goes into {dependency}, which "
+        "the box does not install",
         "data-not-accepted": "data the services do not accept: {data}",
         "languages-missing": "the passport lacks {fields}",
         "language-outside-product": "{languages} are not languages of the product",
@@ -224,6 +229,13 @@ class SeamsCheck(Step):
         routed = routes_on_co_located(self.product, self.services, edition, on=on)
         if routed:
             raise StepFailed("routes-on-co-located", {"services": list[Json](routed)})
+        # the routes into dependencies and the domains of options (DM-264)
+        for code, params in route_problems(
+            self.product,
+            _passport(self.fetched),
+            installed(self.product, edition, on=on),
+        ):
+            raise StepFailed(code, params)
         refused = unaccepted(self.product, self.services, edition, on=on)
         if refused:
             raise StepFailed("data-not-accepted", {"data": list[Json](refused)})

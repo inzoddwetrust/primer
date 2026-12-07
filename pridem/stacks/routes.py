@@ -23,6 +23,15 @@ leads nowhere; two -- it is ambiguous; both are red before ``act``. The target
 is reached at ``<entry>-<service>`` on the network ``pridem`` (``alias``):
 two entries with an ``app`` service are two aliases.
 
+``to: <dependency>/<service>:<port>`` (DM-264) goes to a service of a
+dependency on the box: the entry of the dependency whose compose has that
+service -- known on the box once the dependencies are fetched
+(``DependencyEntry``), the port on the route's word. The dependency's
+``build`` gives that service its alias ``<entry>-<service>``; ``health`` and
+``ready`` are closed when it is the dependency's ``app``. Everything else of
+the route is the same. A domain of ``host.domains`` under ``when: <option>``
+off has no route and no server: the passport carries no domain for it.
+
 ``render`` writes the nginx config of the box from the routes, the passport's
 domains and its role. What the machine always sets is not a knob: HTTP to
 HTTPS with 301 and the ACME challenge on port 80; HSTS, ``X-Content-Type-
@@ -52,12 +61,19 @@ and runs of blanks are not drift; a domain, a header, an order is.
 
 import difflib
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 
 from pridem.events import Json
+from pridem.stacks.options import switched_on
 from pridem.stacks.passport import Passport
-from pridem.stacks.schema import MACHINE_PATHS, Product, Route
+from pridem.stacks.schema import (
+    MACHINE_PATHS,
+    Product,
+    Route,
+    domain_when,
+    route_target,
+)
 from pridem.steps.base import StepFailed
 
 CERT = "/etc/pridem/certs/fullchain.pem"
@@ -75,17 +91,30 @@ _BLANKS = re.compile(r"\s+")
 
 @dataclass(frozen=True)
 class Target:
-    """Where a route goes: an entry of ``stacks``, its service and port."""
+    """Where a route goes: an entry of ``stacks`` -- or of a dependency's
+    (``dependency``, DM-264) -- its service and port."""
 
     entry: str
     service: str
     port: int
     closed: tuple[str, ...] = ()
     """Paths nginx answers 404 itself: ``health`` and ``ready`` of an ``app``."""
+    dependency: str | None = None
 
     @property
     def alias(self) -> str:
         return alias(self.entry, self.service)
+
+
+@dataclass(frozen=True)
+class DependencyEntry:
+    """An entry of a dependency on the box, as a route sees it (DM-264): the
+    services of its compose, and its ``app`` with the paths of its health."""
+
+    entry: str
+    services: frozenset[str]
+    app: str | None = None
+    closed: tuple[str, ...] = ()
 
 
 def alias(entry: str, service: str) -> str:
@@ -105,15 +134,66 @@ def _declared(product: Product) -> list[Target]:
     return found
 
 
-def targets(product: Product) -> dict[str, Target]:
-    """The target of every route of ``product``, by route (domain) name."""
+def live_routes(product: Product, on: Collection[str] | None) -> dict[str, Route]:
+    """The routes of ``product`` whose domain is wanted: one under ``when`` of
+    an option off has none (DM-264); ``on`` ``None`` -- every route."""
     host = product.host
     routes: dict[str, Route] = dict(host.routes) if host is not None else {}
+    if on is None:
+        return routes
+    whens = domain_when(host)
+    return {n: r for n, r in routes.items() if whens.get(n) in (None, *on)}
+
+
+def dependency_routes(
+    product: Product, on: Collection[str] | None = None
+) -> dict[str, set[str]]:
+    """The services of each dependency a route of ``product`` goes to."""
+    out: dict[str, set[str]] = {}
+    for route in live_routes(product, on).values():
+        dependency, service, _ = route_target(route)
+        if dependency is not None:
+            out.setdefault(dependency, set()).add(service)
+    return out
+
+
+def _into(
+    name: str,
+    route: Route,
+    entries: Sequence[DependencyEntry],
+) -> Target:
+    dependency, service, port = route_target(route)
+    found = [e for e in entries if service in e.services]
+    if not found:
+        raise StepFailed("route-target-unknown", {"route": name, "to": route.to})
+    if len(found) > 1:
+        names: list[Json] = [e.entry for e in found]
+        raise StepFailed(
+            "route-ambiguous", {"route": name, "to": route.to, "stacks": names}
+        )
+    entry = found[0]
+    closed = entry.closed if entry.app == service else ()
+    return Target(entry.entry, service, port, closed, dependency)
+
+
+def targets(
+    product: Product,
+    *,
+    on: Collection[str] | None = None,
+    dependencies: Mapping[str, Sequence[DependencyEntry]] | None = None,
+) -> dict[str, Target]:
+    """The target of every route of ``product``, by route (domain) name: the
+    routes of the domains wanted (``on``); a route into a dependency only
+    with ``dependencies`` known -- on the box, after they are fetched."""
     declared = _declared(product)
     out: dict[str, Target] = {}
-    for name, route in routes.items():
-        service, _, port = route.to.rpartition(":")
-        found = [t for t in declared if (t.service, t.port) == (service, int(port))]
+    for name, route in live_routes(product, on).items():
+        dependency, service, port = route_target(route)
+        if dependency is not None:
+            if dependencies is not None:
+                out[name] = _into(name, route, dependencies.get(dependency, ()))
+            continue
+        found = [t for t in declared if (t.service, t.port) == (service, port)]
         if not found:
             raise StepFailed("route-target-unknown", {"route": name, "to": route.to})
         if len(found) > 1:
@@ -255,15 +335,21 @@ def _server(
     return [*lines, "}"]
 
 
-def render(product: Product, passport: Passport, secret: str | None) -> str:
+def render(
+    product: Product,
+    passport: Passport,
+    secret: str | None,
+    dependencies: Mapping[str, Sequence[DependencyEntry]] | None = None,
+) -> str:
     """The nginx config of the box. ``secret`` -- the preview link's, on a
-    ``preview`` box; ``None`` elsewhere."""
+    ``preview`` box; ``None`` elsewhere. ``dependencies`` -- the entries of the
+    dependencies on the box, for a route into one (DM-264)."""
     preview = passport.server.role == "preview"
     if preview != (secret is not None):
         raise ValueError("the preview secret goes with the preview role")
-    host = product.host
-    routes: dict[str, Route] = dict(host.routes) if host is not None else {}
-    found = targets(product)
+    on = switched_on(passport)
+    routes = live_routes(product, on)
+    found = targets(product, on=on, dependencies=dependencies or {})
     headers = _headers(product, preview)
     lines = [
         "# rendered by pridem from host.routes of primer.yaml; an edit here is drift",
@@ -321,7 +407,28 @@ def drift(live: str | None, rendered: str) -> list[str]:
 
 
 def domains(product: Product, passport: Passport) -> list[str]:
-    """The domains the routes answer on, in route order."""
-    host = product.host
-    names: Sequence[str] = list(host.routes) if host is not None else []
+    """The domains the routes answer on, in route order: those of an option
+    off are none (DM-264)."""
+    names = list(live_routes(product, switched_on(passport)))
     return [passport.domains[name] for name in names if name in passport.domains]
+
+
+def route_problems(
+    product: Product, passport: Passport, installed: Collection[str]
+) -> list[tuple[str, dict[str, Json]]]:
+    """What of the routes the passport refuses before the plan (DM-264): a
+    domain of an option off the passport carries all the same
+    (``domain-off``); a route on whose dependency the box does not install --
+    its edition has none (``route-dependency-off``)."""
+    on = switched_on(passport)
+    found: list[tuple[str, dict[str, Json]]] = []
+    for name, option in domain_when(product.host).items():
+        if option is not None and option not in on and name in passport.domains:
+            found.append(("domain-off", {"domain": name, "option": option}))
+    for name, route in live_routes(product, on).items():
+        dependency, _, _ = route_target(route)
+        if dependency is not None and dependency not in installed:
+            found.append(
+                ("route-dependency-off", {"route": name, "dependency": dependency})
+            )
+    return found

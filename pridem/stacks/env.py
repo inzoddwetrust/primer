@@ -62,6 +62,7 @@ from pridem.stacks.schema import (
     Product,
     Seam,
     Service,
+    domain_when,
 )
 from pridem.stacks.schema import Passport as FromPassport
 from pridem.stacks.seams import (
@@ -388,8 +389,10 @@ def resolve(
                 "seam-before-health",
                 {"from": error.provider, "names": list[Json](error.names)},
             ) from None
-    host = stack.host
-    for domain in host.domains if host is not None else []:
+    on_now = switched_on(passport)
+    for domain, option in domain_when(stack.host).items():
+        if option is not None and option not in on_now:
+            continue  # a domain of an option off is not asked (DM-264)
         if domain not in passport.domains and f"domains.{domain}" not in out.missing:
             out.missing.append(f"domains.{domain}")
     for key, value in out.values.items():

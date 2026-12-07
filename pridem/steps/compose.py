@@ -88,7 +88,7 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -1230,6 +1230,7 @@ def override_text(
     proxy: bool,
     points: Sequence[Pair] = (),
     references: Mapping[str, Json],
+    routed: Collection[str] = (),
 ) -> str:
     """The machine's override for the product's compose ``document``;
     ``mounts`` -- read-only binds of the instance's packages, and of the data a
@@ -1248,6 +1249,9 @@ def override_text(
     egress = proxy
     if isinstance(compose.stack, Product):
         aliased |= set(routed_services(compose.stack, compose.entry))
+    # a route of the product into this dependency (DM-264): its service gets
+    # the alias <entry>-<service> on pridem -- one of this entry's compose
+    aliased |= set(routed) & set(_mapping(document.get("services")))
     for name, body in sorted(_mapping(document.get("services")).items()):
         part: dict[str, Json] = {"labels": dict[str, Json](compose.release_labels())}
         if "build" in _mapping(body):

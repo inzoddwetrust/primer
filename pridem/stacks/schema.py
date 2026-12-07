@@ -100,6 +100,11 @@ RULES = {
     "R3.lock-tag": (3, "a dependency is a release tag vX.Y.Z equal to its version"),
     "R3.lock-commit": (3, "the locked commit is the full lowercase hex sha, 40 chars"),
     "R4.route-domain": (4, "a route is declared only for a name in host.domains"),
+    "R4.route-dependency": (
+        4,
+        "a route into a dependency names one of the product's: "
+        "to: <dependency>/<service>:<port>",
+    ),
     "R4.route-path-closed": (
         4,
         "a path of a route opens nothing the machine closes: not the health or "
@@ -128,6 +133,10 @@ RULES = {
         "when: names an option of the stack's own options",
     ),
     "R37.required-outside": (37, "options_required is a subset of options"),
+    "R38.route-when": (
+        38,
+        "a route into a dependency under when: o is on a domain under when: o",
+    ),
     "R38.seam-when": (
         38,
         "a seam from a dependency under when: o is itself under when: o",
@@ -782,7 +791,10 @@ class RoutePath(Strict):
 
 
 class Route(Strict):
-    to: Annotated[str, Field(pattern=r"^[^\s:]+:\d+$")]
+    to: Annotated[str, Field(pattern=r"^(?:[^\s:/]+/)?[^\s:/]+:\d+$")]
+    """``<service>:<port>`` -- the ``app`` or ``frontend`` of an entry of the
+    product; ``<dependency>/<service>:<port>`` -- a service of the compose of
+    a dependency on the box (DM-264), reached at ``<entry>-<service>``."""
     max_body: Annotated[str, Field(pattern=r"^\d+[kKmMgG]?$")] | None = None
     read_timeout: Timeout | None = None
     paths: dict[RoutePathName, RoutePath] = {}
@@ -792,10 +804,44 @@ class Headers(Strict):
     csp: Name | None = None
 
 
+class OptionalDomain(Strict):
+    """A domain the product needs only with an option on (DM-264, DM-239):
+    off, the passport carries none, no route and no certificate is for it."""
+
+    name: Ident
+    when: Option
+
+
+def route_target(route: Route) -> tuple[str | None, str, int]:
+    """``(dependency, service, port)`` of ``route.to``; ``None`` -- the
+    product's own entry."""
+    head, _, port = route.to.rpartition(":")
+    dependency, _, service = head.rpartition("/")
+    return dependency or None, service, int(port)
+
+
 class ProductHost(Strict):
-    domains: list[Ident] = []
+    domains: list[Ident | OptionalDomain] = []
+    """A name, or ``{name, when}`` -- a domain of an option (DM-264)."""
     routes: dict[Ident, Route] = {}
     headers: Headers | None = None
+
+
+def domain_names(host: "ProductHost | ServiceHost | None") -> list[str]:
+    """The names of ``host.domains``, an option's or not, in their order."""
+    if host is None:
+        return []
+    return [d if isinstance(d, str) else d.name for d in host.domains]
+
+
+def domain_when(host: "ProductHost | ServiceHost | None") -> dict[str, str | None]:
+    """Each domain's option -- ``None``: wanted always."""
+    if host is None:
+        return {}
+    return {
+        d if isinstance(d, str) else d.name: None if isinstance(d, str) else d.when
+        for d in host.domains
+    }
 
 
 class HostPort(Strict):
@@ -1091,8 +1137,52 @@ def _r4_route_domains(stack: Product | Service) -> list[Problem]:
             f"{name!r} is not in host.domains",
         )
         for name in stack.host.routes
-        if name not in stack.host.domains
+        if name not in domain_names(stack.host)
     ]
+
+
+def _r4_route_dependency(stack: Product | Service) -> list[Problem]:
+    """``to: <dependency>/<service>:<port>`` names a dependency of the
+    product (DM-264); a service declares no route into another."""
+    if stack.host is None:
+        return []
+    known = set(stack.dependencies) if isinstance(stack, Product) else set()
+    out: list[Problem] = []
+    for name, route in stack.host.routes.items():
+        dependency, _, _ = route_target(route)
+        if dependency is not None and dependency not in known:
+            out.append(
+                problem_at(
+                    ("host", "routes", name, "to"),
+                    "R4.route-dependency",
+                    f"{dependency!r} is not a dependency of the product",
+                )
+            )
+    return out
+
+
+def _r38_route_when(stack: Product | Service) -> list[Problem]:
+    """A route into a dependency under ``when: o`` is on a domain under
+    ``when: o`` (DM-264): a route on without its dependency is refused."""
+    if not isinstance(stack, Product) or stack.host is None:
+        return []
+    whens = domain_when(stack.host)
+    out: list[Problem] = []
+    for name, route in stack.host.routes.items():
+        dependency, _, _ = route_target(route)
+        if dependency is None or dependency not in stack.dependencies:
+            continue
+        option = stack.dependencies[dependency].when
+        if option is not None and whens.get(name) != option:
+            out.append(
+                problem_at(
+                    ("host", "routes", name),
+                    "R38.route-when",
+                    f"the dependency {dependency!r} is under when: {option}; "
+                    f"the domain {name!r} is not",
+                )
+            )
+    return out
 
 
 def route_closed(stack: Product | Service, route: Route) -> tuple[str, ...]:
@@ -1101,11 +1191,13 @@ def route_closed(stack: Product | Service, route: Route) -> tuple[str, ...]:
     such entry is ``routes.targets``' own answer; none or two -- the machine
     refuses the route before ``act`` (``route-target-unknown``,
     ``route-ambiguous``), the loader closes all it can see."""
-    service, _, port = route.to.rpartition(":")
+    dependency, service, port = route_target(route)
+    if dependency is not None:  # a dependency's app: closed on the box (DM-264)
+        return ()
     found: list[str] = []
     for stage in stack.stacks.values():
         app = stage.app
-        if app is not None and (app.service, app.port) == (service, int(port)):
+        if app is not None and (app.service, app.port) == (service, port):
             found += [app.health, app.ready]
     return tuple(dict.fromkeys(found))
 
@@ -1577,6 +1669,8 @@ def _s_types_one(stack: Product | Service) -> list[Problem]:
 RULE_CHECKS: tuple[Callable[[Product | Service], list[Problem]], ...] = (
     _r3_single_point,
     _r4_route_domains,
+    _r4_route_dependency,
+    _r38_route_when,
     _r4_route_paths,
     _r10_mounts,
     _r10_apply,

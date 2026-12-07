@@ -1098,8 +1098,8 @@ def _logs(args: Strict, ctx: Context) -> int:
         #    the machine cannot tell where the first part ends to cut it to N
         #    in all, as it does without -f (merged by time, the newest N).
         # 2. status: acknowledged by design.
-        # 3. task: none -- velo-test asked for the last lines of a box, which
-        #    is logs without -f.
+        # 3. task: none -- a test box's owner asked for the last lines of a
+        #    box, which is logs without -f.
         # 4. unfreeze when: an operator asks for -f with N lines in all.
         # 5. agreed fix: follow without --tail after the merged last N of a
         #    run without -f, printing only lines past the newest stamp.

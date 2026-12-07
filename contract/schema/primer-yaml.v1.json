@@ -396,6 +396,27 @@
       "title": "Mount",
       "type": "object"
     },
+    "OptionalDomain": {
+      "additionalProperties": false,
+      "description": "A domain the product needs only with an option on (DM-264, DM-239):\noff, the passport carries none, no route and no certificate is for it.",
+      "properties": {
+        "name": {
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "when": {
+          "title": "When",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "when"
+      ],
+      "title": "OptionalDomain",
+      "type": "object"
+    },
     "Package": {
       "additionalProperties": false,
       "description": "Checked as a whole by rule 10 in the rule layer: ``apply: runtime``\nmounts (``mount``, ``validate``), ``apply: build`` builds (``build``).\n``optional`` -- a slot of ``apply: build`` the passport may leave without a\npackage: the service builds as its repository has it (DM-101); without it\na passport with no package is ``package-missing``. On a slot of ``apply:\nruntime`` it says nothing: such a slot mounts nothing without a package.",
@@ -701,8 +722,15 @@
         "domains": {
           "default": [],
           "items": {
-            "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
-            "type": "string"
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/OptionalDomain"
+              }
+            ]
           },
           "title": "Domains",
           "type": "array"
@@ -838,7 +866,7 @@
           "type": "string"
         },
         "to": {
-          "pattern": "^[^\\s:]+:\\d+$",
+          "pattern": "^(?:[^\\s:/]+/)?[^\\s:/]+:\\d+$",
           "title": "To",
           "type": "string"
         }

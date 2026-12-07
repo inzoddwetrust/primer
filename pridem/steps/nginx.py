@@ -28,15 +28,17 @@ before anything that could carry it: the config holds it and is 0600.
 """
 
 import json
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import ClassVar
 
+import yaml
 from pydantic import SecretStr
 
 from pridem.events import Json, Secrets
 from pridem.stacks.env import MINTED_FORM, mint
-from pridem.stacks.routes import drift, normalized, render
-from pridem.stacks.schema import Product
+from pridem.stacks.routes import DependencyEntry, drift, normalized, render
+from pridem.stacks.schema import Product, Service
 from pridem.steps.base import (
     CheckResult,
     Mode,
@@ -107,11 +109,16 @@ class Nginx(Step):
         fetched: Fetched,
         secrets: Secrets,
         root: Path = Path("/"),
+        dependencies: Callable[[], Mapping[str, Sequence[DependencyEntry]]]
+        | None = None,
     ) -> None:
         self.product = product
         self.fetched = fetched
         self.secrets = secrets
         self.root = root
+        self.dependencies = dependencies
+        """The entries of the dependencies on the box, for a route into one
+        (DM-264): read when the config is rendered, after they are fetched."""
 
     # --- inputs --------------------------------------------------------------------
 
@@ -145,7 +152,8 @@ class Nginx(Step):
         passport = self.fetched.passport
         if passport is None:
             raise StepFailed("no-passport")
-        return render(self.product, passport, secret)
+        found = self.dependencies() if self.dependencies is not None else {}
+        return render(self.product, passport, secret, found)
 
     def _live(self) -> str | None:
         path = live_config(self.root)
@@ -298,3 +306,42 @@ class Nginx(Step):
                 "networks": list[Json](networks),
             }
         )
+
+
+def dependency_entries(
+    services: Mapping[str, Service], releases: Mapping[str, Path]
+) -> dict[str, list[DependencyEntry]]:
+    """The entries of each dependency on the box as a route sees them
+    (DM-264): the services of its compose, read from its release, and its
+    ``app`` with the paths nginx closes. A compose that does not read names
+    no service -- a route into it is ``route-target-unknown``."""
+    found: dict[str, list[DependencyEntry]] = {}
+    for name, service in services.items():
+        release = releases.get(name)
+        entries: list[DependencyEntry] = []
+        for entry, stage in service.stacks.items():
+            names: frozenset[str] = frozenset()
+            if release is not None:
+                try:
+                    document = yaml.safe_load(
+                        (release / stage.compose).read_text(encoding="utf-8")
+                    )
+                except (OSError, yaml.YAMLError):
+                    document = None
+                if isinstance(document, dict) and isinstance(
+                    document.get("services"), dict
+                ):
+                    names = frozenset(str(k) for k in document["services"])
+            app = stage.app
+            entries.append(
+                DependencyEntry(
+                    entry,
+                    names,
+                    app.service if app is not None else None,
+                    tuple(dict.fromkeys((app.health, app.ready)))
+                    if app is not None
+                    else (),
+                )
+            )
+        found[name] = entries
+    return found

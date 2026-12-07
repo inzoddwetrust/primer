@@ -87,6 +87,7 @@ from pridem.stacks import names as machine
 from pridem.stacks.env import own_entry
 from pridem.stacks.options import switched_on
 from pridem.stacks.passport import Passport
+from pridem.stacks.routes import dependency_routes
 from pridem.stacks.schema import Derived, Product, Service
 from pridem.stacks.seams import Pair, SeamMemory, installed, pairs
 from pridem.steps.backups import FetchBackup, incoming
@@ -115,7 +116,7 @@ from pridem.steps.host_policy import host_policy_steps
 from pridem.steps.identity import HttpTransport, Requests
 from pridem.steps.keys import DeployKey, FreshKeys, WriteKey
 from pridem.steps.migrate import Migrate, StartStopped, StopForMigrate, Stopped
-from pridem.steps.nginx import Nginx
+from pridem.steps.nginx import Nginx, dependency_entries
 from pridem.steps.packages import Packages
 from pridem.steps.passport import (
     BOX_HOME,
@@ -528,6 +529,7 @@ def deploy_plan(
                 fetched=fetched,
                 data=mine,
                 points=points(product),
+                routed=routed_into(product, service.name),
             )
             steps: list[Step] = [render] if index == 0 else []
             steps.append(build)
@@ -591,6 +593,13 @@ def deploy_plan(
             return []
         compose = ComposeStack(stack, entry, release, ref, commit, root, staged=True)
         return [Seeds(compose)]
+
+    def routed_into(product: Product, dependency: str) -> frozenset[str]:
+        """The services of ``dependency`` a route of the product goes to on
+        this passport's options (DM-264): its build gives them an alias."""
+        passport = _passport(fetched)
+        on = switched_on(passport) if passport is not None else frozenset()
+        return frozenset(dependency_routes(product, on).get(dependency, set()))
 
     def points(product: Product) -> list[Pair]:
         """The pairs of the box (DM-62): each ``build`` puts its side of them
@@ -813,7 +822,16 @@ def deploy_plan(
                 machine.EDGE,
                 [
                     TlsFiles(product, fetched=fetched, root=root),
-                    Nginx(product, fetched=fetched, secrets=secrets, root=root),
+                    Nginx(
+                        product,
+                        fetched=fetched,
+                        secrets=secrets,
+                        root=root,
+                        dependencies=lambda: dependency_entries(
+                            known.resolved.services if known.resolved else {},
+                            known.resolved.releases if known.resolved else {},
+                        ),
+                    ),
                     Ssl(product, fetched=fetched, secrets=secrets, root=root),
                 ],
             )

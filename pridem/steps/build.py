@@ -56,7 +56,7 @@ place only after the service's ``validate`` of it (``data_copy``).
 """
 
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import ClassVar
@@ -183,6 +183,7 @@ class Build(Step):
         fetched: Fetched | None = None,
         data: Sequence[DataItem] = (),
         points: Sequence[Pair] = (),
+        routed: Collection[str] = (),
     ) -> None:
         """``data`` -- what the product gives this entry of a service (form D):
         its binds and variables go into the override (``data_copy``)."""
@@ -192,6 +193,9 @@ class Build(Step):
         self.fetched = fetched
         self.data = list(data)
         self.points = list(points)  # the pairs of the box (DM-62)
+        self.routed = frozenset(routed)
+        """The services of this dependency a route of the product goes to
+        (DM-264): each gets its alias on ``pridem`` in the override."""
         self.app_image: str | None = None
         """The ``app`` image of this commit, once one was found (see above)."""
         self.app_built: bool | None = None
@@ -345,6 +349,7 @@ class Build(Step):
             proxy=self._proxied(),
             points=self.points,
             references=raw,  # ${VAR} lives in --no-interpolate only (DM-62 FIX 2)
+            routed=self.routed,
         )
         return Rendered(built_services(document), text, contexts, chosen, document)
 
