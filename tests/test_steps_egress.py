@@ -118,7 +118,6 @@ def test_egress_is_a_list_of_names_and_empty_by_default() -> None:
         "zoom.us:443",
         "zoom.us/x",
         "https://zoom.us",
-        "1.2.3.4",
         "::1",
         "[::1]",
         "Zoom.us",
@@ -166,9 +165,11 @@ def test_a_service_has_no_egress() -> None:
 def test_the_list_is_the_cards_first_edition() -> None:
     """Changed by DM-70: the blank's row is under its own name, ``primer-blank``
     (contract 3 rule 32). Changed by DM-146: the Panel's row, ``ssh.github.com``
-    of ``primer-panel``, the owner's word of 24.11."""
+    of ``primer-panel``, the owner's word of 24.11. Changed by DM-228: the
+    Panel's backup server, by its address, on port 22 (08.12)."""
     assert sorted((row.product, row.host) for row in LISTING) == [
         ("primer-blank", "api.github.com"),
+        ("primer-panel", "5.45.76.50"),
         ("primer-panel", "ssh.github.com"),
         ("velo", "api.zoom.us"),
         ("velo", "chatgpt.com"),
@@ -368,7 +369,8 @@ def test_a_service_keeps_its_networks_and_its_way_out() -> None:
 def test_the_config_lets_through_connect_to_the_hosts_by_name_alone() -> None:
     """Changed by DM-188 (S11): ``deny !egress`` is the first rule -- a name
     off the list is refused before ``private``, a ``dst`` that resolves it;
-    the order began with ``deny !CONNECT``."""
+    the order began with ``deny !CONNECT``. Changed by DM-228: the port is a
+    host's -- ``allow egress_443 port_443`` instead of ``deny !SSL_ports``."""
     lines = config_text(ZOOM).splitlines()
     assert "acl egress dstdomain -n zoom.us api.zoom.us" in lines
     assert not any(" ." in line for line in lines if "dstdomain" in line)
@@ -376,12 +378,11 @@ def test_the_config_lets_through_connect_to_the_hosts_by_name_alone() -> None:
     assert access == [
         "http_access deny !egress",
         "http_access deny !CONNECT",
-        "http_access deny !SSL_ports",
         "http_access deny private",
-        "http_access allow egress",
+        "http_access allow egress_443 port_443",
         "http_access deny all",
     ]
-    assert "acl SSL_ports port 443" in lines
+    assert "acl port_443 port 443" in lines
     private = next(line for line in lines if line.startswith("acl private dst"))
     for block in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8"):
         assert block in private.split()

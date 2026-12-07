@@ -23,10 +23,13 @@ own. It needs no capability: the container drops them all, with
 ``no-new-privileges`` and a limit on processes (``steps.edge.confined``).
 
 The config (``/opt/pridem/egress/squid.conf``, rendered by ``config_text``) lets
-through ``CONNECT`` to port 443 of a host of ``egress``, by its name exactly
-(``dstdomain -n``, no leading dot: ``zoom.us`` is not ``api.zoom.us``), and
-nothing else: any other method, any other port, any address of a private range
-(a name that resolves into the box is refused) and any other host get 403. The
+through ``CONNECT`` to a host of ``egress`` on the ports of its rows of the
+list -- 443, or another a row names (DM-228: the backup server's 22) -- a name
+exactly (``dstdomain -n``, no leading dot: ``zoom.us`` is not ``api.zoom.us``),
+a public address by ``dst``, and nothing else: any other method, another port
+of the host, any address of a private range (a name that resolves into the box
+is refused) and any other host get 403. An address is told from a name by its
+form (``dstdom_regex -n``, no lookup) before ``dst`` reads it. The
 list is its first rule (``deny !egress``): a name off the list is refused
 before any rule that resolves it -- ``private`` is a ``dst`` and asks DNS, so
 under it a name off the list was resolved first and refused after (DM-188;
@@ -53,9 +56,11 @@ the files. ``verify`` reads the fact back:
 - otherwise -- the files are the rendered ones; one container runs, on the
   image of ``SQUID_IMAGE``; the config it reads is the rendered one; and the
   behaviour: from the host, at the proxy's address on its own network,
-  ``CONNECT`` to ``SENTINEL`` -- a host on no list -- is 403, and to every host
-  of ``egress`` is anything but 403 (200, or a 5xx when the host itself does not
-  answer: the list is what is read, not the host's health); and the access
+  ``CONNECT`` to ``SENTINEL`` -- a host on no list -- is 403, to a host of
+  another port than 443 on 443 is 403 (DM-228: the port is the acl's), and to
+  every host of ``egress`` on its port is anything but 403 (200, or a 5xx when
+  the host itself does not answer: the list is what is read, not the host's
+  health); and the access
   log, read from ``docker logs`` up to ``ready_s``: a line of ``SENTINEL``, port
   443, 403.
 
@@ -69,15 +74,17 @@ exit code; it never hides the refusal it explains.
 """
 
 import json
+import re
 import socket
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import ClassVar
 
 from pridem.events import Fact, Json
 from pridem.runner import CommandFailed, Stream
 from pridem.stacks import names as machine
+from pridem.stacks.egress import ports as listed_ports
 from pridem.stacks.options import open_hosts, switched_on
 from pridem.stacks.schema import Product
 from pridem.steps.base import (
@@ -193,22 +200,63 @@ def argv(root: Path, *args: str) -> list[str]:
     return ["docker", "compose", "-p", PROJECT, "-f", str(compose_file(root)), *args]
 
 
-def config_text(hosts: Sequence[str]) -> str:
-    """squid's config: ``CONNECT`` to port 443 of ``hosts`` by name, nothing else."""
+IPV4 = re.compile(r"[0-9]{1,3}(\.[0-9]{1,3}){3}")
+IP_HOST = r"^[0-9]+(\.[0-9]+){3}$"
+
+
+def config_text(
+    hosts: Sequence[str], ports: Mapping[str, Collection[int]] | None = None
+) -> str:
+    """squid's config: ``CONNECT`` to each host of ``hosts`` on its ports
+    alone -- 443 unless its rows of the list name others (DM-228) -- a name
+    by ``dstdomain -n``, an address by ``dst``; nothing else."""
+    found = ports or {}
+    by_port: dict[int, list[str]] = {}
+    for host in hosts:
+        for port in sorted(found.get(host) or (443,)):
+            by_port.setdefault(port, []).append(host)
+    names = [h for h in hosts if not IPV4.fullmatch(h)]
+    addresses = [h for h in hosts if IPV4.fullmatch(h)]
     lines = [
         "# rendered by pridem (protocol 4.2): CONNECT to the product's egress only",
         f"http_port {PROXY_PORT}",
-        "acl SSL_ports port 443",
         "acl CONNECT method CONNECT",
         f"acl private dst {' '.join(PRIVATE)}",
-        f"acl egress dstdomain -n {' '.join(hosts)}",
-        # the list first: ``private`` is a ``dst`` -- it resolves the name, and
-        # a name off the list is never resolved (DM-188, S11; measured)
-        "http_access deny !egress",
-        "http_access deny !CONNECT",
-        "http_access deny !SSL_ports",
-        "http_access deny private",
-        "http_access allow egress",
+    ]
+    if names:
+        lines.append(f"acl egress dstdomain -n {' '.join(names)}")
+    if addresses:
+        lines += [
+            f"acl ip_host dstdom_regex -n {IP_HOST}",
+            f"acl egress_ip dst {' '.join(addresses)}",
+        ]
+    for port, on in sorted(by_port.items()):
+        named = [h for h in on if h in names]
+        numbered = [h for h in on if h in addresses]
+        lines.append(f"acl port_{port} port {port}")
+        if named:
+            lines.append(f"acl egress_{port} dstdomain -n {' '.join(named)}")
+        if numbered:
+            lines.append(f"acl egress_ip_{port} dst {' '.join(numbered)}")
+    # the list first: ``private`` is a ``dst`` -- it resolves the name, and a
+    # name off the list is never resolved (DM-188, S11; measured); an address
+    # is told by its form (no lookup) before ``dst`` reads it
+    if names and addresses:
+        lines += [
+            "http_access deny !egress !ip_host",
+            "http_access deny ip_host !egress_ip",
+        ]
+    elif addresses:
+        lines += ["http_access deny !ip_host", "http_access deny !egress_ip"]
+    else:
+        lines.append("http_access deny !egress")
+    lines += ["http_access deny !CONNECT", "http_access deny private"]
+    for port, on in sorted(by_port.items()):
+        if any(h in names for h in on):
+            lines.append(f"http_access allow egress_{port} port_{port}")
+        if any(h in addresses for h in on):
+            lines.append(f"http_access allow egress_ip_{port} port_{port}")
+    lines += [
         "http_access deny all",
         "cache deny all",
         f"logformat pridem {LOG_FORMAT}",
@@ -247,9 +295,11 @@ def compose_text(root: Path) -> str:
 
 
 def connect_status(address: str, port: int, host: str) -> int | None:
-    """``CONNECT <host>:443`` to the proxy at ``(address, port)``: the status of
-    its answer, ``None`` when it gives none."""
-    request = f"CONNECT {host}:443 HTTP/1.1\r\nHost: {host}:443\r\n\r\n"
+    """``CONNECT <host>:443`` to the proxy at ``(address, port)`` -- or to the
+    port ``host`` names, ``<host>:<port>`` (DM-228): the status of its answer,
+    ``None`` when it gives none."""
+    target = host if ":" in host else f"{host}:443"
+    request = f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n"
     try:
         with socket.create_connection((address, port), ANSWER_TIMEOUT_S) as conn:
             conn.sendall(request.encode("ascii"))
@@ -312,6 +362,11 @@ class Egress(Step):
         self.sleep = sleep
 
     @property
+    def ports(self) -> dict[str, frozenset[int]]:
+        """The ports of each host of the list for this product (DM-228)."""
+        return listed_ports(self.product.name)
+
+    @property
     def hosts(self) -> list[str]:
         """The hosts the proxy lets through: the options on decide (rule 40)."""
         passport = self.fetched.passport
@@ -329,7 +384,7 @@ class Egress(Step):
     def _drift(self) -> list[str]:
         """The machine's files that differ from the rendered ones."""
         wanted = {
-            config_file(self.root): config_text(self.hosts),
+            config_file(self.root): config_text(self.hosts, self.ports),
             compose_file(self.root): compose_text(self.root),
         }
         return [
@@ -380,7 +435,7 @@ class Egress(Step):
         image, expected = self._image(ctx, running[0])
         if not image or image != expected:
             return needed
-        if self._seen(ctx, running[0]) != config_text(self.hosts):
+        if self._seen(ctx, running[0]) != config_text(self.hosts, self.ports):
             return needed  # the file is right, the proxy reads another (DM-81)
         return CheckResult(False)
 
@@ -418,7 +473,9 @@ class Egress(Step):
             for path in self._files():
                 path.unlink()
             return
-        write_file(config_file(self.root), config_text(self.hosts).encode(), 0o644)
+        write_file(
+            config_file(self.root), config_text(self.hosts, self.ports).encode(), 0o644
+        )
         write_file(compose_file(self.root), compose_text(self.root).encode(), 0o644)
         out(ctx, argv(self.root, "up", "-d", "--force-recreate", "proxy"))
 
@@ -452,7 +509,7 @@ class Egress(Step):
         except CommandFailed as error:  # a container that restarts runs nothing
             fact = {**self.diagnosis(ctx, container), "exec_exit_code": error.code}
             raise StepFailed("not-running", {"count": 0}, fact) from None
-        if "\n".join(seen) + "\n" != config_text(self.hosts):
+        if "\n".join(seen) + "\n" != config_text(self.hosts, self.ports):
             raise StepFailed("config-not-seen")
         address = self._address(ctx, container)
         refused = self._first_answer(ctx, address, container)
@@ -461,7 +518,25 @@ class Egress(Step):
         allowed: dict[str, Json] = {}
         denied: list[str] = []
         silent: list[str] = []
-        for host in self.hosts:
+        opened = self.ports
+        # each host on its ports: 443 as before, another as <host>:<port>
+        asked = [
+            host if port == 443 else f"{host}:{port}"
+            for host in self.hosts
+            for port in sorted(opened.get(host) or (443,))
+        ]
+        # a host of another port is no host of 443 (DM-228): the port is the
+        # acl's to hold, not the host's to answer
+        foreign = [
+            f"{host}:443"
+            for host in self.hosts
+            if 443 not in (opened.get(host) or frozenset({443}))
+        ]
+        for target in foreign:
+            status = self.answer(address, self.port, target)
+            if status != REFUSED:
+                raise StepFailed("proxy-open", {"host": target, "status": status})
+        for host in asked:
             status = self._allowed_answer(ctx, address, host)
             if status is None:
                 # the proxy answered the sentinel: it runs and reads its config;
@@ -484,7 +559,10 @@ class Egress(Step):
             {
                 "hosts": list[Json](self.hosts),
                 "image": SQUID_IMAGE,
-                "refused": {SENTINEL: REFUSED},
+                "refused": {
+                    SENTINEL: REFUSED,
+                    **dict.fromkeys(foreign, REFUSED),
+                },
                 "allowed": allowed,
                 "log": self._logged(ctx, container),
             },

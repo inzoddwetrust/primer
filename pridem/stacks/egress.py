@@ -21,13 +21,15 @@ from pridem.stacks.schema import Product, egress_hosts
 
 @dataclass(frozen=True)
 class Listed:
-    """One row: a host a product may reach, the channel it serves, and what
-    ends it."""
+    """One row: a host a product may reach, the channel it serves, what ends
+    it, and the port the proxy opens to it -- 443, or another the row names
+    (DM-228: the backup server's ssh)."""
 
     host: str
     product: str
     channel: str
     until: str
+    port: int = 443
 
 
 LISTING: tuple[Listed, ...] = (
@@ -43,14 +45,23 @@ LISTING: tuple[Listed, ...] = (
         "git over ssh to primer-ops (port 443)",
         "permanent",
     ),
+    Listed(
+        "5.45.76.50",
+        "primer-panel",
+        "backups to the backup server (SFTP)",
+        "permanent",
+        port=22,
+    ),
 )
 """First edition, 03.11, the owner's word (card DM-64); the hosts of velo were
 taken by velo from its own code. The blank's row under its own name,
 ``primer-blank`` (contract 3 rule 32), 06.11, the owner's word (card DM-70).
 The Panel's row, ``primer-panel``, 24.11, the owner's word (card DM-146): git to
 ``primer-ops`` over ssh on port 443 (GitHub answers ssh at
-``ssh.github.com:443``; the proxy opens no port but 443). Telegram and the
-Panel's other channels are comms', which has its own way out."""
+``ssh.github.com:443``). The Panel's backups, 08.12, the owner's word (card
+DM-228): SFTP to the backup server, by its address, on port 22 -- the proxy
+opens a host on the ports of its rows alone. Telegram and the Panel's other
+channels are comms', which has its own way out."""
 
 
 UNLISTED = "{hosts} of egress are not in the list agreed with Primer for {product}"
@@ -60,6 +71,16 @@ UNLISTED = "{hosts} of egress are not in the list agreed with Primer for {produc
 def listed(product: str) -> frozenset[str]:
     """The hosts of ``LISTING`` for ``product``."""
     return frozenset(row.host for row in LISTING if row.product == product)
+
+
+def ports(product: str) -> dict[str, frozenset[int]]:
+    """The ports of each host of ``LISTING`` for ``product``: the proxy opens a
+    host on these alone (DM-228)."""
+    found: dict[str, set[int]] = {}
+    for row in LISTING:
+        if row.product == product:
+            found.setdefault(row.host, set()).add(row.port)
+    return {host: frozenset(each) for host, each in found.items()}
 
 
 def unlisted(product: Product) -> list[str]:

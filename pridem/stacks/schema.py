@@ -50,6 +50,7 @@ product's; that a co-located service has none is the plan's check too.
 """
 
 import argparse
+import ipaddress
 import re
 import shlex
 import sys
@@ -181,7 +182,12 @@ RULES = {
     "S.egress-host": (
         0,
         "protocol 4.2: an egress host is a name -- lowercase labels, no pattern, "
-        "port, path, scheme or address",
+        "port, path or scheme -- or a public IPv4 address",
+    ),
+    "S.egress-private": (
+        0,
+        "protocol 4.2: an egress address is public -- no private, loopback, "
+        "link-local or reserved one",
     ),
     "S.egress-duplicate": (0, "protocol 4.2: an egress host is named once"),
     "S.option-name": (0, "an option is named ^[a-z][a-z0-9_]*$"),
@@ -292,15 +298,26 @@ def _relative_path(value: str) -> str:
 
 
 _HOST_LABEL = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
+_IPV4 = re.compile(r"[0-9]{1,3}(\.[0-9]{1,3}){3}")
 
 
 _OPTION = re.compile(r"[a-z][a-z0-9_]*")
 
 
 def _egress_host(value: str) -> str:
-    """A host name, nothing more (protocol 4.2): ``*.zoom.us``, ``zoom.us:443``,
-    ``zoom.us/x``, ``https://zoom.us``, ``1.2.3.4``, ``::1``, ``Zoom.us``,
-    ``zoom.us.`` and ``zoom`` are refused."""
+    """A host name or a public IPv4 address, nothing more (protocol 4.2; the
+    address: DM-228, a server reached by no name): ``*.zoom.us``,
+    ``zoom.us:443``, ``zoom.us/x``, ``https://zoom.us``, ``::1``, ``Zoom.us``,
+    ``zoom.us.`` and ``zoom`` are refused, a private address is
+    ``S.egress-private``."""
+    if _IPV4.fullmatch(value):
+        try:
+            address = ipaddress.IPv4Address(value)
+        except ipaddress.AddressValueError:
+            raise _rule_error("S.egress-host", f"{value!r}") from None
+        if not address.is_global:
+            raise _rule_error("S.egress-private", f"{value!r}")
+        return value
     labels = value.split(".")
     if (
         len(value) > 253

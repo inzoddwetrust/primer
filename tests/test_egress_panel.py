@@ -10,7 +10,7 @@ proxy's config is compared literally (``par0`` 14.2).
 import pytest
 from compose_support import blank
 
-from pridem.stacks.egress import listed, unlisted
+from pridem.stacks.egress import listed, ports, unlisted
 from pridem.stacks.schema import PRIMER_YAML, Product
 from pridem.steps.compose import PROXY_PORT
 from pridem.steps.egress import PRIVATE, config_text
@@ -33,24 +33,28 @@ def test_probe_DM_146_the_panel_reaches_its_host_not_another() -> None:
 
     Changed by DM-188 (S11), the dispatcher's word on its gate: squid does not
     resolve a name before it checks the list -- ``deny !egress`` is the first
-    rule of ``http_access``, the order is a literal still."""
-    assert listed("primer-panel") == frozenset({"ssh.github.com"})
+    rule of ``http_access``, the order is a literal still.
+
+    Changed by DM-228 (the owner's word 08.12): the Panel has a second row,
+    the backup server by its address on port 22; the proxy opens each host on
+    the ports of its rows alone -- ``acl port_<port>`` beside the host's."""
+    assert listed("primer-panel") == frozenset({"ssh.github.com", "5.45.76.50"})
     assert unlisted(_product("primer-panel", "ssh.github.com")) == []
     assert unlisted(_product("primer-panel", "github.com")) == ["github.com"]
     for other in ("primer-blank", "velo"):
         assert unlisted(_product(other, "ssh.github.com")) == ["ssh.github.com"]
-    text = config_text(sorted(listed("primer-panel"))).splitlines()
+    text = config_text(["ssh.github.com"], ports("primer-panel")).splitlines()
     assert text[1:12] == [
         f"http_port {PROXY_PORT}",
-        "acl SSL_ports port 443",
         "acl CONNECT method CONNECT",
         f"acl private dst {' '.join(PRIVATE)}",
         "acl egress dstdomain -n ssh.github.com",
+        "acl port_443 port 443",
+        "acl egress_443 dstdomain -n ssh.github.com",
         "http_access deny !egress",
         "http_access deny !CONNECT",
-        "http_access deny !SSL_ports",
         "http_access deny private",
-        "http_access allow egress",
+        "http_access allow egress_443 port_443",
         "http_access deny all",
     ]
 
