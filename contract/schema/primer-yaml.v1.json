@@ -884,12 +884,17 @@
     },
     "RoutePath": {
       "additionalProperties": false,
-      "description": "The knobs of one path of a route (DM-147): a long read for long-poll\nand server-sent events, the response passed on as it comes. No ``to``:\nthe routing of paths is the frontend's (contract 3 rule 4). Without a\nknob a path says nothing (``S.route-path``); ``buffering: true`` is what\nevery path has, so only ``false`` is a knob.",
+      "description": "The knobs of one path of a route (DM-147, DM-267): a long read for\nlong-poll and server-sent events; ``buffering: false`` -- the request body\nand the response passed on as they come, in both directions, never laid in\na temporary file of nginx; ``max_body`` -- the path's own limit of a\nrequest body, the route's form (``0`` -- none); without it the route's.\nNo ``to``: the routing of paths is the frontend's (contract 3 rule 4).\nWithout a knob a path says nothing (``S.route-path``); ``buffering: true``\nis what every path has, so only ``false`` is a knob.",
       "properties": {
         "buffering": {
           "const": false,
           "title": "Buffering",
           "type": "boolean"
+        },
+        "max_body": {
+          "pattern": "^\\d+[kKmMgG]?$",
+          "title": "Max Body",
+          "type": "string"
         },
         "read_timeout": {
           "pattern": "^\\d+(ms|s|m|h)?$",

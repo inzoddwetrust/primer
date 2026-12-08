@@ -122,6 +122,7 @@ GROUPS: tuple[tuple[str, str], ...] = (
     # e -- the build mode of packages with the build mode of the blank (DM-233:
     # back from m), a command of the Panel's queue and a busy box that names it
     # (DM-138, DM-233: out of o); last a stream through a path of a route (DM-147)
+    # and a body over the route's limit through a path (DM-267)
     ("test_tier3_build_mode_of_the_blank", "e"),
     (
         "test_tier3_optional_build_slot_without_a_package_serves_the_repository_s_front",
@@ -130,6 +131,7 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("test_tier3_a_command_runs_and_a_busy_box_names_it", "e"),
     ("test_tier3_a_skin_built_into_a_frontend_built_from_the_root", "e"),
     ("test_probe_DM_147_sse_arrives_in_parts_through_the_path", "e"),
+    ("test_probe_DM_267_a_body_over_the_route_s_limit_streams_through_the_path", "e"),
     # f -- options, derive with no network (DM-233: back from o), a point; last
     # the state of the box with its lock held (DM-136)
     ("test_tier3_an_option_off_is_the_literal_and_on_the_value", "f"),
@@ -219,7 +221,7 @@ LAST: tuple[str, ...] = (
     "test_probe_DM_141_no_verdict_lost_on_the_runner",
     # apt may hold dpkg after it
     "test_tier3_doctor_is_empty_with_the_apt_timers_on",
-    "test_probe_DM_147_sse_arrives_in_parts_through_the_path",
+    "test_probe_DM_267_a_body_over_the_route_s_limit_streams_through_the_path",
     "test_tier3_state_of_the_box_with_its_lock_held",
     "test_tier3_a_command_plan_prints_no_secret_of_the_box",
     "test_tier3_destroy_all_wipes_the_persistent_volume",
@@ -275,6 +277,9 @@ CHAINS: tuple[tuple[str, ...], ...] = (
      "test_probe_DM_241_one_command_and_the_panel_s_passport",
      "test_probe_DM_143_a_used_token_is_refused",
      "test_probe_DM_242_reconnect_after_destroy_all"),
+    # each leaves the box on a copy of the blank: the group ends with both
+    ("test_probe_DM_147_sse_arrives_in_parts_through_the_path",
+     "test_probe_DM_267_a_body_over_the_route_s_limit_streams_through_the_path"),
 )  # fmt: skip
 """The tests that stand on each other (DM-208): the tests of a chain are in
 one group and run there one after another, in the order written -- no other

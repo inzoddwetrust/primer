@@ -3,7 +3,8 @@
 ``host.routes`` is the whole dictionary of the host: a route is named by a
 domain of ``host.domains`` and has exactly ``to``, ``max_body``,
 ``read_timeout`` and ``paths``; a path of ``paths`` has exactly
-``read_timeout`` and ``buffering: false``; ``headers`` has exactly ``csp``.
+``read_timeout``, ``buffering: false`` and ``max_body``; ``headers`` has
+exactly ``csp``.
 The loader refuses any other key (``Strict`` models), so an unknown knob is
 red before a step runs.
 
@@ -13,9 +14,13 @@ prefix (``location /p/``), one without an exact address (``location = /p``).
 It is ``location /`` in all but its knobs: the same upstream, request
 headers, preview cookie and response headers -- ``_proxied`` writes both -- its
 own ``proxy_read_timeout`` (else the route's: a location inherits none from its
-sibling) and ``proxy_buffering off`` with ``buffering: false``. A path never
-routes elsewhere (no ``to``) and never opens what the machine closes
-(``R4.route-path-closed``).
+sibling); with ``buffering: false`` a stream both ways (DM-267) --
+``proxy_buffering off`` for the response and ``proxy_request_buffering off``
+for the request body, which goes to the app as nginx reads it and never into a
+temporary file (``proxy_http_version 1.1``: a chunked body is not buffered
+either); with ``max_body`` its own ``client_max_body_size`` (``0`` -- none),
+else the one of the ``server``, the route's. A path never routes elsewhere (no
+``to``) and never opens what the machine closes (``R4.route-path-closed``).
 
 ``to: <service>:<port>`` names no stack: its target is the entry of ``stacks``
 that declares that pair as its ``app`` or its ``frontend``. None -- the route
@@ -229,9 +234,12 @@ def _proxied(
     buffering: bool,
     inner: list[str],
     secret: str | None,
+    max_body: str | None = None,
 ) -> list[str]:
     """One proxied ``location`` -- ``location /`` or a path's: what reaches the
-    app and what comes back is the same in each (DM-147)."""
+    app and what comes back is the same in each (DM-147). ``buffering`` off --
+    a stream both ways; ``max_body`` -- a path's own limit of the body
+    (DM-267)."""
     lines = [f"  {head} {{"]
     if secret is not None:
         lines.append(
@@ -256,20 +264,24 @@ def _proxied(
         lines.append(f"    proxy_read_timeout {read_timeout};")
     if not buffering:
         lines.append("    proxy_buffering off;")
+        lines.append("    proxy_request_buffering off;")
+    if max_body is not None:
+        lines.append(f"    client_max_body_size {max_body};")
     return [*lines, *inner, "  }"]
 
 
-def _paths(name: str, route: Route) -> list[tuple[str, str | None, bool]]:
-    """``(head of the location, read timeout, buffering)`` of every path of
-    ``route``, in the file's order; a path is written into the config as it
-    is, so one that could read as more than a path is refused."""
-    out: list[tuple[str, str | None, bool]] = []
+def _paths(name: str, route: Route) -> list[tuple[str, str | None, bool, str | None]]:
+    """``(head of the location, read timeout, buffering, max body)`` of every
+    path of ``route``, in the file's order; a path is written into the config
+    as it is, so one that could read as more than a path is refused. No
+    ``max_body`` of its own -- ``None``: the ``server``'s holds."""
+    out: list[tuple[str, str | None, bool, str | None]] = []
     for path, knobs in route.paths.items():
         if not _PATH.fullmatch(path):
             raise StepFailed("path-unsafe", {"route": name, "path": path})
         head = f"location {path}" if path.endswith("/") else f"location = {path}"
         timeout = knobs.read_timeout or route.read_timeout
-        out.append((head, timeout, knobs.buffering is None))
+        out.append((head, timeout, knobs.buffering is None, knobs.max_body))
     return out
 
 
@@ -329,8 +341,8 @@ def _server(
     # what the machine reads of the app it reads on the network pridem, never
     # here (protocol 9.3); an exact location wins over the prefix / in nginx
     lines += _closed(name, target)
-    for head, timeout, buffering in _paths(name, route):
-        lines += _proxied(head, target, timeout, buffering, inner, secret)
+    for head, timeout, buffering, max_body in _paths(name, route):
+        lines += _proxied(head, target, timeout, buffering, inner, secret, max_body)
     lines += _proxied("location /", target, route.read_timeout, True, inner, secret)
     return [*lines, "}"]
 

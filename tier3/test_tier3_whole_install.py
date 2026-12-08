@@ -6266,6 +6266,180 @@ def test_probe_DM_147_sse_arrives_in_parts_through_the_path(
     assert times[0] >= times[-1] - 0.5 and times[-1] >= 3, legs
 
 
+# --- DM-267: a body over the route's limit streams through a path ------------
+
+BODY_PATHS = (
+    '    api:      { to: "app:8000", max_body: 1M,\n'
+    '                paths: { "/up/": { max_body: "0", buffering: false } } }\n'
+)
+"""DM-267: the route keeps the blank's ``1M`` (its ``max_upload_mb``), the path
+``/up/`` has no limit and streams both ways; no ``read_timeout`` on either."""
+BODY_BIG = 32 * 1024 * 1024
+BODY_SMALL = 512 * 1024
+"""Over the route's ``1M`` -- and under it, over ``client_body_buffer_size``:
+the pair nginx lays in a temporary file when it buffers."""
+BODY_APP = '''
+    @app.put("/up/sink")
+    @app.put("/sink")
+    async def sink(request: Request) -> Response:
+        """DM-267 (tier 3): the length and sha256 of the body, read as it comes;
+        ``?slow=1`` reads it slowly. The answer only after the last byte."""
+        slow = request.query_params.get("slow") == "1"
+        digest, size = hashlib.sha256(), 0
+        async for chunk in request.stream():
+            digest.update(chunk)
+            size += len(chunk)
+            if slow:
+                await asyncio.sleep(len(chunk) * 2.2 / 1048576)
+        found = {"size": size, "sha256": digest.hexdigest(),
+                 "chunked": request.headers.get("transfer-encoding") == "chunked"}
+        return Response(json.dumps(found), media_type="application/json")
+
+    return wrapped
+'''
+"""The copy's sink. ``?slow=1``: 2.2 s a MiB -- 32 MiB in about 70 s, over the
+60 s of nginx's default timeouts, each pause a fraction of a second."""
+BODY_CLIENT = """
+import hashlib, http.client, json, ssl, sys, time
+host, name, path, size, mode = sys.argv[1:6]
+size = int(size)
+block = bytes(range(256)) * 256
+def body():
+    left = size
+    while left:
+        part = block[: min(len(block), left)]
+        left -= len(part)
+        yield part
+digest = hashlib.sha256()
+for part in body():
+    digest.update(part)
+context = ssl._create_unverified_context()
+conn = http.client.HTTPSConnection(host, 443, context=context, timeout=300)
+headers = {"Host": name}
+start = time.monotonic()
+if mode == "length":
+    headers["Content-Length"] = str(size)
+    conn.request("PUT", path, body=body(), headers=headers)
+else:
+    conn.request("PUT", path, body=body(), headers=headers, encode_chunked=True)
+try:
+    resp = conn.getresponse()
+    status, answer = resp.status, resp.read()
+except OSError as error:
+    status, answer = repr(error), b""
+found = json.loads(answer) if status == 200 else None
+print(json.dumps({"path": path, "mode": mode, "status": status,
+                  "seconds": round(time.monotonic() - start, 1),
+                  "whole": bool(found and found["size"] == size
+                                and found["sha256"] == digest.hexdigest()),
+                  "chunked": bool(found and found["chunked"])}))
+"""
+"""Sends ``size`` bytes by PUT -- with ``Content-Length`` or chunked -- and
+says what came back and whether the app got the body whole."""
+
+
+def _body_leg(path: str, size: int, mode: str) -> dict[str, object]:
+    argv = ["python3", "-c", BODY_CLIENT, "localhost", API, path, str(size), mode]
+    [line] = [x for x in _stdout(argv, timeout=300) if x.startswith("{")]
+    found = json.loads(line)
+    assert isinstance(found, dict), line
+    return found
+
+
+def _edge_nginx() -> str:
+    [nginx] = _stdout(
+        [
+            "docker",
+            "ps",
+            "-q",
+            "--filter",
+            "label=com.docker.compose.project=pridem-edge",
+            "--filter",
+            "label=com.docker.compose.service=nginx",
+        ]
+    )
+    return nginx
+
+
+def test_probe_DM_267_a_body_over_the_route_s_limit_streams_through_the_path(
+    tmp_path: Path, mirror: Path
+) -> None:
+    """DM-267: a copy of the blank whose route ``api`` keeps ``max_body: 1M``
+    and whose path ``/up/`` has ``max_body: "0"`` and ``buffering: false``, no
+    ``read_timeout`` anywhere; the app reads a PUT body as it comes and answers
+    after its last byte. Under the path, 32 MiB reach the app whole -- with
+    ``Content-Length`` read slowly, over 60 s (nginx's default timeouts are
+    between reads and writes, not on the body), and chunked (no 411) -- and
+    nginx's journal says no body of the path was buffered to a temporary file.
+    The pairs: the same 32 MiB outside the path -- 413; 512 KiB outside it --
+    200 and the journal's line of a temporary file. ``client_temp`` is printed,
+    never asserted: nginx unlinks its temporary file at once (gate of DM-267).
+    Measured first and printed (par0 14.3)."""
+    assert (OPT / "current").is_symlink(), "the group's install runs first"
+    copy = _copy_of_blank(tmp_path, mirror, "body")
+    _replace_once(copy / "primer.yaml", SSE_ROUTE, BODY_PATHS)
+    main = copy / "backend" / "app" / "main.py"
+    _replace_once(
+        main,
+        "import hmac\n",
+        "import asyncio\nimport hashlib\nimport hmac\nimport json\n",
+    )
+    _replace_once(main, "\n    return wrapped\n", BODY_APP)
+    _push(copy, mirror, "DM-267: a body streams through the path /up/")
+    verdict, printed = _install(_passport(tmp_path, version=82), "update")
+    assert verdict.result == "green", printed
+    config = live_config(Path("/")).read_text(encoding="utf-8")
+    up = config[config.index("  location /up/ {") :]
+    up = up[: up.index("\n  }")]
+    for line in (
+        "    proxy_buffering off;",
+        "    proxy_request_buffering off;",
+        "    client_max_body_size 0;",
+    ):
+        assert f"\n{line}\n" in f"{up}\n", up
+    assert "proxy_read_timeout" not in up, up
+    assert "\n  client_max_body_size 1M;\n" in config, config
+
+    nginx = _edge_nginx()
+    since = _stdout(["date", "-u", "+%Y-%m-%dT%H:%M:%SZ"])[0]
+    legs = {
+        "slow": _body_leg("/up/sink?slow=1", BODY_BIG, "length"),
+        "chunked": _body_leg("/up/sink", BODY_BIG, "chunked"),
+        "outside": _body_leg("/sink", BODY_BIG, "length"),
+        "small": _body_leg("/sink", BODY_SMALL, "length"),
+    }
+    journal = _run(["docker", "logs", "--since", since, nginx])
+    temp = tmp_path / "client_temp"
+    copied = _run(
+        ["docker", "cp", f"{nginx}:/var/cache/nginx/client_temp", str(temp)],
+        expect=tuple(range(256)),
+    )
+    buffered = [line for line in journal if "buffered to a temporary file" in line]
+    print(
+        "DM-267 measure:",
+        json.dumps(
+            {
+                "legs": legs,
+                "buffered": buffered,
+                "client_temp": sorted(p.name for p in temp.iterdir())
+                if temp.is_dir()
+                else copied,
+            }
+        ),
+    )
+    for name in ("slow", "chunked"):
+        assert legs[name]["status"] == 200 and legs[name]["whole"], legs
+    assert legs["chunked"]["chunked"], legs  # the app got it chunked, not 411
+    slow = legs["slow"]["seconds"]
+    assert isinstance(slow, float) and slow > 60, legs  # past nginx's 60 s
+    assert not [line for line in buffered if "/up/" in line], buffered
+    # the pairs: outside the path the route's 1M holds, and a body under it is
+    # buffered -- the journal is a measure that says it
+    assert legs["outside"]["status"] == 413, legs
+    assert legs["small"]["status"] == 200 and legs["small"]["whole"], legs
+    assert [line for line in buffered if '"PUT /sink HTTP/1.1"' in line], journal
+
+
 # --- DM-185: what nginx serves is the file; renew leaves a CA's certificate ----
 
 TLS_NAMES = (FRONTEND, API)

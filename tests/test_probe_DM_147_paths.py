@@ -5,8 +5,9 @@ A path is a ``location`` of its own on the route's domain: ``/p/`` a prefix,
 ``/p`` an exact address; it is ``location /`` in all but its knobs. The loader
 refuses a path that is not plain and normalized (``S.route-path``), one that
 lies on what the machine closes (``R4.route-path-closed``) and any knob but
-``read_timeout`` and ``buffering: false`` (``extra_forbidden``). A route
-without paths renders as it did before them, byte for byte.
+``read_timeout``, ``buffering: false`` and -- since DM-267 -- ``max_body``
+(``extra_forbidden``). A route without paths renders as it did before them,
+byte for byte.
 """
 
 import re
@@ -109,7 +110,12 @@ def test_probe_DM_147_a_path_gets_its_timeout_and_no_buffering_the_rest_as_befor
     """The path's ``location`` has its own timeout and ``proxy_buffering off``,
     an exact path its own timeout and the buffering as it is; the pair:
     ``location /`` of the same route is the one rendered without paths, and so
-    is the frontend's server."""
+    is the frontend's server.
+
+    Changed by DM-267, by the dispatcher's word: ``buffering: false`` is now a
+    stream both ways, so the literal of the path's ``location`` carries
+    ``proxy_request_buffering off`` after ``proxy_buffering off``; nothing
+    else of the probe moved."""
     text = rendered(tmp_path, product(routes=routes(paths=PATHS)))
     before = rendered(tmp_path, product(routes=routes()))
     api, was = server_of(text, DOMAINS["api"]), server_of(before, DOMAINS["api"])
@@ -129,6 +135,7 @@ def test_probe_DM_147_a_path_gets_its_timeout_and_no_buffering_the_rest_as_befor
             '    proxy_set_header Forwarded "";',
             "    proxy_read_timeout 3600s;",
             "    proxy_buffering off;",
+            "    proxy_request_buffering off;",
             '    add_header Strict-Transport-Security "max-age=31536000; '
             'includeSubDomains" always;',
             '    add_header X-Content-Type-Options "nosniff" always;',
@@ -149,9 +156,16 @@ def test_probe_DM_147_a_path_gets_its_timeout_and_no_buffering_the_rest_as_befor
 def test_probe_DM_147_an_unknown_knob_of_a_path_is_red_at_the_loader() -> None:
     """A knob a path does not have -- ``gzip``, or ``to``: the routing of paths
     is the frontend's (contract 3 rule 4) -- is red before any step; the pair:
-    the same path with its two knobs loads."""
+    the same path with its two knobs loads.
+
+    Changed by DM-267, by the dispatcher's word: ``max_body`` is a knob of a
+    path now (its own limit of the body), so it left this list; in its place
+    ``request_buffering`` -- the separate key DM-267's gate refused
+    (``buffering: false`` is a stream both ways) -- so the list still has
+    three knobs a path does not have."""
     where = "host.routes.api.paths./api/stream/"
-    for knob, value in (("gzip", "off"), ("to", "app:8000"), ("max_body", "1M")):
+    unknown = (("gzip", "off"), ("to", "app:8000"), ("request_buffering", False))
+    for knob, value in unknown:
         paths = {"/api/stream/": {"read_timeout": "60s", knob: value}}
         assert refused(paths) == [("extra_forbidden", f"{where}.{knob}")], knob
     route = loads({"/api/stream/": {"read_timeout": "60s", "buffering": False}})

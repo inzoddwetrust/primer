@@ -762,6 +762,11 @@ class Package(Strict):
 Timeout = Annotated[str, Field(pattern=r"^\d+(ms|s|m|h)?$")]
 """An nginx time: a number with ``ms``, ``s``, ``m`` or ``h`` (seconds without)."""
 
+MaxBody = Annotated[str, Field(pattern=r"^\d+[kKmMgG]?$")]
+"""An nginx size of a request body (``client_max_body_size``): a number with
+``k``, ``m`` or ``g`` (bytes without); ``0`` -- no limit. One form for a route
+and a path of it (DM-267)."""
+
 MACHINE_PATHS = "/__pridem"
 """The machine's own paths on every route (the preview link): no path of a
 route is under it."""
@@ -795,18 +800,26 @@ RoutePathName = Annotated[
 
 
 class RoutePath(Strict):
-    """The knobs of one path of a route (DM-147): a long read for long-poll
-    and server-sent events, the response passed on as it comes. No ``to``:
-    the routing of paths is the frontend's (contract 3 rule 4). Without a
-    knob a path says nothing (``S.route-path``); ``buffering: true`` is what
-    every path has, so only ``false`` is a knob."""
+    """The knobs of one path of a route (DM-147, DM-267): a long read for
+    long-poll and server-sent events; ``buffering: false`` -- the request body
+    and the response passed on as they come, in both directions, never laid in
+    a temporary file of nginx; ``max_body`` -- the path's own limit of a
+    request body, the route's form (``0`` -- none); without it the route's.
+    No ``to``: the routing of paths is the frontend's (contract 3 rule 4).
+    Without a knob a path says nothing (``S.route-path``); ``buffering: true``
+    is what every path has, so only ``false`` is a knob."""
 
     read_timeout: Timeout | None = None
     buffering: Literal[False] | None = None
+    max_body: MaxBody | None = None
 
     @model_validator(mode="after")
     def _has_a_knob(self) -> Self:
-        if self.read_timeout is None and self.buffering is None:
+        if (
+            self.read_timeout is None
+            and self.buffering is None
+            and self.max_body is None
+        ):
             raise _rule_error("S.route-path", "no knob: leave the path out")
         return self
 
@@ -816,7 +829,7 @@ class Route(Strict):
     """``<service>:<port>`` -- the ``app`` or ``frontend`` of an entry of the
     product; ``<dependency>/<service>:<port>`` -- a service of the compose of
     a dependency on the box (DM-264), reached at ``<entry>-<service>``."""
-    max_body: Annotated[str, Field(pattern=r"^\d+[kKmMgG]?$")] | None = None
+    max_body: MaxBody | None = None
     read_timeout: Timeout | None = None
     paths: dict[RoutePathName, RoutePath] = {}
 
