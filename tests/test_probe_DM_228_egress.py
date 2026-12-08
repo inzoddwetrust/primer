@@ -64,6 +64,10 @@ def test_probe_DM_228_the_panel_reaches_the_backup_server_on_its_port_alone(
     assert f"acl egress_ip dst {BACKUP}" in lines
     assert f"acl egress_ip_22 dst {BACKUP}" in lines
     assert "acl egress_443 dstdomain -n ssh.github.com" in lines
+    # the port of each acl is the row's: 22 is 22, 443 is 443 (the debt of
+    # the acceptance of 08.12: "the acl of a port always 443" lived)
+    assert "acl port_22 port 22" in lines
+    assert "acl port_443 port 443" in lines
     access = [line for line in lines if line.startswith("http_access")]
     assert access == [
         "http_access deny !egress !ip_host",

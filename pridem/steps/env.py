@@ -471,9 +471,17 @@ class RenderEnv(Step):
         held: dict[str, str] = {}
         for key in self._derivable():
             value = (on_disk or {}).get(key, "")
-            held[key] = value if usable(value) else DERIVED_PLACEHOLDER
-        self.secrets.add(SecretStr(v) for v in held.values() if usable(v))
+            secret = self._secret(key)
+            held[key] = value if usable(value, secret) else DERIVED_PLACEHOLDER
+            if secret and usable(value):
+                self.secrets.add([SecretStr(value)])
         return held
+
+    def _secret(self, key: str) -> bool:
+        """The ``derived`` key's value is a secret (DM-91: ``secret: false``
+        says it is not)."""
+        var = self.stack.env.get(key)
+        return not isinstance(var, Derived) or var.secret
 
     def _app_for_derive(self) -> None:
         """A stack with ``derived`` has an ``app`` in its own entry: ``derive``
@@ -703,9 +711,9 @@ class DeriveEnv(Step):
             raise StepFailed("derive-no-image", {"key": keys[0]})
         on_disk = render._on_disk() or {}
         values = {key: on_disk.get(key, "") for key in keys}
-        if not all(usable(value) for value in values.values()):
+        if not all(usable(v, render._secret(k)) for k, v in values.items()):
             return needed
-        render.secrets.add(SecretStr(value) for value in values.values())
+        render.secrets.add(SecretStr(v) for k, v in values.items() if render._secret(k))
         if render.changed:
             return needed
         image = self.build.app_image
@@ -787,11 +795,14 @@ class DeriveEnv(Step):
         if len(out) != 1:
             raise StepFailed("derive-empty", {"key": key, "lines": len(out)})
         value = out[0]
-        if len(value) < SECRET_MIN_LENGTH:
-            raise StepFailed("derive-short", {"key": key})
-        render.secrets.add([SecretStr(value)])
+        if var.secret:
+            if len(value) < SECRET_MIN_LENGTH:
+                raise StepFailed("derive-short", {"key": key})
+            render.secrets.add([SecretStr(value)])
         for stream, line, cut in lines:
-            if stream is Stream.STDERR:  # cleaned of the value from here on
+            # stderr, cleaned of the value from here on; stdout too when the
+            # value is no secret (DM-91): the journal holds it as it is
+            if stream is Stream.STDERR or not var.secret:
                 ctx.on_line(stream, line, cut)
         safe(key, value)
         return value
@@ -822,6 +833,10 @@ class DeriveEnv(Step):
                 raise StepFailed(*refused)
 
 
-def usable(value: str) -> bool:
-    """A value ``derive`` could have printed: no placeholder, not short."""
-    return not placeholder(value) and len(value) >= SECRET_MIN_LENGTH
+def usable(value: str, secret: bool = True) -> bool:
+    """A value ``derive`` could have printed: no placeholder, not empty, and
+    -- a secret -- not short. A value that is no secret has no limit of its
+    length (DM-91): one of ten digits is the last deploy's own."""
+    if placeholder(value) or not value.strip():
+        return False
+    return not secret or len(value) >= SECRET_MIN_LENGTH

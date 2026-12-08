@@ -630,6 +630,10 @@ class Asked(_Var):
 class Derived(_Var):
     source: Literal["derived"]
     run: Command
+    secret: bool = True
+    """``false`` -- the value is no secret (DM-91: a bot's numeric id): never
+    cleaned from the journal and the verdict, no limit of its length. By
+    default a derived value is a secret, at least ``SECRET_MIN_LENGTH`` long."""
 
 
 # A non-secret instance parameter: params.<stack>.<variable> of the passport.

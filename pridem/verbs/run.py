@@ -68,7 +68,7 @@ from pridem.stacks import names as machine
 from pridem.stacks.env import MINTED_FILE, env_file, parse_env, read_minted
 from pridem.stacks.loader import ContractError
 from pridem.stacks.passport import Passport, load_passport, size_bytes
-from pridem.stacks.schema import load_primer_yaml
+from pridem.stacks.schema import Derived, load_primer_yaml
 from pridem.state import (
     Box,
     BoxBusy,
@@ -305,13 +305,14 @@ class BoxSecrets:
 
 def box_secrets(ctx: Context, passport: Passport | None) -> BoxSecrets:
     """Every known secret of the box (contract 2 rule 2, DM-183): ``asked``
-    and ``tls`` of the passport, and of each stack with the machine's mark
-    and a release ``current`` names -- its ``minted.yaml`` and the values of
-    its ``derived`` keys in its env file. A seam is its provider's value,
-    there already; an ``address`` is no secret. Read under the lock, before
-    the journal: the one place every run goes through. A value shorter than
-    ``SECRET_MIN_LENGTH`` is no known secret (contract 2 rule 2): the machine
-    mints and derives none such, the passport's rule keeps ``asked`` to it."""
+        and ``tls`` of the passport, and of each stack with the machine's mark
+        and a release ``current`` names -- its ``minted.yaml`` and the values of
+        its ``derived`` keys in its env file -- but those of ``secret: false``, no
+    secret (DM-91). A seam is its provider's value,
+        there already; an ``address`` is no secret. Read under the lock, before
+        the journal: the one place every run goes through. A value shorter than
+        ``SECRET_MIN_LENGTH`` is no known secret (contract 2 rule 2): the machine
+        mints and derives none such, the passport's rule keeps ``asked`` to it."""
     found: list[str] = []
     if passport is not None:
         found += [secret.get_secret_value() for secret in passport_secrets(passport)]
@@ -331,7 +332,12 @@ def box_secrets(ctx: Context, passport: Passport | None) -> BoxSecrets:
         except (ContractError, OSError):
             unread.append((stack, "primer-yaml"))
             continue
-        derived = {key for key, value in made.env.items() if value.source == "derived"}
+        # a derived value that is no secret (DM-91, secret: false) is none
+        derived = {
+            key
+            for key, value in made.env.items()
+            if isinstance(value, Derived) and value.secret
+        }
         if not derived:
             continue
         try:
