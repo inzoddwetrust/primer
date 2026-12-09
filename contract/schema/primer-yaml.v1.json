@@ -855,6 +855,11 @@
           "title": "Max Body",
           "type": "string"
         },
+        "only": {
+          "const": true,
+          "title": "Only",
+          "type": "boolean"
+        },
         "paths": {
           "default": {},
           "patternProperties": {
@@ -884,7 +889,7 @@
     },
     "RoutePath": {
       "additionalProperties": false,
-      "description": "The knobs of one path of a route (DM-147, DM-267): a long read for\nlong-poll and server-sent events; ``buffering: false`` -- the request body\nand the response passed on as they come, in both directions, never laid in\na temporary file of nginx; ``max_body`` -- the path's own limit of a\nrequest body, the route's form (``0`` -- none); without it the route's.\nNo ``to``: the routing of paths is the frontend's (contract 3 rule 4).\nWithout a knob a path says nothing (``S.route-path``); ``buffering: true``\nis what every path has, so only ``false`` is a knob.",
+      "description": "The knobs of one path of a route (DM-147, DM-267): a long read for\nlong-poll and server-sent events; ``buffering: false`` -- the request body\nand the response passed on as they come, in both directions, never laid in\na temporary file of nginx; ``max_body`` -- the path's own limit of a\nrequest body, the route's form (``0`` -- none); without it the route's.\nNo ``to``: the routing of paths is the frontend's (contract 3 rule 4).\nUnder ``only: true`` of its route a path opens itself and may have no knob\n(DM-271); otherwise a path without a knob says nothing (``S.route-path``,\nthe route's rule ``_r4_route_only``). ``buffering: true`` is what every\npath has, so only ``false`` is a knob.",
       "properties": {
         "buffering": {
           "const": false,

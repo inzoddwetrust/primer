@@ -6440,6 +6440,104 @@ def test_probe_DM_267_a_body_over_the_route_s_limit_streams_through_the_path(
     assert [line for line in buffered if '"PUT /sink HTTP/1.1"' in line], journal
 
 
+# --- DM-271: a route opens its paths alone -----------------------------------
+
+ONLY_PATHS = (
+    '    api:      { to: "app:8000", max_body: 1M, only: true,\n'
+    '                paths: { "/": {}, "/a/": {} } }\n'
+)
+"""DM-271: the route ``api`` opens the exact root and the prefix ``/a/`` alone;
+the blank's app answers its own 404 (JSON) on both and logs each request."""
+ONLY_CLIENT = """
+import http.client, json, ssl, sys
+host, name = sys.argv[1], sys.argv[2]
+out = {}
+for path in sys.argv[3:]:
+    conn = http.client.HTTPSConnection(host, 443, timeout=30,
+                                       context=ssl._create_unverified_context())
+    conn.request("GET", path, headers={"Host": name})
+    resp = conn.getresponse()
+    body = resp.read(200).decode("utf-8", "replace")
+    out[path] = {"status": resp.status, "location": resp.getheader("Location"),
+                 "html": body.lstrip().startswith("<html>"),
+                 "hsts": resp.getheader("Strict-Transport-Security") is not None}
+    conn.close()
+print(json.dumps(out))
+"""
+"""GETs each path of the domain through nginx of the machine: the status, a
+redirect, whether the body is nginx's own page and whether HSTS came."""
+
+
+def _only_get(paths: list[str]) -> dict[str, dict[str, object]]:
+    argv = ["python3", "-c", ONLY_CLIENT, "localhost", API, *paths]
+    [line] = [x for x in _stdout(argv, timeout=120) if x.startswith("{")]
+    found = json.loads(line)
+    assert isinstance(found, dict), line
+    return found
+
+
+def _app_saw(since: str, marks: list[str]) -> dict[str, bool]:
+    """Which marks the app's own access log holds since ``since``."""
+    journal = "\n".join(_run(["docker", "logs", "--since", since, _app()]))
+    return {mark: mark in journal for mark in marks}
+
+
+def test_probe_DM_271_only_the_paths_of_the_route_reach_the_app(
+    tmp_path: Path, mirror: Path
+) -> None:
+    """DM-271: the pair first -- the box's route ``api`` without ``only``:
+    ``GET /b`` reaches the app. Then a copy of the blank whose route ``api``
+    has ``only: true`` with the exact root ``/`` and the prefix ``/a/``:
+    ``GET /`` and ``GET /a/x`` reach the app (its 404 in JSON, the mark in its
+    access log); ``GET /b``, ``GET /x/y`` and ``GET /a`` are nginx's own 404
+    -- its page, HSTS on it, no redirect of ``/a`` to ``/a/``, no mark in the
+    app's log. Each request carries a mark of its own (``?m=``). Measured
+    first and printed (par0 14.3)."""
+    assert (OPT / "current").is_symlink(), "the group's install runs first"
+    tag = os.urandom(4).hex()
+
+    def mark(n: int) -> str:
+        return f"m={tag}{n}"
+
+    since = _stdout(["date", "-u", "+%Y-%m-%dT%H:%M:%SZ"])[0]
+    before = _only_get([f"/b?{mark(0)}"])
+    before_saw = _app_saw(since, [mark(0)])
+    copy = _copy_of_blank(tmp_path, mirror, "only")
+    _replace_once(copy / "primer.yaml", SSE_ROUTE, ONLY_PATHS)
+    _push(copy, mirror, "DM-271: the route api opens / and /a/ alone")
+    verdict, printed = _install(_passport(tmp_path, version=83), "update")
+    assert verdict.result == "green", printed
+    config = live_config(Path("/")).read_text(encoding="utf-8")
+    server = config[config.index(f"  server_name {API};") :]
+    server = server[: server.index("\n}")]
+    open_ = {"/": mark(1), "/a/x": mark(2)}
+    walled = {"/b": mark(3), "/x/y": mark(4), "/a": mark(5)}
+    since = _stdout(["date", "-u", "+%Y-%m-%dT%H:%M:%SZ"])[0]
+    legs = _only_get([f"{p}?{m}" for p, m in {**open_, **walled}.items()])
+    saw = _app_saw(since, [*open_.values(), *walled.values()])
+    print(
+        "DM-271 measure:",
+        json.dumps({"before": [before, before_saw], "legs": legs, "saw": saw}),
+    )
+    for line in ("  location = / {", "  location /a/ {", "  location = /a {"):
+        assert f"\n{line}\n" in f"\n{server}\n", server
+    wall = server[server.index("\n  location / {") :]
+    assert "\n    return 404;\n" in wall and "proxy_pass" not in wall, wall
+    # the pair: without only the same route let /b through
+    [leg] = before.values()
+    assert leg["status"] == 404 and not leg["html"], before  # the app's 404
+    assert before_saw == {mark(0): True}, before_saw
+    for path, m in open_.items():
+        leg = legs[f"{path}?{m}"]
+        assert leg["status"] == 404 and not leg["html"], legs  # the app's
+        assert saw[m], saw
+    for path, m in walled.items():
+        leg = legs[f"{path}?{m}"]
+        assert leg["status"] == 404 and leg["html"] and leg["hsts"], legs
+        assert leg["location"] is None, legs  # no 301 of /a to /a/
+        assert not saw[m], saw
+
+
 # --- DM-185: what nginx serves is the file; renew leaves a CA's certificate ----
 
 TLS_NAMES = (FRONTEND, API)

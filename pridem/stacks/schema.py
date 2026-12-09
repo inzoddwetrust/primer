@@ -167,8 +167,14 @@ RULES = {
     "S.seam-from": (0, "a seam names a stack this stack can be wired to"),
     "S.route-path": (
         0,
-        "a path of a route is absolute, normalized, of [A-Za-z0-9._~/-], not / "
-        "itself (the route's own knobs are the domain's), with a knob",
+        "a path of a route is absolute, normalized, of [A-Za-z0-9._~/-]; without "
+        "only: true of its route it is not / itself (the route's own knobs are "
+        "the domain's) and has a knob",
+    ),
+    "S.route-only": (
+        0,
+        "a route with only: true opens its paths alone -- it has paths, and one "
+        "to a frontend opens / (the machine asks the front on it)",
     ),
     "S.mount-dependency": (0, "a package mount names a declared dependency"),
     "S.entry-dependency": (
@@ -785,12 +791,14 @@ def _route_path(value: str) -> str:
     """A path of a route (DM-147): written into the nginx config of the box as
     it is, so it is plain and normalized -- no empty, ``.`` or ``..`` segment;
     one ``/`` at the end makes it a prefix (``location /p/``), none an exact
-    address (``location = /p``). ``/`` itself is the whole domain, whose knobs
-    are the route's own (it would be ``location /`` twice)."""
+    address (``location = /p``). ``/`` itself is the route's to allow
+    (``_r4_route_only``, DM-271): under ``only: true`` the exact root
+    (``location = /``), else the whole domain, whose knobs are the route's own
+    -- refused."""
     if not _ROUTE_PATH.fullmatch(value):
         raise _rule_error("S.route-path", f"not ^/[A-Za-z0-9._~/-]*$: {value!r}")
     if value == "/":
-        raise _rule_error("S.route-path", "/ is the whole domain: the route's knobs")
+        return value
     segments = value[1:].split("/")
     if value.endswith("/"):
         segments.pop()
@@ -813,22 +821,21 @@ class RoutePath(Strict):
     a temporary file of nginx; ``max_body`` -- the path's own limit of a
     request body, the route's form (``0`` -- none); without it the route's.
     No ``to``: the routing of paths is the frontend's (contract 3 rule 4).
-    Without a knob a path says nothing (``S.route-path``); ``buffering: true``
-    is what every path has, so only ``false`` is a knob."""
+    Under ``only: true`` of its route a path opens itself and may have no knob
+    (DM-271); otherwise a path without a knob says nothing (``S.route-path``,
+    the route's rule ``_r4_route_only``). ``buffering: true`` is what every
+    path has, so only ``false`` is a knob."""
 
     read_timeout: Timeout | None = None
     buffering: Literal[False] | None = None
     max_body: MaxBody | None = None
 
-    @model_validator(mode="after")
-    def _has_a_knob(self) -> Self:
-        if (
-            self.read_timeout is None
-            and self.buffering is None
-            and self.max_body is None
-        ):
-            raise _rule_error("S.route-path", "no knob: leave the path out")
-        return self
+    def has_a_knob(self) -> bool:
+        return (
+            self.read_timeout is not None
+            or self.buffering is not None
+            or self.max_body is not None
+        )
 
 
 class Route(Strict):
@@ -839,6 +846,11 @@ class Route(Strict):
     max_body: MaxBody | None = None
     read_timeout: Timeout | None = None
     paths: dict[RoutePathName, RoutePath] = {}
+    only: Literal[True] | None = None
+    """``true`` -- the route opens its ``paths`` alone: anything else on the
+    domain nginx answers 404 itself, the app never sees it (DM-271).
+    ``only`` is a knob only as ``true``; without it the route is the whole
+    domain."""
 
 
 class Headers(Strict):
@@ -1265,6 +1277,48 @@ def _r4_route_paths(stack: Product | Service) -> list[Problem]:
                 where = ("host", "routes", name, "paths", path)
                 detail = f"{path!r} is {hit[0]!r} or under it"
                 out.append(problem_at(where, "R4.route-path-closed", detail))
+    return out
+
+
+def _to_a_frontend(stack: Product | Service, route: Route) -> bool:
+    """``route.to`` is the ``frontend`` an entry of ``stack`` declares."""
+    dependency, service, port = route_target(route)
+    if dependency is not None:
+        return False
+    return any(
+        stage.frontend is not None
+        and (stage.frontend.service, stage.frontend.port) == (service, port)
+        for stage in stack.stacks.values()
+    )
+
+
+def _r4_route_only(stack: Product | Service) -> list[Problem]:
+    """What a path may be by its route's ``only`` (DM-271). Without it, a path
+    has a knob and is not ``/`` (``S.route-path``: the whole domain is the
+    route's own knobs). With ``only: true`` the route has paths -- it opens
+    them alone -- and a route to a frontend opens ``/``, which the step
+    ``frontend`` asks (``S.route-only``); a path may have no knob, ``/`` is
+    the exact root."""
+    if stack.host is None:
+        return []
+    out: list[Problem] = []
+    for name, route in stack.host.routes.items():
+        at = ("host", "routes", name, "paths")
+        if route.only is None:
+            for path, knobs in route.paths.items():
+                if path == "/":
+                    detail = "/ is the whole domain: the route's knobs"
+                    out.append(problem_at((*at, path), "S.route-path", detail))
+                elif not knobs.has_a_knob():
+                    detail = "no knob: leave the path out"
+                    out.append(problem_at((*at, path), "S.route-path", detail))
+            continue
+        if not route.paths:
+            detail = "only: true opens no path"
+            out.append(problem_at(at, "S.route-only", detail))
+        elif "/" not in route.paths and _to_a_frontend(stack, route):
+            detail = "a route to a frontend opens /: the machine asks it"
+            out.append(problem_at(at, "S.route-only", detail))
     return out
 
 
@@ -1730,6 +1784,7 @@ RULE_CHECKS: tuple[Callable[[Product | Service], list[Problem]], ...] = (
     _r4_route_dependency,
     _r38_route_when,
     _r4_route_paths,
+    _r4_route_only,
     _r10_mounts,
     _r10_apply,
     _s_mount_dependency,

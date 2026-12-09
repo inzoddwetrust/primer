@@ -2,7 +2,7 @@
 
 ``host.routes`` is the whole dictionary of the host: a route is named by a
 domain of ``host.domains`` and has exactly ``to``, ``max_body``,
-``read_timeout`` and ``paths``; a path of ``paths`` has exactly
+``read_timeout``, ``paths`` and ``only``; a path of ``paths`` has exactly
 ``read_timeout``, ``buffering: false`` and ``max_body``; ``headers`` has
 exactly ``csp``.
 The loader refuses any other key (``Strict`` models), so an unknown knob is
@@ -21,6 +21,15 @@ temporary file (``proxy_http_version 1.1``: a chunked body is not buffered
 either); with ``max_body`` its own ``client_max_body_size`` (``0`` -- none),
 else the one of the ``server``, the route's. A path never routes elsewhere (no
 ``to``) and never opens what the machine closes (``R4.route-path-closed``).
+
+A route with ``only: true`` (DM-271) opens its paths alone: ``location /`` is a
+wall -- nginx answers 404 itself, with the route's response headers, and the
+app never sees the request. ``/`` among its paths is the exact root
+(``location = /``). A prefix ``/p/`` without its exact twin ``/p`` gets a wall
+``location = /p`` too: nginx redirects ``/p`` to ``/p/`` with a 301 for a prefix
+location that proxies (``auto_redirect``), and a closed domain names no
+neighbour. The preview link, the closed ``health`` and ``ready`` and HTTP to
+HTTPS stay as on any route; without ``only`` nothing of this is written.
 
 ``to: <service>:<port>`` names no stack: its target is the entry of ``stacks``
 that declares that pair as its ``app`` or its ``frontend``. None -- the route
@@ -274,15 +283,34 @@ def _paths(name: str, route: Route) -> list[tuple[str, str | None, bool, str | N
     """``(head of the location, read timeout, buffering, max body)`` of every
     path of ``route``, in the file's order; a path is written into the config
     as it is, so one that could read as more than a path is refused. No
-    ``max_body`` of its own -- ``None``: the ``server``'s holds."""
+    ``max_body`` of its own -- ``None``: the ``server``'s holds. ``/`` is a
+    path of a route with ``only: true`` alone (the loader's
+    ``_r4_route_only``): the exact root."""
     out: list[tuple[str, str | None, bool, str | None]] = []
     for path, knobs in route.paths.items():
         if not _PATH.fullmatch(path):
             raise StepFailed("path-unsafe", {"route": name, "path": path})
-        head = f"location {path}" if path.endswith("/") else f"location = {path}"
+        prefix = path.endswith("/") and path != "/"
+        head = f"location {path}" if prefix else f"location = {path}"
         timeout = knobs.read_timeout or route.read_timeout
         out.append((head, timeout, knobs.buffering is None, knobs.max_body))
     return out
+
+
+def _wall(head: str, inner: list[str]) -> list[str]:
+    """A ``location`` nginx answers 404 itself, with the route's response
+    headers (DM-271): the form of the closed ``health`` and ``ready``."""
+    return [f"  {head} {{", *inner, "    return 404;", "  }"]
+
+
+def _walls(route: Route) -> list[str]:
+    """The exact address of every prefix of ``route`` without its exact twin
+    (``/p`` of ``/p/``): nginx would answer it 301 to the prefix."""
+    return [
+        f"location = {path[:-1]}"
+        for path in route.paths
+        if path.endswith("/") and path != "/" and path[:-1] not in route.paths
+    ]
 
 
 def _quoted(name: str, value: str) -> str:
@@ -343,7 +371,12 @@ def _server(
     lines += _closed(name, target)
     for head, timeout, buffering, max_body in _paths(name, route):
         lines += _proxied(head, target, timeout, buffering, inner, secret, max_body)
-    lines += _proxied("location /", target, route.read_timeout, True, inner, secret)
+    if route.only:  # the paths alone (DM-271): anything else is a wall
+        for head in _walls(route):
+            lines += _wall(head, inner)
+        lines += _wall("location /", inner)
+    else:
+        lines += _proxied("location /", target, route.read_timeout, True, inner, secret)
     return [*lines, "}"]
 
 
