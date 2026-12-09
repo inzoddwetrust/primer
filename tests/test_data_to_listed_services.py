@@ -234,7 +234,11 @@ def test_a_package_slot_goes_to_its_list_too(tmp_path: Path) -> None:
     """A package section for a service (``mount.dependency``) is data of form D
     with the slot for its kind: ``accepts.<slot>.services`` names its readers
     as for any kind. The pair: the product's kind without the field -- none
-    named, the app's."""
+    named, the app's.
+
+    Changed by DM-269: the slot mounts into a dependency alone, so it has no
+    ``validate`` (rule 10: the dependency checks it by ``accepts``) -- taken
+    off the input; the expectation is as it was."""
     from env_support import COMMS_REPO, box, passport_data
     from test_steps_services import _product
 
@@ -246,7 +250,6 @@ def test_a_package_slot_goes_to_its_list_too(tmp_path: Path) -> None:
         packages={
             "texts": {
                 "contract": ">=1,<2",
-                "validate": "v <dir>",
                 "mount": [{"dependency": "comms", "from": "comms", "env": "OV"}],
             }
         },

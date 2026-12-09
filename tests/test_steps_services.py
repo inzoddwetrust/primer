@@ -156,13 +156,15 @@ def test_a_service_named_twice_in_an_edition_is_refused(tmp_path: Path) -> None:
 
 
 def test_given_kinds_are_the_data_and_the_packages_sections(tmp_path: Path) -> None:
+    """Changed by DM-269: the slot mounts into a dependency alone, so it has no
+    ``validate`` (rule 10: the dependency checks it by ``accepts``) -- taken
+    off the input; the expectation is as it was."""
     made = _product(
         tmp_path,
         dependencies={"comms": {**COMMS_REPO, "data": {"profile": "p"}}},
         packages={
             "texts": {
                 "contract": ">=1,<2",
-                "validate": "v <dir>",
                 "mount": [{"dependency": "comms", "from": "comms", "env": "OV"}],
             }
         },
@@ -201,10 +203,12 @@ def test_seams_check_refuses_data_a_service_does_not_accept(
 def test_a_package_section_goes_under_the_services_own_variable(
     tmp_path: Path,
 ) -> None:
+    """Changed by DM-269: the slot mounts into a dependency alone, so it has no
+    ``validate`` (rule 10: the dependency checks it by ``accepts``) -- taken
+    off the input; the expectation is as it was."""
     packages = {
         "texts": {
             "contract": ">=1,<2",
-            "validate": "v <dir>",
             "mount": [{"dependency": "comms", "from": "comms", "env": "OV"}],
         }
     }

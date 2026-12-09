@@ -115,8 +115,10 @@ RULES = {
     "R9.branch": (9, "a service is installed from release tags only, no branch"),
     "R10.apply": (
         10,
-        "apply: runtime mounts (mount and validate, no build); apply: build "
-        "builds (build, no mount, no validate: the build is the check)",
+        "apply: runtime mounts (mount, no build; validate when it mounts into "
+        "a service of the product, none into dependencies alone -- they check "
+        "it by accepts); apply: build builds (build, no mount, no validate: "
+        "the build is the check)",
     ),
     "R10.build": (
         10,
@@ -745,11 +747,16 @@ class BuildPlace(Strict):
 
 class Package(Strict):
     """Checked as a whole by rule 10 in the rule layer: ``apply: runtime``
-    mounts (``mount``, ``validate``), ``apply: build`` builds (``build``).
-    ``optional`` -- a slot of ``apply: build`` the passport may leave without a
-    package: the service builds as its repository has it (DM-101); without it
-    a passport with no package is ``package-missing``. On a slot of ``apply:
-    runtime`` it says nothing: such a slot mounts nothing without a package."""
+    mounts (``mount``; ``validate`` when it mounts into a service of the
+    product -- a slot mounted into dependencies alone has none: each
+    dependency checks the package by its ``accepts``, DM-269), ``apply:
+    build`` builds (``build``). ``optional`` -- a slot the passport may leave
+    without a package: of ``apply: build`` the service builds as its
+    repository has it (DM-101); of ``apply: runtime`` nothing is mounted and a
+    dependency it mounts into gets no section (DM-269). Without it a passport
+    with no package is ``package-missing`` -- of ``apply: build`` always, of
+    ``apply: runtime`` when the slot mounts into a dependency the box
+    installs; a slot mounted into services alone mounts nothing then."""
 
     contract: Range
     validate_: Command | None = Field(default=None, alias="validate")
@@ -1322,9 +1329,13 @@ def _r10_mounts(stack: Product | Service) -> list[Problem]:
 
 
 def _r10_apply(stack: Product | Service) -> list[Problem]:
-    """``runtime``: ``mount`` and ``validate``, no ``build``; ``build``:
-    ``build``, no ``mount``, no ``validate``; every place's ``path`` relative,
-    normalized, without ``..``; a ``(service, path)`` once in the product."""
+    """``runtime``: ``mount``, no ``build``; ``validate`` when a mount goes
+    into a service of the product, none when every mount goes into a
+    dependency -- the product's ``validate`` runs only in a service of its own
+    (``steps.packages``), a dependency checks the package by its ``accepts``
+    (DM-269); ``build``: ``build``, no ``mount``, no ``validate``; every
+    place's ``path`` relative, normalized, without ``..``; a ``(service,
+    path)`` once in the product."""
     if not isinstance(stack, Product):
         return []
     out: list[Problem] = []
@@ -1336,7 +1347,20 @@ def _r10_apply(stack: Product | Service) -> list[Problem]:
                 out.append(problem_at(at, "R10.apply", "runtime needs mount"))
             if package.build:
                 out.append(problem_at((*at, "build"), "R10.apply", "runtime builds no"))
-            if package.validate_ is None:
+            into_dependencies = bool(package.mount) and all(
+                mount.dependency is not None and mount.service is None
+                for mount in package.mount
+            )
+            if into_dependencies and package.validate_ is not None:
+                out.append(
+                    problem_at(
+                        (*at, "validate"),
+                        "R10.apply",
+                        "validate is never run: the dependency checks the "
+                        "package by accepts",
+                    )
+                )
+            if not into_dependencies and package.validate_ is None:
                 out.append(problem_at(at, "R10.apply", "runtime needs validate"))
         else:
             if not package.build:

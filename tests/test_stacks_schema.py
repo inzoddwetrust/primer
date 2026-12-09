@@ -422,8 +422,15 @@ def test_service_host_takes_routes_by_rule_4_and_ports(tmp_path: Path) -> None:
 def test_package_mount(
     tmp_path: Path, mount: dict[str, object], found: list[tuple[str, str]] | None
 ) -> None:
+    """Changed by DM-269: a slot whose one mount goes into a dependency alone
+    has no ``validate`` (rule 10: the dependency checks the package by its
+    ``accepts``), so such a case takes ``validate`` off the slot -- the input
+    of the form, not the expectation: what is checked is the mount."""
     data = example("product.yaml")
-    node(data, "packages", "skin")["mount"] = [mount]
+    skin = node(data, "packages", "skin")
+    skin["mount"] = [mount]
+    if "dependency" in mount and "service" not in mount:
+        del skin["validate"]
     got = yaml_problems(tmp_path, data)
     prefix = "packages.skin.mount[0]"
     if found is None:
@@ -443,11 +450,16 @@ def test_package_needs_a_mount(tmp_path: Path) -> None:
 
 
 def test_mount_dependency_must_be_declared(tmp_path: Path) -> None:
-    """Every undeclared mount.dependency is reported at its own element."""
+    """Every undeclared mount.dependency is reported at its own element.
+
+    Changed by DM-269: ``skin`` here mounts into dependencies alone, so it has
+    no ``validate`` (rule 10) -- taken off the input; the expectation is as
+    it was."""
     data = example("product.yaml")
     texts = node(data, "packages", "texts")["mount"]
     assert isinstance(texts, list)
     texts.append({"dependency": "billing", "env": "A"})
+    del node(data, "packages", "skin")["validate"]
     node(data, "packages", "skin")["mount"] = [
         {"dependency": "billing", "env": "B"},
         {"dependency": "comms", "env": "C"},
@@ -472,8 +484,13 @@ def test_empty_mount_dependency_stops_at_field_layer(tmp_path: Path) -> None:
 
 
 def test_mount_dependency_reference_adds_to_rule_10(tmp_path: Path) -> None:
-    """A malformed mount to an unknown dependency gets both problems."""
+    """A malformed mount to an unknown dependency gets both problems.
+
+    Changed by DM-269: a slot mounted into a dependency alone has no
+    ``validate`` (rule 10) -- taken off the input; the expectation is as it
+    was."""
     data = example("product.yaml")
+    del node(data, "packages", "skin")["validate"]
     node(data, "packages", "skin")["mount"] = [{"dependency": "billing"}]
     assert yaml_problems(tmp_path, data) == [
         ("packages.skin.mount[0]", "R10.mount"),

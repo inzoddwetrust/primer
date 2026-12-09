@@ -98,6 +98,7 @@ from pridem.stacks.seams import (
     provider_order,
     routes_on_co_located,
     seams_under_option,
+    slots_missing,
     unaccepted,
 )
 from pridem.steps.base import (
@@ -162,7 +163,9 @@ def _passport(fetched: Fetched) -> Passport:
 class SeamsCheck(Step):
     """Every seam of the box has both ends, inside the edition; the edition is
     one of the product's; the data the product gives a service is a kind the
-    service accepts; a co-located service has no routes. A co-located service
+    service accepts, and a package slot of ``apply: runtime`` that mounts into
+    a dependency the box installs has its package in the passport unless it is
+    ``optional`` (DM-269); a co-located service has no routes. A co-located service
     the edition leaves out and the box still has (``/opt/<s>/current``) is not
     removed: the fact names it (``left``)."""
 
@@ -182,6 +185,8 @@ class SeamsCheck(Step):
         "route-dependency-off": "the route {route} goes into {dependency}, which "
         "the box does not install",
         "data-not-accepted": "data the services do not accept: {data}",
+        "package-missing": "{slot}: the passport gives no package for "
+        "{dependency}, which the box installs",
         "languages-missing": "the passport lacks {fields}",
         "language-outside-product": "{languages} are not languages of the product",
         "default-language-outside": "the default {language} is not one of {languages}",
@@ -239,6 +244,11 @@ class SeamsCheck(Step):
         refused = unaccepted(self.product, self.services, edition, on=on)
         if refused:
             raise StepFailed("data-not-accepted", {"data": list[Json](refused)})
+        missing = slots_missing(self.product, _passport(self.fetched), edition, on=on)
+        if missing:  # the first by slot, then by mount (DM-269)
+            slot, dependency = missing[0]
+            named: dict[str, Json] = {"slot": slot, "dependency": dependency}
+            raise StepFailed("package-missing", named)
         return CheckResult(False)
 
     def _options(self, passport: Passport) -> frozenset[str]:

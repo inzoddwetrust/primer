@@ -23,7 +23,9 @@ predicate, for ``half_seams`` here and for the edges of ``seams_verify``.
 refused before its first ``act`` (``seams_check``), and so is one whose data
 for a service (form D, ``given_kinds``) the service does not accept
 (``unaccepted``) or whose co-located service declares routes
-(``routes_on_co_located``).
+(``routes_on_co_located``), or whose package slot of ``apply: runtime``
+mounts into a dependency the box installs and the passport gives no package
+for it (``slots_missing``, DM-269).
 """
 
 import hashlib
@@ -120,6 +122,33 @@ def unaccepted(
                 out.append(f"{name}.{kind}: not accepted")
             elif env is not None and env != taken.env:
                 out.append(f"{name}.{kind}: {env}, the service takes {taken.env}")
+    return out
+
+
+def slots_missing(
+    product: Product,
+    passport: Passport,
+    edition: str | None,
+    *,
+    on: Collection[str],
+) -> list[tuple[str, str]]:
+    """``(slot, dependency)`` of every slot of ``apply: runtime`` that is not
+    ``optional``, mounts into a dependency the box installs and has no
+    package in the passport (DM-269): the dependency would come up without
+    its section. Slots by name, the dependencies of a slot in its mounts'
+    order. A dependency the box does not install needs nothing; a slot of
+    ``apply: build`` has no mount (rule 10) and its own ``package-missing``
+    (``steps.packages.build_slots``)."""
+    here = set(installed(product, edition, on=on))
+    out: list[tuple[str, str]] = []
+    for slot, declared in sorted(product.packages.items()):
+        if declared.apply != "runtime" or declared.optional:
+            continue
+        if slot in passport.packages:
+            continue
+        for mount in declared.mount:
+            if mount.dependency is not None and mount.dependency in here:
+                out.append((slot, mount.dependency))
     return out
 
 
