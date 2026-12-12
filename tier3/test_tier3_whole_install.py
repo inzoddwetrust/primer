@@ -1401,6 +1401,12 @@ def _packages_fact(verdict: Verdict) -> object:
     return (step.verify or {}).get("packages")
 
 
+SKIN_INVALID = "the skin package is invalid"
+"""What the blank's frontend serves at ``/skin.css`` for a skin it cannot use,
+with a 500 (``frontend/nginx/package.js``, ``skinAnswer``, at ``BLANK_COMMIT``);
+DM-291 FIX: seen on tier 3 -- a refused skin is mounted all the same."""
+
+
 def _broken_skin(tmp: Path, skin: Path) -> Path:
     """``v1.2.0`` of the skin, here only (a released tag is never moved): the
     logo of ``v1.0.0`` with a script -- ``validate-skin`` refuses it."""
@@ -1428,8 +1434,14 @@ def test_probe_DM_58_skin_version_switch_needs_no_rebuild(
 
     Changed by DM-291, the owner's word 11.12: a package of the passport does
     not stop the run -- the skin ``validate-skin`` refuses is a warning
-    ``packages:validate-failed`` of a green run, the skin mounted (its css is
-    the blue of ``v1.0.0``); the frontend keeps its image and the texts."""
+    ``packages:validate-failed`` of the step ``packages`` of a green run, the
+    one warning; the skin ``1.2.0`` is mounted (the fact of ``packages``), and
+    the frontend answers it with its own word on a broken skin
+    (``SKIN_INVALID``); its image and the texts stay.
+
+    DM-291 FIX: the probe said the look of ``v1.0.0`` stays -- it held the red
+    of before; a package is mounted all the same, and what the page serves is
+    the frontend's answer to it."""
     assert (OPT / "current").is_symlink(), "the whole install runs first"
     _run(
         ["git", "--git-dir", str(mirror), "update-ref", "refs/heads/main", BLANK_COMMIT]
@@ -1478,12 +1490,17 @@ def test_probe_DM_58_skin_version_switch_needs_no_rebuild(
     # a skin validate-skin refuses: a warning of packages, the run green
     broken = _broken_skin(tmp_path, skin)
     bad, printed = deploy(passport(13, broken, "1.2.0"))
+    css = _body("/skin.css", FRONTEND)
+    print("DM-291 FIX measure:", bad.result, bad.report.warnings, repr(css[:200]))
     assert bad.result == "green", printed
     [warned] = bad.report.warnings or []
     assert (warned.stack, warned.name) == (STACK, "packages"), warned
     assert warned.code == "packages:validate-failed", warned
-    css = _body("/skin.css", FRONTEND)
-    assert BLUE in css and GREEN not in css, css
+    assert _packages_fact(bad) == {
+        "skin": "primer-blank-skin@1.2.0",
+        "texts": "primer-blank-texts@1.0.0",
+    }, printed
+    assert SKIN_INVALID in css and BLUE not in css and GREEN not in css, css
     assert _service_image("frontend") == image
     assert _texts() == TEXTS
 
