@@ -666,6 +666,13 @@
           },
           "title": "Incomplete",
           "type": "array"
+        },
+        "warnings": {
+          "items": {
+            "$ref": "#/$defs/StepWarning"
+          },
+          "title": "Warnings",
+          "type": "array"
         }
       },
       "required": [
@@ -986,6 +993,55 @@
         "what"
       ],
       "title": "StepIncomplete",
+      "type": "object"
+    },
+    "StepWarning": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "number"
+          },
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "string"
+          },
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        ]
+      },
+      "description": "What a step found out of step and went on with (DM-291): ``name`` is\nthe step of ``code`` -- the code it refused with before, the same text in\nthe catalog. A warning gives the run no colour and no exit code.",
+      "properties": {
+        "code": {
+          "pattern": "^[a-z][a-z0-9_]*:[a-z][a-z0-9-]*$",
+          "title": "Code",
+          "type": "string"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "stack": {
+          "minLength": 1,
+          "title": "Stack",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "stack",
+        "name"
+      ],
+      "title": "StepWarning",
       "type": "object"
     }
   },

@@ -122,6 +122,12 @@ def _steps(verdict: dict[str, Json]) -> dict[str, dict[str, Json]]:
     return {f"{s['stack']}/{s['name']}": s for s in steps if isinstance(s, dict)}
 
 
+def _warnings(verdict: dict[str, Json]) -> object:
+    report = verdict["report"]
+    assert isinstance(report, dict)
+    return report.get("warnings")
+
+
 def _reason(verdict: dict[str, Json], key: str) -> dict[str, Json]:
     reason = _steps(verdict)[key]["reason"]
     assert isinstance(reason, dict)
@@ -154,7 +160,13 @@ def test_probe_DM_57_check_names_every_violation_of_a_product_repo(
     mapping -- ``refusal`` reads them in ``--no-interpolate`` since.
 
     Changed by DM-182, on the dispatcher's word 24.11: the compose check reads the
-    executable form -- its calls are in the scenario, through ``config_call``."""
+    executable form -- its calls are in the scenario, through ``config_call``.
+
+    Changed by DM-291, the owner's word 11.12: a package of the passport does
+    not stop the run -- a given package out of step with the product is a
+    warning of the check (``report.warnings``), exit 0. The case of the
+    contract out of range is no violation any more: green, its warning
+    named."""
     root = repo(tmp_path / "pair")
     code, verdict, _ = check(root, green_calls(root))
     assert (code, verdict["result"]) == (0, "green")
@@ -255,8 +267,18 @@ def test_probe_DM_57_check_names_every_violation_of_a_product_repo(
     package.mkdir()
     (package / "primer-package.yaml").write_text('schema: 1\ncontract: "2.0"\n')
     code, verdict, _ = check(root, green_calls(root), f"skin={package}")
-    reason = _reason(verdict, "blank/packages")
-    assert (code, reason["code"], reason["found"]) == (1, "packages:contract", "2.0")
+    assert (code, verdict["result"]) == (0, "green")
+    assert _warnings(verdict) == [
+        {
+            "stack": "blank",
+            "name": "packages",
+            "code": "packages:contract",
+            "slot": "skin",
+            "package": str(package),
+            "found": "2.0",
+            "wanted": ">=1,<2",
+        }
+    ]
 
 
 # --- the verdict ------------------------------------------------------------------
@@ -456,21 +478,29 @@ def test_packages_not_given_are_skipped_and_named(tmp_path: Path) -> None:
 
 
 def test_a_given_package_is_checked_by_the_machines_function(tmp_path: Path) -> None:
+    """``check --packages`` reads a given package's manifest by the machine's
+    own function; the pair: with the manifest, its contract in the fact.
+
+    Changed by DM-291, the owner's word 11.12: a package of the passport does
+    not stop the run -- a given package out of step with the product is a
+    warning of the check (``report.warnings``), exit 0."""
     root = repo(tmp_path)
     _skin(root)
     package = tmp_path / "skin"
     package.mkdir()
     code, verdict, _ = check(root, green_calls(root), f"skin={package}")
-    assert (
-        code == 1
-        and _reason(verdict, "blank/packages")["code"] == "packages:no-manifest"
-    )
+    assert code == 0
+    assert _steps(verdict)["blank/packages"]["verify"] == {"slots": [{"slot": "skin"}]}
+    warned = _warnings(verdict)
+    assert isinstance(warned, list) and len(warned) == 1
+    assert warned[0]["code"] == "packages:no-manifest"
     (package / "primer-package.yaml").write_text('schema: 1\ncontract: "1.4"\n')
     code, verdict, _ = check(root, green_calls(root), f"skin={package}")
     assert code == 0
     assert _steps(verdict)["blank/packages"]["verify"] == {
         "slots": [{"slot": "skin", "contract": "1.4"}]
     }
+    assert _warnings(verdict) is None
 
 
 @pytest.mark.parametrize("extra", ["skin", "skin=", "=dir", "nope=."])

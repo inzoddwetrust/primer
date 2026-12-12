@@ -18,7 +18,10 @@ slot); the service takes the kind (``accepts.<kind>: {validate, env}``;
 service's release, a worktree ``sources`` resets; the
 service gets it read-only at ``/primer/data/<kind>``, the path under the
 variable ``env`` names, both by the machine's override (``build`` renders
-them). A directory that is not there is ``data-missing``; one with a symlink
+them). A directory of the product's data that is not there is
+``data-missing``; a section a package of the passport does not have is not
+copied, bound or named by its variable -- a warning ``data-missing`` (DM-291:
+a package of the passport never stops the run); one with a symlink
 leading out of where it comes from is ``data-unsafe``, one holding a FIFO, a
 socket or a device is ``data-special`` -- before anything is copied or opened.
 
@@ -38,9 +41,12 @@ container mounts but the newest of each kind.
 image, the copy mounted, with no network, no capability and no pull
 (``--network none --cap-drop ALL --pull never``) -- before the service's
 ``migrate``,
-the point of no return: red (``validate-failed``) stops the plan before the
-service and the product, and the running service stays on its old data and
-its old image (protocol 4.5, 4.6: the machine joins no data). Green lets the
+the point of no return: red (``validate-failed``) of the product's data stops
+the plan before the service and the product, and the running service stays on
+its old data and its old image (protocol 4.5, 4.6: the machine joins no data).
+Red of a section of a package of the passport is a warning: the section is
+copied and the run goes on, the service decides what to do with it (DM-291,
+the owner's word 11.12). Green lets the
 ladder go on to ``up``, which restarts the service on the deploy's override
 (``<entry>.next.yml``, ``build``'s). The override of the release ``current``
 names changes only in ``finalize`` (DM-89), as for the product's packages. A
@@ -70,7 +76,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from pridem.conformance.stack import observe
-from pridem.events import Json
+from pridem.events import Code, Json
 from pridem.runner import CommandFailed
 from pridem.stacks.passport import Passport
 from pridem.stacks.schema import Product, Seam, Service
@@ -95,7 +101,7 @@ from pridem.steps.compose import (
     out,
     stale,
 )
-from pridem.steps.sources import package_dir
+from pridem.steps.sources import package_dir, package_named
 
 ALL_MODES: frozenset[Mode] = frozenset({"install", "deploy", "reinstall"})
 CONTAINER_DATA = "/primer/data"
@@ -127,6 +133,10 @@ class DataItem:
     services: tuple[str, ...] = ()
     """The services that read it (``accepts.<kind>.services``); none named --
     the entry's ``app`` (DM-100)."""
+    package: str | None = None
+    """A section of a package of the passport, ``<repo>@<version>``
+    (``package_named``); ``None`` -- the product's own data. A package out of
+    step is a warning, the product's data a refusal (DM-291)."""
 
     @property
     def target(self) -> Path:
@@ -148,7 +158,7 @@ class DataItem:
         return mount_flag(self.target, self.container)
 
 
-def data_items(
+def _given(
     product: Product,
     service: Service,
     *,
@@ -157,16 +167,17 @@ def data_items(
     passport: Passport,
     root: Path,
 ) -> list[DataItem]:
-    """The data the product gives ``service``, by kind; a package the passport
-    does not give has no section to copy. A kind the service does not accept
-    is ``seams_check``'s refusal: it is not here."""
+    """Every kind the product gives ``service``: its own data and the sections
+    of the passport's packages, whether there or not; a package the passport
+    does not give has no section. A kind the service does not accept is
+    ``seams_check``'s refusal: it is not here."""
     home = data_home(root, service.name) / f"{product.name}@{release}"
     found: list[DataItem] = []
     dependency = product.dependencies.get(service.name)
-    given: dict[str, tuple[Path, Path]] = {}
+    given: dict[str, tuple[Path, Path, str | None]] = {}
     if dependency is not None:
         for kind, path in dependency.data.items():
-            given[kind] = (release_dir / path, release_dir)
+            given[kind] = (release_dir / path, release_dir, None)
     for slot, declared in product.packages.items():
         package = passport.packages.get(slot)
         if package is None:
@@ -176,8 +187,9 @@ def data_items(
             base = base / package.subpath
         for mount in declared.mount:
             if mount.dependency == service.name:
-                given[slot] = (base / mount.from_ if mount.from_ else base, base)
-    for kind, (source, base) in sorted(given.items()):
+                source = base / mount.from_ if mount.from_ else base
+                given[slot] = (source, base, package_named(package))
+    for kind, (source, base, named) in sorted(given.items()):
         accepted = service.accepts.get(kind)
         if accepted is None:
             continue
@@ -190,9 +202,64 @@ def data_items(
                 accepted.env,
                 accepted.validate_,
                 tuple(accepted.services or ()),
+                named,
             )
         )
     return found
+
+
+def data_items(
+    product: Product,
+    service: Service,
+    *,
+    release_dir: Path,
+    release: str,
+    passport: Passport,
+    root: Path,
+) -> list[DataItem]:
+    """The data the product gives ``service``, by kind: its own data always
+    (a directory that is not there is ``data-missing``), a section of a
+    package only when the package has it -- one that has none is neither
+    copied, bound nor named by its variable (``sections_missing``: a warning,
+    DM-291). The one decision of ``data_copy`` and the override (``build``)."""
+    return [
+        item
+        for item in _given(
+            product,
+            service,
+            release_dir=release_dir,
+            release=release,
+            passport=passport,
+            root=root,
+        )
+        if item.package is None or item.source.is_dir()
+    ]
+
+
+def sections_missing(
+    product: Product,
+    service: Service,
+    *,
+    release_dir: Path,
+    release: str,
+    passport: Passport,
+    root: Path,
+) -> list[DataItem]:
+    """The sections of the passport's packages for ``service`` the packages do
+    not have (DM-291): ``data_copy`` names each in a warning, nothing stands
+    in for it."""
+    return [
+        item
+        for item in _given(
+            product,
+            service,
+            release_dir=release_dir,
+            release=release,
+            passport=passport,
+            root=root,
+        )
+        if item.package is not None and not item.source.is_dir()
+    ]
 
 
 def data_binds(
@@ -316,11 +383,17 @@ class DataCopy(Step):
         commit: str,
         items: Sequence[DataItem],
         root: Path = Path("/"),
+        missing: Sequence[DataItem] = (),
     ) -> None:
         self.compose = ComposeStack(
             service, entry, release, ref, commit, root, staged=True
         )
         self.items = list(items)
+        self.missing = list(missing)
+        """Sections of packages the packages do not have (DM-291): warnings."""
+        self.refused: list[Code] = []
+        """Sections of packages the service's ``validate`` refused in this
+        run's ``act`` (DM-291): copied all the same, each a warning."""
 
     def _params(self, item: DataItem) -> dict[str, Json]:
         return {"service": self.compose.name, "kind": item.kind}
@@ -427,9 +500,12 @@ class DataCopy(Step):
                     timeout=VALIDATE_TIMEOUT_S,
                 )
             except CommandFailed as error:
-                raise StepFailed(
-                    "validate-failed", {**self._params(item), "exit_code": error.code}
-                ) from None
+                params = {**self._params(item), "exit_code": error.code}
+                if item.package is None:  # the product's own data: red, as before
+                    raise StepFailed("validate-failed", params) from None
+                # a section of a package: copied, the run goes on (DM-291)
+                named = {**params, "package": item.package}
+                self.refused.append(local_code("validate-failed", named))
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         self._sound()
@@ -441,7 +517,18 @@ class DataCopy(Step):
             )
         found: dict[str, Json] = {item.kind: str(item.target) for item in self.items}
         fact: dict[str, Json] = {"data": found} if found else {"data": "none"}
-        return Verified(fact)
+        warnings = [
+            local_code(
+                "data-missing",
+                {
+                    **self._params(item),
+                    "path": str(item.source),
+                    "package": str(item.package),
+                },
+            )
+            for item in self.missing
+        ]
+        return Verified(fact, warnings=(*warnings, *self.refused))
 
 
 def _seams(body: bytes | None) -> tuple[list[str], bool] | None:

@@ -312,6 +312,16 @@ class DoctorItem:
 
 
 @dataclass(frozen=True)
+class Warned:
+    """What did not match and did not stop the run (DM-291): the step that
+    found it and its code, ``<step>:<code>``."""
+
+    stack: str
+    name: str
+    reason: Code
+
+
+@dataclass(frozen=True)
 class PlanOutcome:
     """The result of a plan, from which the verdict is built."""
 
@@ -333,6 +343,9 @@ class PlanOutcome:
     plan_steps: int | None = None
     """The steps of ``main`` the plan ran for its role (DM-250): the ``M`` of
     "step N of M" at the end of the run."""
+    warnings: tuple[Warned, ...] = ()
+    """What the steps found out of step and went on (DM-291): no colour and no
+    exit code of their own."""
 
 
 @dataclass(frozen=True)

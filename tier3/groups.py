@@ -191,6 +191,7 @@ GROUPS: tuple[tuple[str, str], ...] = (
     # its own (DM-233) -- the box it registers is no box for DM-163
     ("test_probe_DM_144_a_planted_defect_reddens_the_agent_s_checks", "n"),
     ("test_probe_DM_144_the_panel_away_in_the_middle_of_a_run", "n"),
+    ("test_probe_DM_291_a_package_out_of_step_warns_and_the_run_is_green", "n"),
     # the machine updates itself from the Panel (DM-163): a release made in the
     # run, the agent a service -- a group of its own
     ("test_probe_DM_163_self_update_from_the_panel", "p"),
@@ -224,6 +225,7 @@ LAST: tuple[str, ...] = (
     # apt may hold dpkg after it
     "test_tier3_doctor_is_empty_with_the_apt_timers_on",
     "test_probe_DM_271_only_the_paths_of_the_route_reach_the_app",
+    "test_probe_DM_291_a_package_out_of_step_warns_and_the_run_is_green",
     "test_tier3_state_of_the_box_with_its_lock_held",
     "test_tier3_a_command_plan_prints_no_secret_of_the_box",
     "test_tier3_destroy_all_wipes_the_persistent_volume",

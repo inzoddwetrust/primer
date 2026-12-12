@@ -22,13 +22,18 @@ bind of the product: ``data_copy`` of that service copies it (form D,
 ``check`` and ``validate`` read the deploy's override (``<entry>.next.yml``,
 ``build``'s). Nothing here puts it in place: ``finalize`` does, with
 ``current`` and ``.env``, at the end of a plan in which every ``validate`` its
-services needed was green (DM-89). A red ``validate`` stops the plan; the
-override of the release that runs is as it was. A candidate a red run left
-is validated again by the next: its services are not on its configuration
-until ``up`` of a green run puts them there.
+services needed was run (DM-89). A red ``validate`` is a warning, not a
+refusal (DM-291, the owner's word 11.12: a package of the passport never
+stops the run): the package is mounted all the same and the service decides
+what to do with it. A candidate a red run left is validated again by the
+next: its services are not on its configuration until ``up`` of a green run
+puts them there.
 
-``check`` refuses, before anything is run: a directory that resolves out of
-the package (a symlink of the package's repository), a package not on the box.
+``check`` refuses, before anything is run, a directory that resolves out of
+the package (a symlink of the package's repository). A section ``from`` the
+package does not have is no bind and a warning (``missing-release``); a slot
+of ``apply: build`` the passport gives no package for, not ``optional``, is a
+warning too (``package-missing``), its service built as its repository has it.
 It acts only when a service a package is mounted into is not on its
 configuration (``steps.compose.stale``: the hash ``up`` gives it now, with the
 override that names the package's release) -- another version, or no
@@ -36,8 +41,9 @@ container yet; ``up`` recreates such a service (DM-58). ``act`` runs the
 product's ``validate`` in a throwaway container of the service's new image
 (``image_key``) with the same mounts, ``<dir>`` replaced by the mount path,
 with no network and no capability (``--network none --cap-drop ALL``; the
-image of this run with ``--pull never``): red -- the plan stops before
-``up``, nothing is switched.
+image of this run with ``--pull never``): red -- a warning
+``validate-failed`` (DM-291); a command that timed out or did not start is
+red, as any command of the machine.
 
 ``apply: build`` (the owner's decision of 02.11): ``build`` copies the build
 context of the service out of the immutable release into
@@ -57,8 +63,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
 
-from pridem.events import Json
+from pridem.events import Code, Json
 from pridem.files import PathOutside, private_dir, resolve_inside
+from pridem.runner import CommandFailed
 from pridem.stacks.env import own_entry
 from pridem.stacks.passport import Package, Passport
 from pridem.stacks.schema import Product, Service
@@ -89,6 +96,7 @@ from pridem.steps.sources import (
     NEXT,
     package_dir,
     package_link,
+    package_named,
     package_release,
     switch_link,
 )
@@ -131,7 +139,6 @@ class PackagePlace:
 
 
 KEY_CODES = {
-    "package-missing": "{slot}: the passport gives no package of apply: build",
     "edition-missing": "the passport gives no edition for the build of {service}",
     "edition-unknown": "edition {edition} is not in editions",
 }
@@ -166,17 +173,15 @@ which always has an ``@``."""
 
 def build_slots(product: Product, passport: Passport) -> dict[str, Package | None]:
     """Every slot of ``apply: build`` and the passport's package of it --
-    ``None`` for an ``optional`` slot it gives none; a slot it gives none and
-    that is not optional is ``package-missing``. The one decision of
-    ``build_places``, ``image_key`` and the fact of ``packages`` (DM-101)."""
+    ``None`` for a slot it gives none: its service builds as its repository
+    has it (DM-101). A slot that is not ``optional`` and has none is no
+    refusal but a warning of ``packages`` (DM-291, the owner's word 11.12:
+    a package of the passport never stops the run). The one decision of
+    ``build_places``, ``image_key`` and the fact of ``packages``."""
     slots: dict[str, Package | None] = {}
     for slot, declared in sorted(product.packages.items()):
-        if declared.apply != "build":
-            continue
-        given = passport.packages.get(slot)
-        if given is None and not declared.optional:
-            raise StepFailed("package-missing", {"slot": slot})
-        slots[slot] = given
+        if declared.apply == "build":
+            slots[slot] = passport.packages.get(slot)
     return slots
 
 
@@ -302,10 +307,41 @@ def package_mounts(
 ) -> list[PackageMount]:
     """The binds of the instance's packages of ``apply: runtime``; of
     ``services`` alone (one entry's) when given; refused by name before
-    ``act``.
+    ``act``. A section ``from`` a package does not have is no bind -- the
+    one decision of the override (``build``) and of ``packages``; that step
+    names it in a warning (``mounts_missing``, DM-291).
 
     A package is where ``fetch_packages`` put it: ``package_dir`` of the stack,
     whatever the compose entry is called."""
+    return [
+        mount
+        for mount in _all_mounts(product, stack, passport, root, services)
+        if mount.source.is_dir()
+    ]
+
+
+def mounts_missing(
+    product: Product,
+    stack: str,
+    passport: Passport,
+    root: Path,
+    services: Collection[str] | None = None,
+) -> list[PackageMount]:
+    """The binds whose section the package does not have (DM-291)."""
+    return [
+        mount
+        for mount in _all_mounts(product, stack, passport, root, services)
+        if not mount.source.is_dir()
+    ]
+
+
+def _all_mounts(
+    product: Product,
+    stack: str,
+    passport: Passport,
+    root: Path,
+    services: Collection[str] | None,
+) -> list[PackageMount]:
     out_: list[PackageMount] = []
     for slot, declared in sorted(product.packages.items()):
         given = passport.packages.get(slot)
@@ -346,11 +382,14 @@ class Packages(Step):
         **REFUSAL_CODES,
         **NO_PASSPORT,
         **KEY_CODES,
+        "package-missing": "{slot}: the passport gives no package of apply: build",
         "validate": "validate the packages {slots}",
         "switch": "switch the packages {slots} to the commits fetched of their "
         "branches",
         "path-outside": "{slot}: mount from {from} leaves the package",
         "missing-release": "{slot}: {path} is not on the box",
+        "validate-failed": "{slot}: the product refuses the package: exit code "
+        "{exit_code}",
         "no-image": "{slot}: no image of {service} at {commit}",
     }
 
@@ -371,6 +410,9 @@ class Packages(Step):
         )
         self.fetched = fetched
         self.root = root
+        self.refused: list[Code] = []
+        """Packages the product's ``validate`` refused in this run's ``act``
+        (DM-291): mounted all the same, each a warning."""
 
     def _mounts(self, ctx: StepContext) -> tuple[list[PackageMount], dict[str, Json]]:
         passport = self.fetched.passport
@@ -386,12 +428,31 @@ class Packages(Step):
         mounts = package_mounts(
             self.product, self.compose.stack.name, passport, self.root, known
         )
-        for mount in mounts:
-            if not mount.source.is_dir():
-                raise StepFailed(
-                    "missing-release", {"slot": mount.slot, "path": str(mount.source)}
-                )
         return mounts, known
+
+    def _missing(self, ctx: StepContext) -> list[Code]:
+        """A section ``from`` a package does not have: not bound, a warning
+        ``missing-release`` (DM-291: the service decides what to do without
+        it)."""
+        passport = self.fetched.passport
+        if passport is None:
+            raise StepFailed("no-passport")
+        stack = self.compose.stack.name
+        if not mounts_missing(self.product, stack, passport, self.root):
+            return []
+        services = config(ctx, self.compose).get("services")
+        known = services if isinstance(services, dict) else {}
+        return [
+            local_code(
+                "missing-release",
+                {
+                    "slot": mount.slot,
+                    "path": str(mount.source),
+                    "package": package_named(passport.packages[mount.slot]),
+                },
+            )
+            for mount in mounts_missing(self.product, stack, passport, self.root, known)
+        ]
 
     def check(self, ctx: StepContext) -> CheckResult:
         """A package is validated when a service it is mounted into is not
@@ -416,8 +477,9 @@ class Packages(Step):
 
     def _last_entry(self) -> bool:
         """The product's last entry: its ``packages`` runs after every other
-        entry's ``validate`` was green -- a red one stops the plan before it
-        (DM-237) -- so the links of branches move here, once, and only then."""
+        entry's ``validate`` ran -- a red one is a warning (DM-291), one that
+        could not run stops the plan before it (DM-237) -- so the links of
+        branches move here, once, and only then."""
         first = own_entry(self.product)  # the plan's order: its own entry first
         rest = [name for name in self.product.stacks if name != first]
         return self.compose.entry == (rest[-1] if rest else first)
@@ -467,7 +529,8 @@ class Packages(Step):
             try:
                 self._validate(ctx)
             except StepFailed:
-                # a red validate of any entry: the links stay on the commits
+                # a validate that could not run (no image) of any entry -- a
+                # red one is a warning (DM-291): the links stay on the commits
                 # the box runs, and the waiting ones go -- a run that fetches
                 # no package (restart, doctor) never takes them for the box's
                 # (DM-237); the next update fetches the branch again
@@ -476,8 +539,9 @@ class Packages(Step):
                 raise
         if not self._last_entry():
             return
-        # every entry's validate green: a branch's fetched commit is the link's
-        # now -- a new link beside it, renamed over it, one switch (DM-237)
+        # every entry's validate ran, a red one a warning (DM-291): a branch's
+        # fetched commit is the link's now -- a new link beside it, renamed
+        # over it, one switch (DM-237)
         for link in self._waiting().values():
             waiting = releases / f"{link}{NEXT}"
             switch_link(releases, link, waiting.readlink().name)
@@ -502,28 +566,42 @@ class Packages(Step):
             image, ours = self._image(ctx, first, known)
             # the product's image has no network (protocol 4.1) and no
             # capability; one of this run is never pulled
-            out(
-                ctx,
-                [
-                    "docker",
-                    "run",
-                    "--rm",
-                    *NO_NETWORK,
-                    *THROWAWAY,
-                    *(NO_PULL if ours else ()),
-                    *labels,
-                    *binds,
-                    "--",  # the image is an operand, never an option (DM-93)
-                    image,
-                    *command,
-                ],
-                timeout=VALIDATE_TIMEOUT_S,
-            )
+            try:
+                out(
+                    ctx,
+                    [
+                        "docker",
+                        "run",
+                        "--rm",
+                        *NO_NETWORK,
+                        *THROWAWAY,
+                        *(NO_PULL if ours else ()),
+                        *labels,
+                        *binds,
+                        "--",  # the image is an operand, never an option (DM-93)
+                        image,
+                        *command,
+                    ],
+                    timeout=VALIDATE_TIMEOUT_S,
+                )
+            except CommandFailed as error:
+                # a package of the passport the product refuses: mounted all
+                # the same, the run goes on (DM-291, the owner's word 11.12)
+                passport = self.fetched.passport
+                if passport is None:  # _mounts refused it before
+                    raise RuntimeError("packages validates with a passport") from None
+                params: dict[str, Json] = {
+                    "slot": slot,
+                    "exit_code": error.code,
+                    "package": package_named(passport.packages[slot]),
+                }
+                self.refused.append(local_code("validate-failed", params))
 
     def _absent(self, ctx: StepContext) -> list[str]:
-        """The optional slots of ``apply: build`` of this entry's services the
-        passport gives no package for (DM-101): each is ``absent`` in the
-        fact. The compose of the entry is read only when there is one."""
+        """The slots of ``apply: build`` of this entry's services the passport
+        gives no package for (DM-101): each is ``absent`` in the fact, and one
+        that is not ``optional`` is a warning too (DM-291). The compose of the
+        entry is read only when there is one."""
         passport = self.fetched.passport
         if passport is None:
             raise StepFailed("no-passport")
@@ -543,6 +621,13 @@ class Packages(Step):
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         mounts, _ = self._mounts(ctx)
         found: dict[str, Json] = {mount.slot: mount.release for mount in mounts}
-        found.update(dict.fromkeys(self._absent(ctx), ABSENT))
+        absent = self._absent(ctx)
+        found.update(dict.fromkeys(absent, ABSENT))
         fact: dict[str, Json] = {"packages": found} if found else {"packages": "none"}
-        return Verified(fact)
+        warnings = [
+            local_code("package-missing", {"slot": slot})
+            for slot in absent
+            if not self.product.packages[slot].optional
+        ]
+        warnings += self._missing(ctx)
+        return Verified(fact, warnings=(*warnings, *self.refused))

@@ -402,6 +402,12 @@ def test_the_override_carries_a_services_data_on_its_app(tmp_path: Path) -> None
 def test_data_items_take_the_product_dir_and_the_package_section(
     tmp_path: Path,
 ) -> None:
+    """The product's own data and the section of a package, each by kind.
+
+    Changed by DM-291, the owner's word 11.12: a package of the passport does
+    not stop the run -- a section the package does not have is no item and
+    no bind (it is a warning). The section is put in the package's release on
+    the box, so it is there; the expectation is as it was."""
     made = _product(
         tmp_path,
         dependencies={"comms": {**COMMS_REPO, "data": {"profile": "comms-profile"}}},
@@ -424,6 +430,7 @@ def test_data_items_take_the_product_dir_and_the_package_section(
     data["packages"] = {"texts": {"repo": "git@github.com:p/t.git", "version": "1.0.0"}}
     root, fetched = box(tmp_path, data)
     assert fetched.passport is not None
+    (root / "opt" / "aivis" / "releases" / "t@1.0.0" / "comms").mkdir(parents=True)
     release = tmp_path / "rel"
     items = data_items(
         made,

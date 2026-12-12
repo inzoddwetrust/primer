@@ -44,7 +44,7 @@ from typing import ClassVar
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
-from pridem.events import Fact, Json, strings
+from pridem.events import Code, Fact, Json, strings
 from pridem.files import atomic_write
 from pridem.stacks.loader import ContractError
 from pridem.stacks.lock import Lock, LockEntry, check_lock, parse_primer_lock
@@ -262,6 +262,12 @@ def switch_link(releases: Path, link: str, target: str) -> None:
         temp.unlink()
     temp.symlink_to(target)
     os.replace(temp, releases / link)
+
+
+def package_named(package: Package) -> str:
+    """A package of the passport as a warning names it (DM-291):
+    ``<repo>@<version>`` by tag, ``<repo>@<branch>`` by branch."""
+    return f"{package.repo}@{package.version or package.branch}"
 
 
 def package_dir(root: Path, stack: str, package: Package) -> Path:
@@ -961,29 +967,41 @@ PACKAGE_CODES = {
 """The texts of ``package_contract``'s codes, for every step that gives them."""
 
 
+@dataclass(frozen=True)
+class PackageContract:
+    """What the manifest of a package says against the product's slot:
+    ``contract`` -- its version, ``None`` when it gives none; ``warning`` --
+    what does not match (DM-291), ``None`` when it does."""
+
+    contract: str | None
+    warning: Code | None
+
+
 def package_contract(
-    product: Product, slot: str, text: str | None, path: str, tag: str
-) -> str:
-    """The contract version of the package of ``slot``, read from the text of
-    its ``primer-package.yaml`` (``None`` -- there is none), inside the
-    product's range, or red (``no-manifest``, ``invalid-manifest``,
-    ``contract``). One function for ``fetch_packages`` and ``pridem check``."""
+    product: Product, slot: str, text: str | None, path: str, tag: str, package: str
+) -> PackageContract:
+    """The contract of the package of ``slot``, read from the text of its
+    ``primer-package.yaml`` (``None`` -- there is none), against the product's
+    range. A package out of step -- ``no-manifest``, ``invalid-manifest``,
+    ``contract`` -- is a warning, never a refusal (DM-291, the owner's word
+    11.12: the product, a service and a package are updated apart and in any
+    order); ``package`` names it (``package_named``). One function for
+    ``fetch_packages`` and ``pridem check``."""
+    named: dict[str, Json] = {"slot": slot, "package": package}
     if text is None:
-        raise StepFailed("no-manifest", {"slot": slot, "path": path, "tag": tag})
+        code = local_code("no-manifest", {**named, "path": path, "tag": tag})
+        return PackageContract(None, code)
     try:
         manifest = parse_primer_package(text, f"{path}@{tag}")
     except ContractError as error:
         codes = sorted({problem.code for problem in error.problems})
-        raise StepFailed(
-            "invalid-manifest",
-            {"slot": slot, "path": path, "tag": tag, "codes": _j(codes)},
-        ) from None
+        params = {**named, "path": path, "tag": tag, "codes": _j(codes)}
+        return PackageContract(None, local_code("invalid-manifest", params))
     wanted = product.packages[slot].contract
     if not SpecifierSet(wanted).contains(Version(manifest.contract)):
-        raise StepFailed(
-            "contract", {"slot": slot, "found": manifest.contract, "wanted": wanted}
-        )
-    return manifest.contract
+        params = {**named, "found": manifest.contract, "wanted": wanted}
+        return PackageContract(manifest.contract, local_code("contract", params))
+    return PackageContract(manifest.contract, None)
 
 
 class FetchPackages(_SourceStep):
@@ -997,7 +1015,7 @@ class FetchPackages(_SourceStep):
         **NOT_A_COMMIT,
         **KEY_CODES,
         "fetch": "fetch {packages}",
-        "undeclared": "the product declares no package slot {slots}",
+        "undeclared": "{slot}: the product declares no such package slot",
         "missing-tag": "{slot}: tag {tag} is not on {repo}",
         "dir-clash": "{slots} would share the release directory {release}",
         "missing-branch": "{slot}: the branch {branch} is not in {repo}",
@@ -1019,14 +1037,12 @@ class FetchPackages(_SourceStep):
         self.packages = dict(packages)
 
     def _plan(self, ctx: StepContext) -> list[tuple[str, Checkout, Target, str]]:
-        """(slot, checkout, target, manifest path) for every slot, contract checked."""
-        product = _known(self.resolved.product, "primer.yaml")
-        undeclared = sorted(set(self.packages) - set(product.packages))
-        if undeclared:
-            raise StepFailed("undeclared", {"slots": _j(undeclared)})
+        """(slot, checkout, target, manifest path) for every slot the product
+        declares; a package of a slot it does not declare is not fetched
+        (``_undeclared``, DM-291)."""
         dirs: dict[str, tuple[str, str]] = {}
         out = []
-        for slot, package in sorted(self.packages.items()):
+        for slot, package in sorted(self._declared().items()):
             found = repo(package.repo)
             head: Target | None = None
             held = self._held(ctx, package)
@@ -1076,9 +1092,23 @@ class FetchPackages(_SourceStep):
             out.append((slot, checkout, target, path))
         return out
 
+    def _declared(self) -> dict[str, Package]:
+        product = _known(self.resolved.product, "primer.yaml")
+        return {s: p for s, p in self.packages.items() if s in product.packages}
+
+    def _undeclared(self) -> list[Code]:
+        """A package of the passport for a slot the product does not declare:
+        not fetched, a warning (DM-291: the product dropped the slot first)."""
+        product = _known(self.resolved.product, "primer.yaml")
+        return [
+            local_code("undeclared", {"slot": slot, "package": package_named(given)})
+            for slot, given in sorted(self.packages.items())
+            if slot not in product.packages
+        ]
+
     def _contract(
         self, ctx: StepContext, slot: str, checkout: Checkout, target: Target, path: str
-    ) -> str:
+    ) -> PackageContract:
         product = _known(self.resolved.product, "primer.yaml")
         try:
             text = checkout.show(ctx, target.commit, path)
@@ -1091,7 +1121,7 @@ class FetchPackages(_SourceStep):
             tag = f"{given.branch}@{target.commit[:12]}"
         else:
             tag = f"v{target.ref.rsplit('@', 1)[1]}"
-        return package_contract(product, slot, text, path, tag)
+        return package_contract(product, slot, text, path, tag, package_named(given))
 
     def check(self, ctx: StepContext) -> CheckResult:
         if self.resolved.product is None:
@@ -1170,13 +1200,16 @@ class FetchPackages(_SourceStep):
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         facts: list[Json] = []
+        warnings = self._undeclared()
         for slot, checkout, target, path in self._plan(ctx):
-            contract = self._contract(ctx, slot, checkout, target, path)
-            fact = _verify_release(
-                ctx, checkout, target, {"slot": slot, "contract": contract}
-            )
-            facts.append(dict(fact))
-        return Verified({"packages": facts})
+            found = self._contract(ctx, slot, checkout, target, path)
+            said: dict[str, Json] = {"slot": slot}
+            if found.contract is not None:
+                said["contract"] = found.contract
+            facts.append(dict(_verify_release(ctx, checkout, target, said)))
+            if found.warning is not None:
+                warnings.append(found.warning)
+        return Verified({"packages": facts}, warnings=tuple(warnings))
 
 
 def source_steps(

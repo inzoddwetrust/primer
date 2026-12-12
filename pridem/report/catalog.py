@@ -82,6 +82,8 @@ ENGLISH: Catalog = {
     "@incomplete.item": "- {what} — {words}",
     "@doctor.heading": "## Doctor diff",
     "@doctor.item": "- {stack} · {name} — {words}",
+    "@warnings.heading": "## Warnings",
+    "@warnings.item": "- {stack} · {name} — {words}",
     "@rollback.passport-ref": "the passport still names {ref}: the next update "
     "brings it back — change the passport",
     "@steps.heading": "## Steps",
@@ -134,6 +136,7 @@ ENGLISH: Catalog = {
     "@end.doctor": "{head}: done in {duration}, {count} step(s) would act.",
     "@end.stopped": "{head}: stopped in {duration}.",
     "@end.left": "  - {words}",
+    "@end.warned": "  ! {words}",
     "@end.site": "Site: https://{domain}",
     "@end.versions": "Versions: {versions}",
     "@end.log": "Full log: /opt/pridem/{log_ref}",

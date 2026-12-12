@@ -15,7 +15,7 @@ import yaml
 from contract_support import example
 from plan_support import ListSink
 
-from pridem.events import PlanOutcome
+from pridem.events import Code, PlanOutcome
 from pridem.plan import Plan, StackSteps
 from pridem.report.codes import ExitCode
 from pridem.runner import FakeCall, FakeRunner, Stream, SubprocessRunner
@@ -381,6 +381,14 @@ def _package_repo(tmp: Path, contract: str) -> None:
 def test_probe_DM_10_package_is_cloned_by_tag_and_contract_checked(
     tmp_path: Path,
 ) -> None:
+    """A package of the passport is cloned at its tag and its contract read
+    against the product's range.
+
+    Changed by DM-291, the owner's word 11.12: a package of the passport does
+    not stop the run -- a contract out of range is a warning
+    ``fetch_packages:contract`` (slot, package, found, wanted), the package
+    cloned as it is and its contract in the fact. The pair: in range -- no
+    warning."""
     _package_repo(tmp_path, "2.0")  # outside >=1,<2
     remote(
         tmp_path,
@@ -400,9 +408,26 @@ def test_probe_DM_10_package_is_cloned_by_tag_and_contract_checked(
         packages={"skin": package},
     )
     outcome = run(root, steps)
-    reason = {r.name: r for r in outcome.steps}["fetch_packages"].reason
-    assert reason is not None and reason.code == "fetch_packages:contract"
-    assert not (root / "opt" / "aivis" / "releases" / "velo-look@1.4.2").exists()
+    assert outcome.code is ExitCode.OK, outcome.steps
+    said = {r.name: r for r in outcome.steps}["fetch_packages"].verify["packages"]
+    assert isinstance(said, list) and len(said) == 1 and isinstance(said[0], dict)
+    assert (said[0]["slot"], said[0]["contract"]) == ("skin", "2.0")
+    assert said[0]["release"] == "velo-look@1.4.2"
+    assert [(w.name, w.reason) for w in outcome.warnings] == [
+        (
+            "fetch_packages",
+            Code(
+                "fetch_packages:contract",
+                {
+                    "slot": "skin",
+                    "package": f"file://{tmp_path}/velo-look.git@1.4.2",
+                    "found": "2.0",
+                    "wanted": ">=1,<2",
+                },
+            ),
+        )
+    ]
+    assert (root / "opt" / "aivis" / "releases" / "velo-look@1.4.2").is_dir()
     # the pair: a package in range is cloned at v1.4.2
     tmp2 = tmp_path / "pair"
     tmp2.mkdir()
@@ -424,6 +449,7 @@ def test_probe_DM_10_package_is_cloned_by_tag_and_contract_checked(
     )
     outcome = run(root2, steps)
     assert outcome.code is ExitCode.OK, outcome.steps
+    assert outcome.warnings == ()
     fact = {r.name: r for r in outcome.steps}["fetch_packages"].verify
     packages = fact["packages"]
     assert isinstance(packages, list) and len(packages) == 1

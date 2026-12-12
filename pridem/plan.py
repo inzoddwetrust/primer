@@ -93,6 +93,7 @@ from pridem.events import (
     StepFinished,
     StepRecord,
     StepStarted,
+    Warned,
     after_failure,
     cut_ctx,
     role_skip,
@@ -290,6 +291,8 @@ class _Run:
     acted: list[str] = field(default_factory=list)
     """``<stack>/<step>`` of every step whose ``act`` began, but the quiet
     ones (DM-250: none -- nothing changed, nothing stopped)."""
+    warnings: list[Warned] = field(default_factory=list)
+    """What the green steps found out of step (DM-291), in the order they ran."""
 
 
 SINK_FAILED = Incomplete("journal", Code("write-failed"))
@@ -567,6 +570,7 @@ class Plan:
                 interrupted=state.interrupted,
                 acted=tuple(state.acted),
                 plan_steps=self._total(),
+                warnings=tuple(state.warnings),
             )
         )
 
@@ -702,10 +706,15 @@ class Plan:
                 fact = dict(verified.fact)
                 if not fact:
                     reason = NO_FACT
-                elif verified.incomplete is not None:
-                    state.incomplete.append(
-                        Incomplete(step.name, _qualified(step, verified.incomplete))
-                    )
+                else:
+                    if verified.incomplete is not None:
+                        state.incomplete.append(
+                            Incomplete(step.name, _qualified(step, verified.incomplete))
+                        )
+                    state.warnings += [
+                        Warned(stack, step.name, _qualified(step, code))
+                        for code in verified.warnings
+                    ]
                 if reason is None and phase == "main":
                     state.green.append((stack, step, check))
         except StepFailed as error:

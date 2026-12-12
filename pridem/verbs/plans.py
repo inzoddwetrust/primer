@@ -134,6 +134,7 @@ from pridem.steps.services import (
     DataItem,
     SeamsVerify,
     data_items,
+    sections_missing,
 )
 from pridem.steps.sources import (
     CheckLock,
@@ -441,6 +442,14 @@ def deploy_plan(
                     passport=passport,
                     root=root,
                 ),
+                missing=sections_missing(
+                    product,
+                    service,
+                    release_dir=release,
+                    release=fetch.target.release,
+                    passport=passport,
+                    root=root,
+                ),
                 product=product,
             )
             made += before
@@ -498,6 +507,7 @@ def deploy_plan(
         tag: str,
         commit: str,
         items: Sequence[DataItem],
+        missing: Sequence[DataItem],
         product: Product,
     ) -> tuple[list[StackSteps], list[StackSteps]]:
         """One stack per entry of a service, in two halves: up to
@@ -544,6 +554,7 @@ def deploy_plan(
                     commit=commit,
                     items=mine,
                     root=root,
+                    missing=missing if index == 0 else (),
                 ),
             ]
             before.append(StackSteps(entry, steps))

@@ -163,9 +163,10 @@ def _passport(fetched: Fetched) -> Passport:
 class SeamsCheck(Step):
     """Every seam of the box has both ends, inside the edition; the edition is
     one of the product's; the data the product gives a service is a kind the
-    service accepts, and a package slot of ``apply: runtime`` that mounts into
-    a dependency the box installs has its package in the passport unless it is
-    ``optional`` (DM-269); a co-located service has no routes. A co-located service
+    service accepts; a co-located service has no routes. A package slot of
+    ``apply: runtime`` that mounts into a dependency the box installs without
+    its package in the passport, and not ``optional``, is a warning of
+    ``verify`` (DM-269, DM-291: never a refusal). A co-located service
     the edition leaves out and the box still has (``/opt/<s>/current``) is not
     removed: the fact names it (``left``)."""
 
@@ -244,11 +245,6 @@ class SeamsCheck(Step):
         refused = unaccepted(self.product, self.services, edition, on=on)
         if refused:
             raise StepFailed("data-not-accepted", {"data": list[Json](refused)})
-        missing = slots_missing(self.product, _passport(self.fetched), edition, on=on)
-        if missing:  # the first by slot, then by mount (DM-269)
-            slot, dependency = missing[0]
-            named: dict[str, Json] = {"slot": slot, "dependency": dependency}
-            raise StepFailed("package-missing", named)
         return CheckResult(False)
 
     def _options(self, passport: Passport) -> frozenset[str]:
@@ -319,7 +315,16 @@ class SeamsCheck(Step):
             for name in self.product.dependencies
             if name not in here and (self.root / "opt" / name / "current").is_symlink()
         ]
-        return Verified({"order": list[Json](order), "left": list[Json](left)})
+        # a slot of apply: runtime into a dependency the box installs, with no
+        # package: the dependency comes up without its section -- a warning,
+        # never a refusal (DM-291; DM-269 refused it before anything acted)
+        missing = slots_missing(self.product, passport, edition, on=on)
+        warnings = [
+            local_code("package-missing", {"slot": slot, "dependency": dependency})
+            for slot, dependency in missing
+        ]
+        fact: dict[str, Json] = {"order": list[Json](order), "left": list[Json](left)}
+        return Verified(fact, warnings=tuple(warnings))
 
 
 def _put(data: dict[str, object], path: Sequence[str], value: object) -> None:

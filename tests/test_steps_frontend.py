@@ -167,7 +167,13 @@ def test_probe_DM_19_package_mount_rejects_paths_outside_release(
 
 def test_red_validate_stops_before_anything_is_switched(tmp_path: Path) -> None:
     """Changed by DM-79: the product's validate has no network and no
-    capability; the image of this run is never pulled."""
+    capability; the image of this run is never pulled.
+
+    Changed by DM-291, the owner's word 11.12: a package of the passport does
+    not stop the run -- the product's red ``validate`` of it is a warning
+    ``packages:validate-failed`` (slot, exit code, package), the step green and
+    ``verify`` reads the mounts back. Nothing is switched still: the override goes in
+    place in ``finalize``."""
     stack = made(tmp_path, skin_product("css"))
     root, fetched, package = skin_box(tmp_path)
     cs = ComposeStack(stack, ENTRY, root / "release", REF, SHA, root, staged=True)
@@ -213,11 +219,23 @@ def test_red_validate_stops_before_anything_is_switched(tmp_path: Path) -> None:
     )
     later = config_call(root, stack)
     with FakeRunner(
-        later, *hash_calls(cs, running={}), later, image, validate
+        later, *hash_calls(cs, running={}), later, image, validate, later
     ) as runner:
         outcome = run([packages(root, fetched, stack)], runner)
-    assert outcome.steps[0].reason is not None
-    assert outcome.steps[0].reason.code == "command-failed"
+    assert outcome.code is ExitCode.OK, outcome.steps
+    assert [(w.name, w.reason) for w in outcome.warnings] == [
+        (
+            "packages",
+            Code(
+                "packages:validate-failed",
+                {
+                    "slot": "skin",
+                    "exit_code": 3,
+                    "package": "git@github.com:partner/velo-look.git@1.4.2",
+                },
+            ),
+        )
+    ]
     assert cs.override.exists() is False  # nothing switched
 
 
@@ -231,7 +249,12 @@ def test_an_image_named_in_compose_is_used_only_without_build(
     that image.
 
     Changed by DM-79: that image is a registry's, so its validate has no
-    network and no capability but no ``--pull never`` -- no step pulls it."""
+    network and no capability but no ``--pull never`` -- no step pulls it.
+
+    Changed by DM-291, the owner's word 11.12: a package of the passport does
+    not stop the run -- the product's red ``validate`` of it is a warning
+    ``packages:validate-failed`` (slot, exit code, package), the step green and
+    ``verify`` reads the mounts back."""
     stack = made(tmp_path, skin_product("css"))
     root, fetched, package = skin_box(tmp_path)
     cs = ComposeStack(stack, ENTRY, root / "release", REF, SHA, root, staged=True)
@@ -272,18 +295,20 @@ def test_an_image_named_in_compose_is_used_only_without_build(
             "--",
             *("front:1", "validate-skin", "/srv/skin"),
         )
-        calls += [FakeCall(validate, code=3)]
+        calls += [FakeCall(validate, code=3), config]  # verify reads back
     with FakeRunner(*calls) as runner:
         outcome = run([packages(root, fetched, stack)], runner)
     reason = outcome.steps[0].reason
-    assert reason is not None
     if build:
         assert reason == Code(
             "packages:no-image",
             {"slot": "skin", "service": "frontend", "commit": SHA},
         )
-    else:  # the named image reached validate (which says no here)
-        assert reason.code == "command-failed"
+    else:  # the named image reached validate (which says no here): a warning
+        assert reason is None, outcome.steps
+        [warned] = outcome.warnings
+        assert warned.reason.code == "packages:validate-failed"
+        assert warned.reason.params["exit_code"] == 3
 
 
 def test_build_refuses_a_package_for_a_service_the_compose_lacks(
@@ -342,7 +367,12 @@ def test_build_refuses_a_package_for_a_service_the_compose_lacks(
 def test_a_dependency_mount_is_not_a_bind_of_the_product(tmp_path: Path) -> None:
     """The section of a package a service takes is copied by that service's
     ``data_copy`` (form D, DM-46), not mounted into the product: replaces the
-    test that ``package_mounts`` refused it -- false since DM-46."""
+    test that ``package_mounts`` refused it -- false since DM-46.
+
+    Changed by DM-291, the owner's word 11.12: a package of the passport does
+    not stop the run -- a section the package does not have is no item and
+    no bind (it is a warning). The section is put in the package's release on
+    the box, so it is there; the expectation is as it was."""
     data = skin_product()
     data["dependencies"] = {
         "comms": {"repo": "git@github.com:a/comms.git", "version": ">=3,<4"}
@@ -368,6 +398,7 @@ def test_a_dependency_mount_is_not_a_bind_of_the_product(tmp_path: Path) -> None
         },
     )
     assert fetched.passport is not None
+    (root / "opt" / ENTRY / "releases" / "t@1.0.0" / "ui").mkdir(parents=True)
     mounts = package_mounts(stack, ENTRY, fetched.passport, root)
     assert [(m.service, m.path) for m in mounts] == [("frontend", "/srv/texts")]
 
@@ -591,7 +622,12 @@ def test_packages_validate_the_deploys_override_and_put_nothing_in_place(
 
     Changed by DM-89 (was ``…_goes_in_place_only_after_a_green_validate``):
     the override goes in place in ``finalize`` with ``current`` and
-    ``.env``, never in ``packages``."""
+    ``.env``, never in ``packages``.
+
+    Changed by DM-291, the owner's word 11.12: a package of the passport does
+    not stop the run -- the product's red ``validate`` of it is a warning
+    ``packages:validate-failed`` (slot, exit code, package), the step green and
+    ``verify`` reads the mounts back."""
     stack = made(tmp_path, skin_product("css"))
     root, fetched, package = skin_box(tmp_path)
     cs = ComposeStack(stack, ENTRY, root / "release", REF, SHA, root, staged=True)
@@ -615,19 +651,16 @@ def test_packages_validate_the_deploys_override_and_put_nothing_in_place(
         later,
         _image(),
         _validate(package, 0 if green else 3),
+        later,  # verify reads the mounts back, red or green
     ]
-    if green:
-        script += [later]  # verify reads the mounts back
     with FakeRunner(*script) as runner:
         outcome = run([step], runner)
     assert running.override.read_text() == "old\n"
     assert cs.override.read_text() == "new\n"
-    if green:
-        assert outcome.code is ExitCode.OK, outcome.steps
-        assert "override" not in outcome.steps[0].verify
-    else:
-        assert outcome.steps[0].reason is not None
-        assert outcome.steps[0].reason.code == "command-failed"
+    assert outcome.code is ExitCode.OK, outcome.steps
+    assert "override" not in outcome.steps[0].verify
+    codes = [warned.reason.code for warned in outcome.warnings]
+    assert codes == ([] if green else ["packages:validate-failed"])
 
 
 def test_a_candidate_a_red_run_left_is_validated_again(tmp_path: Path) -> None:

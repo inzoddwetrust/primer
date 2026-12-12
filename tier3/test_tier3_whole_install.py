@@ -1424,7 +1424,12 @@ def test_probe_DM_58_skin_version_switch_needs_no_rebuild(
     -> back: the running frontend keeps its image and shows the other color;
     ``doctor`` is empty; a skin ``validate-skin`` refuses is red and the look
     stays. The texts by language: ``ru`` of the package gives the title alone,
-    the page takes the rest from its built-in ``ru``."""
+    the page takes the rest from its built-in ``ru``.
+
+    Changed by DM-291, the owner's word 11.12: a package of the passport does
+    not stop the run -- the skin ``validate-skin`` refuses is a warning
+    ``packages:validate-failed`` of a green run, the skin mounted (its css is
+    the blue of ``v1.0.0``); the frontend keeps its image and the texts."""
     assert (OPT / "current").is_symlink(), "the whole install runs first"
     _run(
         ["git", "--git-dir", str(mirror), "update-ref", "refs/heads/main", BLANK_COMMIT]
@@ -1470,12 +1475,13 @@ def test_probe_DM_58_skin_version_switch_needs_no_rebuild(
     assert _service_image("frontend") == image
     assert _doctor(passport(12, skin, "1.0.0"))[:2] == ([], [])
 
-    # a skin validate-skin refuses: red at packages, the look stays
+    # a skin validate-skin refuses: a warning of packages, the run green
     broken = _broken_skin(tmp_path, skin)
     bad, printed = deploy(passport(13, broken, "1.2.0"))
-    assert bad.result != "green", printed
-    [red] = [s for s in bad.steps if s.status == "failed"]
-    assert (red.stack, red.name) == (STACK, "packages"), bad.steps
+    assert bad.result == "green", printed
+    [warned] = bad.report.warnings or []
+    assert (warned.stack, warned.name) == (STACK, "packages"), warned
+    assert warned.code == "packages:validate-failed", warned
     css = _body("/skin.css", FRONTEND)
     assert BLUE in css and GREEN not in css, css
     assert _service_image("frontend") == image
@@ -7475,3 +7481,83 @@ def test_probe_DM_163_self_update_from_the_panel() -> None:
     assert _stdout([PRIDEM, "version"]) == [f"pridem {new}"]
     assert Path("/opt/pridem/current").resolve() == Path("/opt/pridem/versions", tag)
     assert handler.versions[0] == before and handler.versions[-1] == new
+
+
+# --- DM-291: a package of the passport never stops the run --------------------
+
+DM291_TEXTS = "      - { service: frontend, path: /srv/texts }\n"
+DM291_TEXTS_FROM = "      - { service: frontend, from: absent, path: /srv/texts }\n"
+"""The copy's texts take a section ``absent/`` the texts package does not have."""
+
+
+def _skin_out_of_step(tmp: Path, skin: Path) -> Path:
+    """``v2.0.0`` of the skin, here only: the contract ``2.0`` -- outside the
+    blank's ``>=1,<2`` -- and the logo of ``v1.0.0`` with a script, which
+    ``validate-skin`` refuses."""
+    work = tmp / "skin-291"
+    _run(["git", "clone", "-q", str(skin), str(work)], env=GIT_ENV)
+    _git("-C", str(work), "checkout", "-q", "-B", "dm291", "v1.0.0")
+    (work / "primer-package.yaml").write_text('schema: 1\ncontract: "2.0"\n')
+    logo = work / "assets" / "logo.svg"
+    logo.write_text(logo.read_text(encoding="utf-8") + "<script>x()</script>\n")
+    _git("-C", str(work), "commit", "-q", "-am", "out of step with the blank")
+    _git("-C", str(work), "tag", "v2.0.0")
+    bare = tmp / "dm291" / "primer-blank-skin.git"
+    _run(["git", "clone", "-q", "--bare", str(work), str(bare)], env=GIT_ENV)
+    return bare
+
+
+def test_probe_DM_291_a_package_out_of_step_warns_and_the_run_is_green(
+    tmp_path: Path, mirror: Path, published: dict[str, Path]
+) -> None:
+    """DM-291: the pair first -- the blank with its published skin and texts:
+    green, no warning. Then a copy of the blank whose texts take a section the
+    package lacks, and a skin out of the slot's range that ``validate-skin``
+    refuses: green all the same, three warnings -- ``fetch_packages:contract``
+    of the skin, ``packages:validate-failed`` of the skin, and
+    ``packages:missing-release`` of the texts -- each naming its slot and its
+    package. Measured first and printed (par0 14.3)."""
+    assert (OPT / "current").is_symlink(), "the group's install runs first"
+    _run(
+        ["git", "--git-dir", str(mirror), "update-ref", "refs/heads/main", BLANK_COMMIT]
+    )
+    skin, texts = published["primer-blank-skin"], published["primer-blank-texts"]
+
+    def passport(version: int, skin_repo: Path, tag: str) -> Path:
+        packages = {
+            "skin": {"repo": f"file://{skin_repo}", "version": tag},
+            "texts": {"repo": f"file://{texts}", "version": "1.0.0"},
+        }
+        return _passport(tmp_path, version=version, packages=packages)
+
+    pair, printed = _install(passport(291, skin, "1.0.0"), "update")
+    print("DM-291 measure: the pair", pair.result, pair.report.warnings)
+    assert pair.result == "green", printed
+    assert pair.report.warnings is None, pair.report.warnings
+
+    copy = _copy_of_blank(tmp_path, mirror, "dm291")
+    _replace_once(copy / "primer.yaml", DM291_TEXTS, DM291_TEXTS_FROM)
+    _push(copy, mirror, "DM-291: the texts take a section the package lacks")
+    bad = _skin_out_of_step(tmp_path, skin)
+    run, printed = _install(passport(292, bad, "2.0.0"), "update")
+    found = [w.model_dump() for w in run.report.warnings or []]
+    print("DM-291 measure:", run.result, run.exit_code, json.dumps(found))
+    assert (run.result, run.exit_code) == ("green", 0), printed
+    by_code = {(w["name"], w["code"]): w for w in found}
+    assert sorted(by_code) == [
+        ("fetch_packages", "fetch_packages:contract"),
+        ("packages", "packages:missing-release"),
+        ("packages", "packages:validate-failed"),
+    ], found
+    contract = by_code[("fetch_packages", "fetch_packages:contract")]
+    assert (contract["slot"], contract["found"], contract["wanted"]) == (
+        "skin",
+        "2.0",
+        ">=1,<2",
+    ), contract
+    assert contract["package"] == f"file://{bad}@2.0.0", contract
+    refused = by_code[("packages", "packages:validate-failed")]
+    assert refused["slot"] == "skin" and refused["exit_code"] != 0, refused
+    lacking = by_code[("packages", "packages:missing-release")]
+    assert lacking["slot"] == "texts", lacking
+    assert lacking["package"] == f"file://{texts}@1.0.0", lacking

@@ -82,6 +82,7 @@ from pridem.events import (
     Secrets,
     StepFinished,
     StepRecord,
+    Warned,
     after_failure,
     said,
 )
@@ -193,6 +194,9 @@ class Checked:
     stack: Stack | None = None
     steps: list[StepRecord] = field(default_factory=list)
     incomplete: list[Incomplete] = field(default_factory=list)
+    warnings: list[Warned] = field(default_factory=list)
+    """What a check found out of step and went on with (DM-291): a package
+    given by ``--packages`` that does not match the product."""
 
 
 def _record(stack: str, name: str, order: int, run: Callable[[], Fact]) -> StepRecord:
@@ -578,10 +582,15 @@ def _packages(checked: Checked, stack: Stack) -> None:
             for slot, directory in sorted(checked.given.items()):
                 manifest = directory / PACKAGE_FILE
                 text = _manifest(slot, manifest)
-                contract = package_contract(
-                    stack, slot, text, PACKAGE_FILE, str(directory)
-                )
-                found.append({"slot": slot, "contract": contract})
+                where = str(directory)
+                got = package_contract(stack, slot, text, PACKAGE_FILE, where, where)
+                entry: dict[str, Json] = {"slot": slot}
+                if got.contract is not None:
+                    entry["contract"] = got.contract
+                found.append(entry)
+                if got.warning is not None:  # a warning, never a refusal (DM-291)
+                    reason = Code(f"packages:{got.warning.code}", got.warning.params)
+                    checked.warnings.append(Warned(stack.name, "packages", reason))
         return {"slots": found}
 
     if slots and not checked.given:
@@ -674,7 +683,11 @@ def _run(args: Strict, ctx: Context) -> int:
     composition = {"pridem": __version__}
     verdict = build_verdict(
         PlanOutcome(
-            "check", code, tuple(checked.steps), incomplete=tuple(checked.incomplete)
+            "check",
+            code,
+            tuple(checked.steps),
+            incomplete=tuple(checked.incomplete),
+            warnings=tuple(checked.warnings),
         ),
         run_id=f"{started:%Y-%m-%dT%H:%M:%SZ}-{token.token_hex(2)}",
         verb="check",

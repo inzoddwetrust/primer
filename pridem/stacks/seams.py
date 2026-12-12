@@ -23,9 +23,10 @@ predicate, for ``half_seams`` here and for the edges of ``seams_verify``.
 refused before its first ``act`` (``seams_check``), and so is one whose data
 for a service (form D, ``given_kinds``) the service does not accept
 (``unaccepted``) or whose co-located service declares routes
-(``routes_on_co_located``), or whose package slot of ``apply: runtime``
-mounts into a dependency the box installs and the passport gives no package
-for it (``slots_missing``, DM-269).
+(``routes_on_co_located``). A package slot of ``apply: runtime`` that mounts
+into a dependency the box installs, with no package in the passport
+(``slots_missing``, DM-269), is a warning of ``seams_check``, never a refusal
+(DM-291).
 """
 
 import hashlib
@@ -134,11 +135,11 @@ def slots_missing(
 ) -> list[tuple[str, str]]:
     """``(slot, dependency)`` of every slot of ``apply: runtime`` that is not
     ``optional``, mounts into a dependency the box installs and has no
-    package in the passport (DM-269): the dependency would come up without
-    its section. Slots by name, the dependencies of a slot in its mounts'
-    order. A dependency the box does not install needs nothing; a slot of
-    ``apply: build`` has no mount (rule 10) and its own ``package-missing``
-    (``steps.packages.build_slots``)."""
+    package in the passport (DM-269): the dependency comes up without its
+    section -- a warning of ``seams_check`` (DM-291). Slots by name, the
+    dependencies of a slot in its mounts' order. A dependency the box does not
+    install needs nothing; a slot of ``apply: build`` has no mount (rule 10)
+    and its own warning (``packages``)."""
     here = set(installed(product, edition, on=on))
     out: list[tuple[str, str]] = []
     for slot, declared in sorted(product.packages.items()):

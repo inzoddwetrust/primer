@@ -82,10 +82,17 @@ def test_probe_DM_101_optional_build_slot_without_a_package(tmp_path: Path) -> N
     a context with no copy of a package -- the repository's own
     ``public/skin`` -- with the key ``skin: absent`` and the edition; ``up``
     finds the image by that key; the fact of ``packages`` is ``skin: absent``.
-    The pair: the same passport without ``optional`` -- ``package-missing``.
+    The pair: the same passport without ``optional`` -- the same fact and a
+    warning ``package-missing`` of ``packages``; with ``optional`` none.
 
     Changed by DM-182, on the dispatcher's word 24.11: the compose check reads the
-    executable form -- its calls are in the scenario."""
+    executable form -- its calls are in the scenario.
+
+    Changed by DM-291, the owner's word 11.12: a package of the passport does
+    not stop the run. A slot of ``apply: build`` with no package and no
+    ``optional`` builds as its repository has it, as an optional one does
+    (``build_slots``): the pair was ``build:package-missing``, now it is the
+    warning of ``packages`` -- the only difference ``optional`` makes."""
     stack = optional()
     root, fetched = skin_box(tmp_path, version=None)
     cs = compose(root, stack)
@@ -118,13 +125,14 @@ def test_probe_DM_101_optional_build_slot_without_a_package(tmp_path: Path) -> N
         ctx = StepContext(runner, "install", "test", ENTRY, _drop)
         fact = _packages(root, stack, fetched).verify(ctx, None)  # type: ignore[arg-type]
     assert fact.fact == {"packages": {"skin": "absent"}}
-    # the pair: no optional, no package
+    assert fact.warnings == ()
+    # the pair: no optional, no package -- the same fact and a warning
     strict = made(product_data())
-    # DM-182: the check of the executable representation reads before refusing
-    script = [config_call(cs, raw=True), config_call(cs), *executable_calls(cs)]
-    with FakeRunner(*script) as runner:
-        refused = run([build(root, strict, fetched)], runner)
-    assert refused.steps[0].reason == Code("build:package-missing", {"slot": "skin"})
+    with FakeRunner(config_call(cs)) as runner:
+        ctx = StepContext(runner, "install", "test", ENTRY, _drop)
+        warned = _packages(root, strict, fetched).verify(ctx, None)  # type: ignore[arg-type]
+    assert warned.fact == {"packages": {"skin": "absent"}}
+    assert warned.warnings == (Code("package-missing", {"slot": "skin"}),)
 
 
 def test_a_package_and_no_package_are_two_images_of_one_commit(tmp_path: Path) -> None:
@@ -205,8 +213,13 @@ def test_build_places_and_the_key_decide_alike(
     tmp_path: Path, version: str | None, is_optional: bool
 ) -> None:
     """One decision (``build_slots``): ``build_places`` and ``image_key``
-    refuse together, take a package together, or both see none -- a place
-    exactly when the key names a package."""
+    take a package together, or both see none -- a place exactly when the key
+    names a package.
+
+    Changed by DM-291, the owner's word 11.12: a package of the passport does
+    not stop the run. A slot with no package and no ``optional`` was refused
+    by all three together; now all three see none, as for an optional one
+    (the warning is ``packages``'s)."""
     stack = optional() if is_optional else made(product_data())
     root, fetched = skin_box(tmp_path, version=version)
     passport = fetched.passport
@@ -221,10 +234,6 @@ def test_build_places_and_the_key_decide_alike(
             outcomes.append(decide())
         except StepFailed as refused:
             outcomes.append(refused.reason)
-    if version is None and not is_optional:
-        refusal = Code("package-missing", {"slot": "skin"})
-        assert outcomes == [refusal, refusal, refusal]
-        return
     slots, places, key = outcomes
     assert (
         isinstance(slots, dict) and isinstance(places, list) and isinstance(key, dict)

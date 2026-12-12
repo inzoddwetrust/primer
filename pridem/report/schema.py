@@ -485,6 +485,21 @@ class DoctorDiff(StepCode):
         return self
 
 
+class StepWarning(StepCode):
+    """What a step found out of step and went on with (DM-291): ``name`` is
+    the step of ``code`` -- the code it refused with before, the same text in
+    the catalog. A warning gives the run no colour and no exit code."""
+
+    stack: Text
+    name: Text
+
+    @model_validator(mode="after")
+    def _name_is_the_step(self) -> Self:
+        if self.name != self.step:
+            raise ValueError(f"a warning's code is its step's: {self.name}")
+        return self
+
+
 class DnsCheck(Strict):
     domain: Text
     resolves_to: list[Text]
@@ -501,6 +516,17 @@ class Report(Strict):
     should. Absent -- a verdict of a machine before it."""
     doctor_diff: list[DoctorDiff] | None = Field(default=None, exclude_if=_is_none)
     dns: list[DnsCheck] | None = Field(default=None, exclude_if=_is_none)
+    warnings: list[StepWarning] | None = Field(default=None, exclude_if=_is_none)
+    """DM-291: ``{stack, name, code, ...}`` of what the steps found out of step
+    and went on with -- a package of the passport that does not match the
+    product or a service. Absent -- none, or a verdict of a machine before
+    it; never an empty list."""
+
+    @model_validator(mode="after")
+    def _warnings_not_empty(self) -> Self:
+        if self.warnings == []:
+            raise ValueError("warnings, when present, are not empty (omit the key)")
+        return self
 
 
 class Junit(Strict):
@@ -636,9 +662,13 @@ def build_verdict(
     ]
     keys += [catalog_key(item.reason.code, item.what) for item in outcome.incomplete]
     keys += [item.reason.code for item in outcome.doctor_diff]
+    keys += [item.reason.code for item in outcome.warnings]
     for item in outcome.doctor_diff:
         if {"stack", "name"} & set(item.reason.params):
             raise ValueError(f"{item.reason.code}: stack and name are a doctor entry's")
+    for warned in outcome.warnings:
+        if {"stack", "name"} & set(warned.reason.params):
+            raise ValueError(f"{warned.reason.code}: stack and name are a warning's")
     absent = missing(catalog, keys)
     if absent:
         raise ValueError(f"no text in the catalog for codes {absent} (rule 6)")
@@ -665,6 +695,11 @@ def build_verdict(
         dns = [entry for entry in found if isinstance(entry, dict)] or None
     if dns is not None:
         report["dns"] = [dict(item) for item in dns]
+    if outcome.warnings:  # no key when there is nothing to say (DM-291)
+        report["warnings"] = [
+            {"stack": item.stack, "name": item.name, **item.reason.as_json()}
+            for item in outcome.warnings
+        ]
     raw: dict[str, Json] = {
         "schema": 1,
         "run_id": run_id,

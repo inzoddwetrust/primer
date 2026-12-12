@@ -32,7 +32,7 @@ from pydantic import BaseModel
 from pridem.events import Json, LogLine, Secrets
 from pridem.report.catalog import ENGLISH, Catalog, say, text
 from pridem.report.codes import SKIPPED_AFTER
-from pridem.report.schema import DoctorDiff, Failure, Step, Verdict
+from pridem.report.schema import DoctorDiff, Failure, Step, StepWarning, Verdict
 from pridem.runner import TAIL_LINES
 
 LINE_LIMIT = 200
@@ -164,6 +164,8 @@ def closing(verdict: Verdict, catalog: Catalog = ENGLISH) -> list[str]:
         lines.append(say(catalog, key, head=head, duration=spent))
     for item in verdict.report.incomplete:
         lines.append(say(catalog, "@end.left", words=_short(words(catalog, item))))
+    for warned in verdict.report.warnings or []:  # in plain sight (DM-291)
+        lines.append(say(catalog, "@end.warned", words=_short(words(catalog, warned))))
     if verdict.result != "red":
         for domain in sorted({check.domain for check in verdict.report.dns or []}):
             lines.append(say(catalog, "@end.site", domain=domain))
@@ -214,7 +216,7 @@ def _block(lines: Sequence[str], llm: bool, catalog: Catalog) -> list[str]:
 def words(catalog: Catalog, item: BaseModel) -> str:
     """The words for a reason, an incomplete entry or a doctor entry."""
     params = item.model_dump()
-    if isinstance(item, DoctorDiff):  # where it is, not what it says
+    if isinstance(item, DoctorDiff | StepWarning):  # where it is, not what it says
         del params["stack"], params["name"]
     code = str(params.pop("code"))
     what = params.pop("what", None)  # never a parameter: the name is taken
@@ -394,6 +396,19 @@ def _report(
                 words=words(catalog, item),
             )
             for item in verdict.report.doctor_diff
+        ]
+        out.append("")
+    if verdict.report.warnings:  # DM-291: out of step, the run went on
+        out += [say(catalog, "@warnings.heading"), ""]
+        out += [
+            say(
+                catalog,
+                "@warnings.item",
+                stack=item.stack,
+                name=item.name,
+                words=words(catalog, item),
+            )
+            for item in verdict.report.warnings
         ]
         out.append("")
     out += _ladder(verdict, llm, catalog)

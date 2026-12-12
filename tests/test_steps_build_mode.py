@@ -62,6 +62,7 @@ from pridem.steps.packages import (
     write_context,
 )
 from pridem.steps.passport import Fetched
+from pridem.steps.sources import package_dir
 from pridem.steps.tests import TestReport, Tests
 from pridem.steps.up import Up
 
@@ -510,7 +511,6 @@ def test_without_editions_no_edition_goes_to_the_build(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("version", "edition", "code"),
     [
-        (None, "full", Code("build:package-missing", {"slot": "skin"})),
         ("1.4.2", None, Code("build:edition-missing", {"service": "frontend"})),
         ("1.4.2", "gold", Code("build:edition-unknown", {"edition": "gold"})),
     ],
@@ -519,7 +519,13 @@ def test_the_build_needs_the_package_and_an_edition_of_editions(
     tmp_path: Path, version: str | None, edition: str | None, code: Code
 ) -> None:
     """Changed by DM-182: the compose check reads the executable form -- its
-    calls are in the scenario."""
+    calls are in the scenario.
+
+    Changed by DM-291, the owner's word 11.12: a package of the passport does
+    not stop the run. The case of no package (``build:package-missing``)
+    is gone: such a slot builds as its repository has it
+    (``tests/test_steps_optional_slot.py``, the probe of DM-101, and
+    ``tests/test_probe_DM_291.py``)."""
     stack = made(product_data())
     root, fetched = skin_box(tmp_path, version=version, edition=edition)
     cs = compose(root, stack)
@@ -901,11 +907,18 @@ def test_a_runtime_package_is_bound_by_the_stack_its_service_is_in(
     tmp_path: Path,
 ) -> None:
     """``apply: runtime`` in ``velo``'s frontend: ``velo-storage`` binds
-    nothing of it, ``velo`` binds it (the pair)."""
+    nothing of it, ``velo`` binds it (the pair).
+
+    Changed by DM-291, the owner's word 11.12: a package of the passport does
+    not stop the run -- a section the package does not have is no bind
+    (``mounts_missing`` names it). The package is put where this stack's
+    ``fetch_packages`` puts it, so the bind is there; the expectation is as
+    it was."""
     stack = made(velo_runtime())
     root, fetched = skin_box(tmp_path)
     passport = fetched.passport
     assert passport is not None
+    package_dir(root, "velo", passport.packages["skin"]).mkdir(parents=True)
     storage = package_mounts(stack, "velo", passport, root, {"storage"})
     assert storage == []
     velo = package_mounts(stack, "velo", passport, root, {"app", "frontend"})

@@ -80,10 +80,14 @@ class CheckResult:
 
 @dataclass(frozen=True)
 class Verified:
-    """The fact ``verify`` read back, and what was left undone, if anything."""
+    """The fact ``verify`` read back, and what was left undone, if anything;
+    ``warnings`` -- what did not match and did not stop the run (DM-291: a
+    package of the passport out of step with the product or a service), each
+    the code the step refused with before, in its own ``codes``."""
 
     fact: Fact
     incomplete: Code | None = None
+    warnings: tuple[Code, ...] = ()
 
 
 class StepFailed(Exception):

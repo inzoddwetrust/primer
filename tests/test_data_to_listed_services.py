@@ -238,11 +238,18 @@ def test_a_package_slot_goes_to_its_list_too(tmp_path: Path) -> None:
 
     Changed by DM-269: the slot mounts into a dependency alone, so it has no
     ``validate`` (rule 10: the dependency checks it by ``accepts``) -- taken
-    off the input; the expectation is as it was."""
+    off the input; the expectation is as it was.
+
+    Changed by DM-291, the owner's word 11.12: a package of the passport does
+    not stop the run -- a section the package does not have is no item
+    (``sections_missing`` names it in a warning). The section is put in the
+    package's release on the box, so the item is there; the expectation is
+    as it was."""
     from env_support import COMMS_REPO, box, passport_data
     from test_steps_services import _product
 
     from pridem.steps.services import data_items
+    from pridem.steps.sources import package_dir
 
     made = _product(
         tmp_path,
@@ -260,6 +267,8 @@ def test_a_package_slot_goes_to_its_list_too(tmp_path: Path) -> None:
     data["packages"] = {"texts": {"repo": "git@github.com:p/t.git", "version": "1.0.0"}}
     root, fetched = box(tmp_path, data)
     assert fetched.passport is not None
+    package = fetched.passport.packages["texts"]
+    (package_dir(root, made.name, package) / "comms").mkdir(parents=True)
     items = data_items(
         made,
         comms,
