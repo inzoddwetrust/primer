@@ -19,6 +19,7 @@ from pridem.events import Code
 from pridem.stacks.passport import PASSPORT, Package
 from pridem.stacks.schema import PRIMER_YAML, Product
 from pridem.steps import packages as packages_step
+from pridem.steps import sources as sources_step
 from pridem.steps.base import StepContext, StepFailed
 from pridem.steps.packages import PackageMount, Packages
 from pridem.steps.passport import Fetched
@@ -199,3 +200,96 @@ def test_the_passport_of_a_branch_by_role() -> None:
     data["server"]["role"] = "test"  # type: ignore[index]
     data["product"]["ref"] = "main"  # type: ignore[index]
     assert rule_problems(PASSPORT.validate_python(data)) == []
+
+
+# --- DM-237 FIX: one link, two slots ----------------------------------------------
+
+OTHER_OLD, OTHER_NEW = "velo-texts@aaaaaaaaaaaa", "velo-texts@bbbbbbbbbbbb"
+
+
+def _shared(tmp: Path, other_repo: str | None) -> tuple[Fetched, list[Package]]:
+    """``skin`` and ``texts`` by branch: of one package (``other_repo`` --
+    ``None``), each by its ``subpath``, or of two."""
+    data = passport_example()
+    brand = "git@github.com:o/velo-brand.git"
+    data["packages"] = {
+        "skin": {"repo": brand, "branch": "main", "subpath": "skin"},
+        "texts": {"repo": other_repo or brand, "branch": "main", "subpath": "texts"},
+    }
+    passport = PASSPORT.validate_python(data)
+    given = passport.packages
+    return Fetched(passport=passport), [given["skin"], given["texts"]]
+
+
+def _counted(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """Every switch of a link ``packages`` makes: ``(link, target)``."""
+    switched: list[tuple[str, str]] = []
+    real = sources_step.switch_link
+
+    def switch(releases: Path, link: str, target: str) -> None:
+        switched.append((link, target))
+        real(releases, link, target)
+
+    monkeypatch.setattr(packages_step, "switch_link", switch)
+    return switched
+
+
+def test_probe_DM_237_fix_two_slots_of_one_package_switch_its_link_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``skin`` and ``texts`` of one package by one branch -- one link: the
+    last entry switches it once and drops its ``.next`` once (the second slot
+    read the dropped ``.next`` before the fix: ``FileNotFoundError``); the
+    check names both slots. The pair: two packages by branch -- two links,
+    each switched once."""
+    fetched, (skin, texts) = _shared(tmp_path, None)
+    assert package_link(skin) == package_link(texts)
+    releases = _box(tmp_path, skin)
+    link = package_link(skin)
+    _stand_in(monkeypatch, set(), [])
+    switched = _counted(monkeypatch)
+    _run(_step(tmp_path, "aivis", fetched))
+    last = _step(tmp_path, "storage", fetched)
+    monkeypatch.setattr(Packages, "_mounts", lambda self, ctx: ([], {}))
+    check = last.check(_ctx())
+    assert check.would == Code("switch", {"slots": ["skin", "texts"]})
+    last.act(_ctx(), check)
+    assert switched == [(link, NEW)]
+    assert os.readlink(releases / link) == NEW
+    assert not (releases / f"{link}{NEXT}").is_symlink()
+    # the pair: two packages by branch, two links
+    two = tmp_path / "two"
+    fetched, (skin, texts) = _shared(two, "git@github.com:o/velo-texts.git")
+    assert package_link(skin) != package_link(texts)
+    releases = _box(two, skin)
+    (releases / OTHER_OLD).mkdir()
+    (releases / OTHER_NEW).mkdir()
+    (releases / package_link(texts)).symlink_to(OTHER_OLD)
+    (releases / f"{package_link(texts)}{NEXT}").symlink_to(OTHER_NEW)
+    switched.clear()
+    last = _step(two, "storage", fetched)
+    last.act(_ctx(), last.check(_ctx()))
+    assert sorted(switched) == sorted(
+        [(package_link(skin), NEW), (package_link(texts), OTHER_NEW)]
+    )
+    for given, target in ((skin, NEW), (texts, OTHER_NEW)):
+        assert os.readlink(releases / package_link(given)) == target
+        assert not (releases / f"{package_link(given)}{NEXT}").is_symlink()
+
+
+def test_a_validate_that_could_not_run_drops_a_shared_waiting_link_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The last entry's ``validate`` could not run: the one ``.next`` of the
+    link two slots share is dropped once -- no ``FileNotFoundError`` in place
+    of the step's own reason -- and the link stays on the commit the box
+    runs."""
+    fetched, (skin, _) = _shared(tmp_path, None)
+    releases = _box(tmp_path, skin)
+    link = package_link(skin)
+    _stand_in(monkeypatch, {"storage"}, [])
+    with pytest.raises(StepFailed) as caught:
+        _run(_step(tmp_path, "storage", fetched))
+    assert caught.value.reason.code == "validate-failed"
+    assert os.readlink(releases / link) == OLD
+    assert not (releases / f"{link}{NEXT}").is_symlink()

@@ -91,6 +91,7 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("test_tier3_the_new_health_of_the_blank_and_its_service", "b"),
     ("test_probe_DM_64_product_reaches_only_its_egress_hosts", "b"),
     ("test_tier3_both_slots_from_one_brand_package_by_subpath", "b"),
+    ("test_probe_DM_237_fix_one_brand_by_branch_on_two_slots_switches_once", "b"),
     ("test_tier3_reinstall_keeps_the_persistent_volume", "b"),
     ("test_tier3_gc_trims_the_build_cache_to_the_budget", "b"),
     # c, and every group after d -- an install of their own each, by a fixture

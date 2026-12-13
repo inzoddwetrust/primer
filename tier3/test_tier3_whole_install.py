@@ -1599,6 +1599,53 @@ def test_tier3_both_slots_from_one_brand_package_by_subpath(
     assert _doctor(file)[:2] == ([], [])
 
 
+def test_probe_DM_237_fix_one_brand_by_branch_on_two_slots_switches_once(
+    tmp_path: Path, mirror: Path, published: dict[str, Path]
+) -> None:
+    """DM-237 FIX: both slots of the blank from ``primer-blank-brand`` by one
+    branch, each by its ``subpath`` -- one link for two slots. The last entry
+    of the blank (its persistent one) switches the link once and drops its
+    ``.next`` once: green, the link on the commit's release, no ``.next``
+    left; the brand's color and texts served. Before the fix the second slot
+    read the ``.next`` the first had dropped (``FileNotFoundError``)."""
+    assert (OPT / "current").is_symlink(), "the whole install runs first"
+    _run(
+        ["git", "--git-dir", str(mirror), "update-ref", "refs/heads/main", BLANK_COMMIT]
+    )
+    bare = published["primer-blank-brand"]
+    branch = "brand-dm237"
+    [commit] = _git("--git-dir", str(bare), "rev-parse", "v1.0.0^{commit}")
+    _run(["git", "--git-dir", str(bare), "update-ref", f"refs/heads/{branch}", commit])
+    try:
+        brand = f"file://{bare}"
+        packages = {
+            "skin": {"repo": brand, "branch": branch, "subpath": "skin"},
+            "texts": {"repo": brand, "branch": branch, "subpath": "texts"},
+        }
+        file = _passport(tmp_path, version=237, packages=packages)
+        verdict, printed = _install(file, "update")
+        releases = OPT / "releases"
+        link = releases / f"primer-blank-brand@{branch}"
+        print(
+            "DM-237 FIX measure:",
+            verdict.result,
+            os.readlink(link) if link.is_symlink() else None,
+            sorted(p.name for p in releases.glob("primer-blank-brand@*")),
+        )
+        assert verdict.result == "green", printed
+        release = f"primer-blank-brand@{commit[:12]}"
+        assert _packages_fact(verdict) == {"skin": release, "texts": release}, printed
+        assert os.readlink(link) == release, printed
+        assert not (releases / f"{link.name}.next").is_symlink(), printed
+        css = _body("/skin.css", FRONTEND)
+        assert MAGENTA in css and BLUE not in css, css
+        assert _texts() == BRAND_TEXTS
+    finally:
+        _run(
+            ["git", "--git-dir", str(bare), "update-ref", "-d", f"refs/heads/{branch}"]
+        )
+
+
 def test_tier3_reinstall_keeps_the_persistent_volume(tmp_path: Path) -> None:
     """DM-86, pass 3, in group b after every test but the cache's budget (FIX
     of DM-126, which runs on the box it leaves): a mark on the volume of the

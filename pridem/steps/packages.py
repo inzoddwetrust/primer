@@ -498,6 +498,12 @@ class Packages(Step):
             and (releases / f"{package_link(given)}{NEXT}").is_symlink()
         }
 
+    def _links(self) -> list[str]:
+        """The waiting links, each once (DM-237 FIX): two slots of one package
+        by one branch -- each by its ``subpath`` -- share one link, so one
+        switch and one ``.next`` to drop, not one a slot."""
+        return sorted(set(self._waiting().values()))
+
     def _image(
         self, ctx: StepContext, mount: PackageMount, known: dict[str, Json]
     ) -> tuple[str, bool]:
@@ -533,16 +539,17 @@ class Packages(Step):
                 # red one is a warning (DM-291): the links stay on the commits
                 # the box runs, and the waiting ones go -- a run that fetches
                 # no package (restart, doctor) never takes them for the box's
-                # (DM-237); the next update fetches the branch again
-                for link in self._waiting().values():
+                # (DM-237); the next update fetches the branch again -- each
+                # waiting link once, however many slots share it (DM-237 FIX)
+                for link in self._links():
                     (releases / f"{link}{NEXT}").unlink()
                 raise
         if not self._last_entry():
             return
         # every entry's validate ran, a red one a warning (DM-291): a branch's
         # fetched commit is the link's now -- a new link beside it, renamed
-        # over it, one switch (DM-237)
-        for link in self._waiting().values():
+        # over it, one switch a link, whatever slots share it (DM-237 FIX)
+        for link in self._links():
             waiting = releases / f"{link}{NEXT}"
             switch_link(releases, link, waiting.readlink().name)
             waiting.unlink()
