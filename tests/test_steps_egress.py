@@ -166,10 +166,14 @@ def test_the_list_is_the_cards_first_edition() -> None:
     """Changed by DM-70: the blank's row is under its own name, ``primer-blank``
     (contract 3 rule 32). Changed by DM-146: the Panel's row, ``ssh.github.com``
     of ``primer-panel``, the owner's word of 24.11. Changed by DM-228: the
-    Panel's backup server, by its address, on port 22 (08.12)."""
+    Panel's backup server, by its address, on port 22 (08.12). Changed by
+    DM-293: the Panel's way to the machine's releases, ``api.github.com`` of
+    ``primer-panel``, the owner's word of 13.12 -- a host the blank has a row
+    of too."""
     assert sorted((row.product, row.host) for row in LISTING) == [
         ("primer-blank", "api.github.com"),
         ("primer-panel", "5.45.76.50"),
+        ("primer-panel", "api.github.com"),
         ("primer-panel", "ssh.github.com"),
         ("velo", "api.zoom.us"),
         ("velo", "chatgpt.com"),

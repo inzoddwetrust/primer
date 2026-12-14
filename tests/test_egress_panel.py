@@ -37,8 +37,14 @@ def test_probe_DM_146_the_panel_reaches_its_host_not_another() -> None:
 
     Changed by DM-228 (the owner's word 08.12): the Panel has a second row,
     the backup server by its address on port 22; the proxy opens each host on
-    the ports of its rows alone -- ``acl port_<port>`` beside the host's."""
-    assert listed("primer-panel") == frozenset({"ssh.github.com", "5.45.76.50"})
+    the ports of its rows alone -- ``acl port_<port>`` beside the host's.
+
+    Changed by DM-293 (the owner's word 13.12): the Panel reaches the API of
+    GitHub for the machine's releases -- ``api.github.com`` is a row of
+    ``primer-panel`` too, beside the blank's."""
+    assert listed("primer-panel") == frozenset(
+        {"ssh.github.com", "5.45.76.50", "api.github.com"}
+    )
     assert unlisted(_product("primer-panel", "ssh.github.com")) == []
     assert unlisted(_product("primer-panel", "github.com")) == ["github.com"]
     for other in ("primer-blank", "velo"):
@@ -59,8 +65,32 @@ def test_probe_DM_146_the_panel_reaches_its_host_not_another() -> None:
     ]
 
 
-@pytest.mark.parametrize("host", ["api.telegram.org", "api.github.com", "github.com"])
+@pytest.mark.parametrize("host", ["api.telegram.org", "github.com"])
 def test_the_panel_has_no_other_row(host: str) -> None:
     """Telegram is comms'; the page of a key is a link in a browser (DM-159):
-    no row for them (the owner's word, 24.11)."""
+    no row for them (the owner's word, 24.11).
+
+    Changed by DM-293 (the owner's word 13.12): the Panel reaches the API of
+    GitHub for the machine's releases -- ``api.github.com`` is a row of
+    ``primer-panel`` too, beside the blank's. It left this list
+    (``test_probe_DM_293_…``)."""
     assert unlisted(_product("primer-panel", host)) == [host]
+
+
+def test_probe_DM_293_the_panel_reaches_the_api_of_github() -> None:
+    """DM-293: the Panel takes the machine's releases from the API of GitHub
+    (the owner's word 13.12). ``primer-panel`` with ``egress: [api.github.com]``
+    loads, nothing of it is unlisted, and the proxy rendered for it lets
+    ``CONNECT`` through to that name on 443. The pair: the same host of a
+    product with no row for it is unlisted, as before; the blank keeps its
+    own row of the same host (tier 3 reads it)."""
+    panel = _product("primer-panel", "api.github.com")
+    assert panel.egress == ["api.github.com"]
+    assert unlisted(panel) == []
+    text = config_text(["api.github.com"], ports("primer-panel")).splitlines()
+    assert "acl egress dstdomain -n api.github.com" in text
+    assert "acl egress_443 dstdomain -n api.github.com" in text
+    assert "http_access allow egress_443 port_443" in text
+    for other in ("velo", "product-a"):
+        assert unlisted(_product(other, "api.github.com")) == ["api.github.com"]
+    assert unlisted(_product("primer-blank", "api.github.com")) == []

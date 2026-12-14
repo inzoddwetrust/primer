@@ -52,6 +52,12 @@ LISTING: tuple[Listed, ...] = (
         "permanent",
         port=22,
     ),
+    Listed(
+        "api.github.com",
+        "primer-panel",
+        "the machine's releases for the Panel (DM-293)",
+        "permanent",
+    ),
 )
 """First edition, 03.11, the owner's word (card DM-64); the hosts of velo were
 taken by velo from its own code. The blank's row under its own name,
@@ -60,8 +66,13 @@ The Panel's row, ``primer-panel``, 24.11, the owner's word (card DM-146): git to
 ``primer-ops`` over ssh on port 443 (GitHub answers ssh at
 ``ssh.github.com:443``). The Panel's backups, 08.12, the owner's word (card
 DM-228): SFTP to the backup server, by its address, on port 22 -- the proxy
-opens a host on the ports of its rows alone. Telegram and the Panel's other
-channels are comms', which has its own way out."""
+opens a host on the ports of its rows alone. The Panel's way to the machine's
+releases, 13.12, the owner's word (card DM-293): the API of GitHub, so the
+Panel offers a new release of the machine (the button of the machine, the
+command of a new server) without a release of its own. ``api.github.com`` is
+a row of the blank too: a row admits one product, and one host may be a row
+of two. Telegram and the Panel's other channels are comms', which has its own
+way out."""
 
 
 UNLISTED = "{hosts} of egress are not in the list agreed with Primer for {product}"
