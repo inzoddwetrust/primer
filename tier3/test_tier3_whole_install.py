@@ -4620,9 +4620,10 @@ def test_tier3_a_project_verb_runs_in_its_service(tmp_path: Path, mirror: Path) 
     journal (par0 14.3): the lines ``count-settings`` printed.
 
     Changed by DM-309 (the owner's word 14.12), FIX: the fact of ``project_verb``
-    holds the verb's ``output``, whole -- the rest of each fact as it was; the line
-    ``set-setting`` printed (``set-setting: dm86-verb``) is in its output, the
-    count ``count-settings`` printed in its own, as in the journal."""
+    holds the verb's ``output``, whole -- the rest of each fact as it was;
+    ``set-setting: dm86-verb`` is in a line of the output of ``set-setting``,
+    the count ``count-settings`` printed in a line of its own. In a line, not
+    as one: the blank logs its words inside a JSON line."""
     assert (OPT / "current").is_symlink(), "the whole install runs first"
     _psql("DELETE FROM app_settings WHERE key = 'dm86-verb'")
     code, out, err = _pridem(
@@ -4641,7 +4642,8 @@ def test_tier3_a_project_verb_runs_in_its_service(tmp_path: Path, mirror: Path) 
     fact = dict(verdict.steps[0].verify or {})
     output = fact.pop("output", None)  # DM-309: the verb's output, whole
     assert fact == {"verb": "set-setting", "service": "app", "exit_code": 0}
-    assert isinstance(output, list) and "set-setting: dm86-verb" in output, output
+    assert isinstance(output, list), output  # a line the blank logs, as JSON
+    assert any("set-setting: dm86-verb" in str(line) for line in output), output
     verdict, printed = _verdict_of("verb", "count-settings")
     assert verdict.result == "green", printed
     [count] = _psql("SELECT count(*) FROM app_settings")
@@ -4656,7 +4658,8 @@ def test_tier3_a_project_verb_runs_in_its_service(tmp_path: Path, mirror: Path) 
     output = fact.pop("output", None)  # DM-309: the verb's output, whole
     assert fact == {"verb": "count-settings", "service": "postgres", "exit_code": 0}
     assert count in said, said
-    assert isinstance(output, list) and count in output, output
+    assert isinstance(output, list), output
+    assert any(count in str(line) for line in output), output
 
     # the copy carries the revision the box's database is at -- the helper
     # measures it (FIX of pass 4b; it was written here by the FIX of B2)
@@ -5380,7 +5383,8 @@ def test_tier3_a_verb_on_a_job_of_another_entry_and_a_seam_from_asked(
 
     Changed by DM-309 (the owner's word 14.12), FIX: the fact of ``project_verb``
     holds the verb's ``output``, whole -- the rest of the fact as it was, and the
-    mark the job listed is in the output."""
+    mark the job listed is in a line of the output: in a line, not as one, as
+    a job may say it inside a line of its log."""
     assert (OPT / "current").is_symlink(), "the whole install runs first"
     commit = _service_giving_its_asked(tmp_path)
     _blank_with_a_verb_on_a_job_and_the_asked_seam(tmp_path, mirror, commit)
@@ -5417,7 +5421,8 @@ def test_tier3_a_verb_on_a_job_of_another_entry_and_a_seam_from_asked(
         "entry": FILES,
         "oneoff": True,
     }, fact
-    assert isinstance(output, list) and "dm86-4b-mark" in output, output
+    assert isinstance(output, list), output
+    assert any("dm86-4b-mark" in str(line) for line in output), output
     run_journal = Path("/opt/pridem") / str(verdict.log_ref)
     said = [
         json.loads(line).get("line")
