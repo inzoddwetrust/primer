@@ -34,9 +34,9 @@ from pridem.state import Box
 from pridem.stacks.passport import NO_LIMITS, Limits
 from pridem.steps.host import HOST_PACKAGES, host_steps, ProvisionHost
 
-extra, lock_timeout = sys.argv[1].split(",") if sys.argv[1] else [], int(sys.argv[2])
+extra, apt_lock = sys.argv[1].split(",") if sys.argv[1] else [], int(sys.argv[2])
 # DM-309: the lock's limit is the passport's policies.limits.apt_lock; 0 -- none
-limits = Limits(apt_lock=lock_timeout) if lock_timeout else NO_LIMITS
+limits = Limits(apt_lock=apt_lock) if apt_lock else NO_LIMITS
 main, final = host_steps(domains=[sys.argv[3]])
 main[2] = ProvisionHost(packages=(*HOST_PACKAGES, *extra))
 box = Box(Path("/opt/pridem"))
@@ -91,8 +91,11 @@ def _hosts(ip: str) -> None:
         hosts.write_text(text + f"{ip} {DOMAIN}\n")
 
 
-def _plan(extra: str, lock_timeout: int) -> tuple[Verdict, list[str]]:
-    code, lines = _run([PYTHON, "-c", SCRIPT, extra, str(lock_timeout), DOMAIN])
+def _plan(extra: str, apt_lock: int) -> tuple[Verdict, list[str]]:
+    """The host's steps with ``extra`` packages; ``apt_lock`` -- the
+    passport's ``policies.limits.apt_lock``, 0 -- none. Changed by DM-309
+    (the owner's word 14.12), FIX: it was ``lock_timeout_s`` of the steps."""
+    code, lines = _run([PYTHON, "-c", SCRIPT, extra, str(apt_lock), DOMAIN])
     [line] = [line for line in lines if line.startswith("VERDICT ")]
     verdict = Verdict.model_validate_json(line.removeprefix("VERDICT "))
     assert int(verdict.exit_code) == code, (code, lines)

@@ -43,12 +43,13 @@ box. On ``prod`` and ``preview`` the command is refused before its run
 """
 
 import os
+import re
 import shlex
 import shutil
 import stat
 import xml.etree.ElementTree as ElementTree
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import ClassVar
 from urllib.parse import urlsplit, urlunsplit
@@ -76,10 +77,13 @@ from pridem.steps.compose import (
     mount_flag,
     out,
 )
+from pridem.steps.git import run_git
 from pridem.steps.packages import KEY_CODES, context_dir, image_key
 from pridem.steps.passport import NO_PASSPORT, Fetched
 
 ALL_MODES: frozenset[Mode] = frozenset({"command"})
+_COMMIT = re.compile(r"[0-9a-f]{40}")
+"""A commit by its whole hex, as a release of a branch is named."""
 TEST_ROLES: frozenset[Role] = frozenset({"test"})
 JUNIT_FILE = "junit.xml"
 _NAME = "abcdefghijklmnopqrstuvwxyz0123456789_"
@@ -309,6 +313,9 @@ class Tests(Step):
         self.compose = ComposeStack(
             stack, entry, release, ref, commit, root, staged=staged
         )
+        self.released = staged
+        """The release is named as its install named it: a deploy gives its
+        own ref and commit; the command ``test`` reads them (``_as_released``)."""
         self.again = again
         self.fetched = fetched
         stage = stack.stacks[entry]
@@ -347,7 +354,39 @@ class Tests(Step):
         refuse_junit(self.junit, self.run)
         return found, document
 
+    def _as_released(self, ctx: StepContext) -> None:
+        """The command ``test`` (DM-309): the release ``current`` names, as
+        its install named it -- the commit of its checkout (the directory of
+        a tag is named by the tag), and the name its install gave the
+        release (``pridem.release`` of the entry's containers at that commit;
+        a branch's release is named by the branch, not by its commit). No
+        container of the release, or more than one name -- the directory's
+        name. The image of the
+        tests then carries the labels and ``PRIMER_RELEASE`` the install's
+        images carry."""
+        if self.released:
+            return
+        release = self.compose.release
+        commit = self.compose.commit
+        if not _COMMIT.fullmatch(commit):
+            _, lines = run_git(
+                ctx, self.compose.root, ["-C", str(release), "rev-parse", "HEAD"]
+            )
+            commit = lines[0].strip() if lines else commit
+        argv = [
+            "docker", "ps", "-a",
+            "--filter", f"label=pridem.stack={self.compose.entry}",
+            "--filter", f"label=pridem.commit={commit}",
+            "--format", '{{.Label "pridem.release"}}',
+        ]  # fmt: skip
+        _, lines = out(ctx, argv)
+        names = sorted({line.strip() for line in lines if line.strip()})
+        ref = names[0] if len(names) == 1 else release.name
+        self.compose = replace(self.compose, ref=ref, commit=commit)
+        self.released = True
+
     def check(self, ctx: StepContext) -> CheckResult:
+        self._as_released(ctx)
         found, _ = self._database(ctx)
         params: dict[str, Json] = {
             "entry": self.compose.entry,

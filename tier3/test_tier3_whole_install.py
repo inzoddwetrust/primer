@@ -580,7 +580,12 @@ def test_tier3_the_whole_install_of_the_blank(tmp_path: Path, mirror: Path) -> N
 
     Changed by DM-309 (the owner's word 14.12): no ``tests`` and no ``final_check``
     in the install -- the tests are checked by the command ``test`` on the box the
-    install left (the probe of DM-309 in group ``b``)."""
+    install left (the probe of DM-309 in group ``b``).
+
+    FIX of DM-309: the image of the tests is the command ``test``'s now, built on
+    the release ``current`` -- its labels are the install's (``pridem.release`` the
+    release's name, ``REF``), as every image of the install; the probe of the labels
+    holds it, red on a test image labelled with the commit."""
     checkout, passport = _blank(tmp_path), _passport(tmp_path)
 
     verdict, printed = _install(passport)
@@ -750,8 +755,9 @@ def test_tier3_the_whole_install_of_the_blank(tmp_path: Path, mirror: Path) -> N
         labels = json.loads(text)
         assert {k: labels.get(k) for k in release} == release, image
         by_service.setdefault(labels.get("pridem.service", ""), []).append(image)
-    # one image each of app and frontend, and the tests' image (DM-19); postgres
-    # is pulled, not built
+    # one image each of app and frontend, and the tests' image (DM-19) -- made
+    # by the command ``test`` (DM-309), named as the install named the release:
+    # ``REF``, never its commit (FIX); postgres is pulled, not built
     assert sorted(by_service) == ["app", "app-test", "frontend"], by_service
     assert all(len(found) == 1 for found in by_service.values()), by_service
 
@@ -4611,7 +4617,12 @@ def test_tier3_a_project_verb_runs_in_its_service(tmp_path: Path, mirror: Path) 
     journal. The pair: a copy of the blank whose ``count-settings`` is for
     ``prod`` alone -- refused on this box of ``test``; the copy carries the
     revision 0002 the box's database is at (FIX). Measured into the
-    journal (par0 14.3): the lines ``count-settings`` printed."""
+    journal (par0 14.3): the lines ``count-settings`` printed.
+
+    Changed by DM-309 (the owner's word 14.12), FIX: the fact of ``project_verb``
+    holds the verb's ``output``, whole -- the rest of each fact as it was; the line
+    ``set-setting`` printed (``set-setting: dm86-verb``) is in its output, the
+    count ``count-settings`` printed in its own, as in the journal."""
     assert (OPT / "current").is_symlink(), "the whole install runs first"
     _psql("DELETE FROM app_settings WHERE key = 'dm86-verb'")
     code, out, err = _pridem(
@@ -4627,11 +4638,10 @@ def test_tier3_a_project_verb_runs_in_its_service(tmp_path: Path, mirror: Path) 
     )
     assert verdict.result == "green", printed
     assert _psql("SELECT value FROM app_settings WHERE key = 'dm86-verb'") == ["v"]
-    assert verdict.steps[0].verify == {
-        "verb": "set-setting",
-        "service": "app",
-        "exit_code": 0,
-    }
+    fact = dict(verdict.steps[0].verify or {})
+    output = fact.pop("output", None)  # DM-309: the verb's output, whole
+    assert fact == {"verb": "set-setting", "service": "app", "exit_code": 0}
+    assert isinstance(output, list) and "set-setting: dm86-verb" in output, output
     verdict, printed = _verdict_of("verb", "count-settings")
     assert verdict.result == "green", printed
     [count] = _psql("SELECT count(*) FROM app_settings")
@@ -4642,12 +4652,11 @@ def test_tier3_a_project_verb_runs_in_its_service(tmp_path: Path, mirror: Path) 
         if '"project_verb"' in line and '"log"' in line
     ]
     print("DM-86 measure:", {"count-settings said": said, "count": count})
-    assert verdict.steps[0].verify == {
-        "verb": "count-settings",
-        "service": "postgres",
-        "exit_code": 0,
-    }
+    fact = dict(verdict.steps[0].verify or {})
+    output = fact.pop("output", None)  # DM-309: the verb's output, whole
+    assert fact == {"verb": "count-settings", "service": "postgres", "exit_code": 0}
     assert count in said, said
+    assert isinstance(output, list) and count in output, output
 
     # the copy carries the revision the box's database is at -- the helper
     # measures it (FIX of pass 4b; it was written here by the FIX of B2)
@@ -5367,7 +5376,11 @@ def test_tier3_a_verb_on_a_job_of_another_entry_and_a_seam_from_asked(
     The verb ``files-list`` on the job of ``primer-blank-files``: a one-off
     container that lists the mark on the volume ``files``; no container of
     the job left. Measured into the journal first (par0 14.3): the lines of
-    ``ls``, the seams of ``seams_verify``."""
+    ``ls``, the seams of ``seams_verify``.
+
+    Changed by DM-309 (the owner's word 14.12), FIX: the fact of ``project_verb``
+    holds the verb's ``output``, whole -- the rest of the fact as it was, and the
+    mark the job listed is in the output."""
     assert (OPT / "current").is_symlink(), "the whole install runs first"
     commit = _service_giving_its_asked(tmp_path)
     _blank_with_a_verb_on_a_job_and_the_asked_seam(tmp_path, mirror, commit)
@@ -5395,13 +5408,16 @@ def test_tier3_a_verb_on_a_job_of_another_entry_and_a_seam_from_asked(
     _stdout(["docker", "exec", files, "sh", "-c", "echo x > /srv/files/dm86-4b-mark"])
     verdict, printed = _verdict_of("verb", "files-list")
     assert verdict.result == "green", printed
-    assert verdict.steps[0].verify == {
+    fact = dict(verdict.steps[0].verify or {})
+    output = fact.pop("output", None)  # DM-309: the verb's output, whole
+    assert fact == {
         "verb": "files-list",
         "service": "files-list",
         "exit_code": 0,
         "entry": FILES,
         "oneoff": True,
-    }
+    }, fact
+    assert isinstance(output, list) and "dm86-4b-mark" in output, output
     run_journal = Path("/opt/pridem") / str(verdict.log_ref)
     said = [
         json.loads(line).get("line")
@@ -5721,6 +5737,17 @@ def _step_began(run_id: str, stack: str, name: str) -> bool:
     return False
 
 
+def _after(verdict: Verdict, stack: str, name: str) -> list[tuple[str, str, str]]:
+    """The steps of ``main`` after ``(stack, name)`` in the ladder, whatever
+    their stack: ``(stack, name, status)``."""
+    ladder: list[tuple[str, str, str]] = [
+        (s.stack, s.name, s.status) for s in verdict.steps if s.phase == "main"
+    ]
+    at = [index for index, step in enumerate(ladder) if step[:2] == (stack, name)]
+    assert at, (stack, name, ladder)
+    return ladder[at[0] + 1 :]
+
+
 def test_tier3_a_run_stopped_by_stop_run_runs_its_finally(
     tmp_path: Path, mirror: Path
 ) -> None:
@@ -5738,7 +5765,17 @@ def test_tier3_a_run_stopped_by_stop_run_runs_its_finally(
     Changed by DM-309: it was ``test_tier3_red_tests_stop_before_any_migrate``
     -- red tests stopped the first install before ``migrate``; no deploy runs
     the tests now. The box it leaves is the same kind: interrupted, a release
-    and the database's volume on the disk."""
+    and the database's volume on the disk.
+
+    FIX of DM-309: "no step after it begun" is read by the place in the
+    ladder -- every step of ``main`` after the one ``interrupted`` is
+    ``skipped``, whatever its stack. The probe chose "late" steps by their
+    name, with no stack and no place: ``up`` of the service, a step the
+    ladder has before ``migrate`` of the product (group ``c``), was taken for
+    a step after the stop. The pair -- the same list on a run with no
+    ``stop-run`` is not empty -- is in
+    ``test_probe_DM_59_product_gets_the_seams_of_its_service_after_health``,
+    the run of the same ladder next in the group."""
     assert not (OPT / "current").exists(), "a clean box"
     _blank_with_a_red_test(tmp_path, mirror)
     passport = _passport(tmp_path, version=30)
@@ -5773,13 +5810,17 @@ def test_tier3_a_run_stopped_by_stop_run_runs_its_finally(
     assert red.result == "red", printed
     order = [(stack, name) for stack, name, _ in ladder]
     assert (STACK, "tests") not in order, order
-    codes = [s.reason.code for s in red.steps if s.reason is not None]
-    assert "interrupted" in codes, (codes, printed)
-    late = ("egress", "up", "seeds", "finalize")
-    begun = [step for step in ladder if step[1] in late and step[2] != "skipped"]
-    assert begun == [], begun
-    after = [s for s in red.steps if s.phase == "finally"]
-    assert after and all(s.status != "skipped" for s in after), printed
+    [stop] = [
+        s
+        for s in red.steps
+        if s.phase == "main" and s.reason is not None and s.reason.code == "interrupted"
+    ]
+    after = _after(red, stop.stack, stop.name)
+    print("DM-309 measure: stopped at", (stop.stack, stop.name), "after it", after)
+    assert after, (stop.stack, stop.name, ladder)  # there was a rest to skip
+    assert [step for step in after if step[2] != "skipped"] == [], after
+    finally_ = [s for s in red.steps if s.phase == "finally"]
+    assert finally_ and all(s.status != "skipped" for s in finally_), printed
     code, _, err = _pridem("status")
     assert code != 1, err  # the lock went with the run
     assert not (OPT / "current").exists()
@@ -5839,7 +5880,12 @@ def test_probe_DM_59_product_gets_the_seams_of_its_service_after_health(
 
     Changed by DM-309 (the owner's word 14.12): no ``tests`` in the update -- the
     product's ``build`` stands before the first ``migrate`` and the service's
-    ``up``."""
+    ``up``.
+
+    FIX of DM-309: the pair of
+    ``test_tier3_a_run_stopped_by_stop_run_runs_its_finally`` -- the steps of
+    ``main`` after the product's ``migrate``, on this run with no ``stop-run``, are
+    not empty and none is skipped."""
     assert not (OPT / "current").exists(), "destroy runs first"
 
     _blank_without_service(tmp_path, mirror, step=10)
@@ -5865,6 +5911,10 @@ def test_probe_DM_59_product_gets_the_seams_of_its_service_after_health(
     order = [(s.stack, s.name) for s in green.steps if s.phase == "main"]
     assert order.index((SERVICE, "derive_env")) < order.index((STACK, "render_env"))
     assert (STACK, "tests") not in order, order  # DM-309: not in a deploy
+    # the pair of the stopped run (DM-309 FIX): with no stop-run the steps of
+    # main after the product's migrate are there and ran
+    after = _after(green, STACK, "migrate")
+    assert after and [s for s in after if s[2] == "skipped"] == [], after
     assert order.index((STACK, "build")) < order.index((STACK, "migrate")), order
     assert order.index((STACK, "build")) < order.index((SERVICE, "up")), order
     assert order.index((SERVICE, "up")) < order.index((STACK, "up")), order

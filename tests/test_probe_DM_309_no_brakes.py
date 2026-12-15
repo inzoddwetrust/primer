@@ -31,6 +31,7 @@ import pytest
 import yaml
 from agent_support import AgentPanel, Clock, PridemInProcess
 from data_support import blank_box
+from env_support import context
 from identity_support import box_root
 from passport_support import EXAMPLE
 from plan_support import ListSink
@@ -52,7 +53,14 @@ from pridem.events import KeyNeeded, Secrets
 from pridem.plan import Deferred, Plan, StackSteps
 from pridem.report.codes import ExitCode
 from pridem.report.render import render_report
-from pridem.runner import FakeCall, FakeRunner, Result, Stream, SubprocessRunner
+from pridem.runner import (
+    FakeCall,
+    FakeRunner,
+    Result,
+    Stream,
+    SubprocessRunner,
+    UnplannedCommand,
+)
 from pridem.stacks.passport import NO_LIMITS, PASSPORT, Limits, Package, limits_of
 from pridem.state import LOCK, LockHolder
 from pridem.steps.host import Preflight
@@ -60,7 +68,7 @@ from pridem.steps.host_policy import Memory, Swap
 from pridem.steps.keys import DeployKey, KeyCheck, keys_page
 from pridem.steps.logs import ROW, LogsFind, LogsTail
 from pridem.steps.sources import Hold, source_steps
-from pridem.steps.tests import Tests
+from pridem.steps.tests import TestReport, Tests
 from pridem.verbs import panel as panel_verbs
 from pridem.verbs.deploy import _component
 from pridem.verbs.panel import Stopped
@@ -245,6 +253,79 @@ def test_probe_DM_309_tests_run_by_command_not_by_deploy(
     assert isinstance(step, Tests) and step.again
     assert step.compose.staged is False
     assert step.modes == frozenset({"command"})
+
+
+def _tests_of_current(root: Path, name: str) -> Tests:
+    """``tests`` of the blank's entry as the command ``test`` makes it: on
+    the release ``current`` names, ``name`` its directory (``compose_of``)."""
+    from data_support import FIXTURE
+
+    from pridem.stacks.schema import Product, load_primer_yaml
+
+    made = load_primer_yaml(FIXTURE / "primer.yaml")
+    assert isinstance(made, Product)
+    release = root / "opt" / made.name / "releases" / name
+    release.mkdir(parents=True)
+    return Tests(
+        made,
+        made.name,
+        release=release,
+        ref=name,
+        commit=name,
+        report=TestReport(),
+        secrets=Secrets(()),
+        root=root,
+        staged=False,
+        again=True,
+    )
+
+
+def _released_ps(entry: str, commit: str, *names: str) -> FakeCall:
+    return FakeCall(
+        ("docker", "ps", "-a", "--filter", f"label=pridem.stack={entry}",
+         "--filter", f"label=pridem.commit={commit}",
+         "--format", '{{.Label "pridem.release"}}'),
+        lines=tuple((Stream.STDOUT, name) for name in names),
+    )  # fmt: skip
+
+
+def test_the_tests_image_of_the_command_is_named_as_the_install_named_it(
+    tmp_path: Path,
+) -> None:
+    """DM-309 FIX (tier 3, group ``b``: the image of the tests carried the
+    commit as ``pridem.release``, every image of the install ``main``): the
+    command ``test`` names the release as its install did -- a branch's
+    release, whose directory is its commit, by the branch the containers of
+    that commit carry; a tag's, whose directory is the tag, by its commit
+    read from the checkout. The pair: no container of the release -- the
+    directory's name, and a label of the commit is what the probe refuses."""
+    from pridem.steps.git import git_env
+
+    sha = "c" * 40
+    step = _tests_of_current(tmp_path / "a", sha)
+    entry = step.compose.entry
+    runner = FakeRunner(_released_ps(entry, sha, "main", "main"))
+    with pytest.raises(UnplannedCommand):  # what check asks next: no matter here
+        step.check(context(runner))  # the step reads the release in its check
+    labels = step.compose.release_labels()
+    assert (labels["pridem.release"], labels["pridem.commit"]) == ("main", sha)
+    # a tag's release: the commit from the checkout, the name the containers'
+    step = _tests_of_current(tmp_path / "b", "v1.0.0")
+    head = FakeCall(
+        ("git", "-C", str(step.compose.release), "rev-parse", "HEAD"),
+        lines=((Stream.STDOUT, sha),),
+        env=git_env(tmp_path / "b"),
+    )
+    with FakeRunner(head, _released_ps(entry, sha, "v1.0.0")) as runner:
+        step._as_released(context(runner))
+    labels = step.compose.release_labels()
+    assert (labels["pridem.release"], labels["pridem.commit"]) == ("v1.0.0", sha)
+    assert step.image_name.endswith(f"-test:{sha[:12]}")
+    # the pair: nothing of the release runs -- the directory's name
+    step = _tests_of_current(tmp_path / "c", sha)
+    with FakeRunner(_released_ps(entry, sha)) as runner:
+        step._as_released(context(runner))
+    assert step.compose.release_labels()["pridem.release"] == sha
 
 
 # --- 4. a key looked at once ---------------------------------------------------------
