@@ -6,9 +6,9 @@ the plan the machine makes itself (DM-45) -- the host steps, the passport (a
 file), the timers, the sources (a ``file://`` mirror of the blank at its pinned
 commit, ``/srv/tier3/primer-blank.git`` -- named as the repository, as
 ``fetch_root`` takes it on a real box (DM-70) -- so no key of CI is needed), the blank's
-ladder (``seams_check``, ``render_env``, ``build``, ``packages``, ``tests``,
+ladder (``seams_check``, ``render_env``, ``build``, ``packages``,
 ``migrate``, ``egress``, ``up``), ``types``, the edge (``tls_files``,
-``nginx``, ``ssl``), ``frontend``, the final check and ``finalize``, ``gc`` in
+``nginx``, ``ssl``), ``frontend`` and ``finalize``, ``gc`` in
 ``finally``; ``pridem update`` runs it a second time, ``pridem doctor`` finds
 nothing to do, and ``pridem destroy`` -- the last test of the file -- takes it
 off the box. Every command is ``--json``: the verdict on stdout, the ladder on
@@ -22,7 +22,8 @@ check of it lives here (DM-50), against what that one install left:
   second run, conformance, a planted ``max_body: 2M`` -- exactly ``max-body``;
 - the routes: by ``Host`` on localhost, 301 to https, HSTS and ``nosniff``, a
   stranger ``Host`` gets no page;
-- the tests in ``blank_test`` from the test target, ``current``,
+- the tests in ``blank_test`` from the test target -- by the command
+  ``test`` after the install (DM-309: no deploy runs them) --, ``current``,
   ``state.json``, the live database's head;
 - docker (DM-53): the second run does not restart it; ``daemon_json`` alone in
   ``deploy``, on a ``daemon.json`` planted without the log driver, writes it
@@ -575,7 +576,11 @@ def test_tier3_the_whole_install_of_the_blank(tmp_path: Path, mirror: Path) -> N
 
     Changed by DM-73: the mirror at the pin is the fixture's (``mirror``) --
     the preparation of the mirror is in the fixture, the groups of tier 3
-    (DM-73)."""
+    (DM-73).
+
+    Changed by DM-309 (the owner's word 14.12): no ``tests`` and no ``final_check``
+    in the install -- the tests are checked by the command ``test`` on the box the
+    install left (the probe of DM-309 in group ``b``)."""
     checkout, passport = _blank(tmp_path), _passport(tmp_path)
 
     verdict, printed = _install(passport)
@@ -630,17 +635,39 @@ def test_tier3_the_whole_install_of_the_blank(tmp_path: Path, mirror: Path) -> N
     assert (up["release"], up["commit"]) == (REF, BLANK_COMMIT), printed
     assert up["image"] == build["app_image"], printed
     assert facts[(STACK, "migrate")].get("alembic_head") == "0001", printed
-    # the tests, the final check, current, state.json (DM-19)
-    tests = facts[(STACK, "tests")]
+    # the tests, current, state.json (DM-19). DM-309 (the owner's word
+    # 14.12): no tests and no final check in the install -- the tests are the
+    # command ``test``'s, on the release ``current`` runs
+    assert (STACK, "tests") not in facts, printed
+    assert ("pridem-finalize", "final_check") not in facts, printed
+    assert str((OPT / "current").readlink()) == RELEASE, printed
+    tested, printed_test = _verdict_of("test")
+    assert tested.result == "green", printed_test
+    [tests] = [step.verify for step in tested.steps if step.name == "tests"]
+    assert tests is not None, printed_test
     assert tests["test_db"] == "blank_test" and tests["target"] == "test", printed
     junit = tests["junit"]
-    assert isinstance(junit, dict), printed
+    assert isinstance(junit, dict), printed_test
     total, failed = junit["total"], junit["failed"]
-    assert isinstance(total, int) and total > 0 and failed == 0, printed
-    assert verdict.junit is not None and verdict.junit.total == total, printed
-    verified = facts[("pridem-finalize", "final_check")]["verified"]
-    assert isinstance(verified, int) and verified > 10, printed
-    assert str((OPT / "current").readlink()) == RELEASE, printed
+    assert isinstance(total, int) and total > 0 and failed == 0, printed_test
+    assert tested.junit is not None and tested.junit.total == total, printed_test
+    # DM-309: the logs of the box in a verdict -- every container of the
+    # machine read, the lines asked for and no more; the keys looked at once
+    searched, printed_logs = _verdict_of(
+        "logs-find", "GET", "--since", "1h", "--lines", "3"
+    )
+    assert searched.result == "green", printed_logs
+    [logs] = [s.verify or {} for s in searched.steps if s.name == "logs_find"]
+    print("DM-309 measure: logs-find", json.dumps(logs)[:1500])
+    lines = logs["lines"]
+    assert isinstance(lines, list) and len(lines) <= 3, logs
+    assert all(isinstance(line, dict) and "GET" in str(line["line"]) for line in lines)
+    tail, printed_tail = _verdict_of("logs-tail", STACK, "app", "--lines", "2")
+    assert tail.result == "green", printed_tail
+    [last] = [step.verify or {} for step in tail.steps if step.name == "logs_tail"]
+    assert isinstance(last["count"], int) and 1 <= last["count"] <= 2, last
+    keys, printed_keys = _verdict_of("key-check")
+    assert keys.result == "green", printed_keys  # file:// -- no key to look at
     state = json.loads(Path("/opt/pridem/state.json").read_text())
     # the name (DM-70): the stack is the repository's, fetch_root took the
     # blank's primer.yaml with no detour, and nothing went under the old name
@@ -2440,7 +2467,10 @@ def test_tier3_a_service_of_the_edition_goes_up_before_the_product(
 
     Changed by DM-59: the service was a copy of the blank as ``notes``; it is
     the blank's published service now, which the blank depends on in every
-    edition -- the same assertions, on it."""
+    edition -- the same assertions, on it.
+
+    Changed by DM-309 (the owner's word 14.12): no ``tests`` in the update -- the
+    product's ``build`` is what stands before the first ``migrate``."""
     assert (OPT / "current").is_symlink(), "the whole install runs first"
 
     # the blank at its pin: the service before the product, its profile
@@ -2448,9 +2478,8 @@ def test_tier3_a_service_of_the_edition_goes_up_before_the_product(
     core = _passport(tmp_path, version=20)
     database = _database_state()
     green, printed = _install(core, "update")
-    # DM-81: the database as the tests of this update left it -- a measure
-    # in the run's log (par0 14.3), not an assertion: the tests step brings
-    # it up with --no-recreate
+    # DM-81: the database as this update left it -- a measure in the run's
+    # log (par0 14.3), not an assertion (DM-309: no tests step in the update)
     warnings.warn(
         f"DM-81 database before the update: {database}; after: {_database_state()}",
         stacklevel=1,
@@ -2459,10 +2488,11 @@ def test_tier3_a_service_of_the_edition_goes_up_before_the_product(
     order = [(s.stack, s.name) for s in green.steps if s.phase == "main"]
     for name in ("render_env", "build", "derive_env", "data_copy"):
         assert order.index((SERVICE, name)) < order.index((STACK, "render_env"))
-    # DM-126: the product's tests before the first migrate, its up after the
-    # service's
-    assert order.index((STACK, "tests")) < order.index((STACK, "migrate")), order
-    assert order.index((STACK, "tests")) < order.index((SERVICE, "up")), order
+    # DM-126: the product's build before the first migrate, its up after the
+    # service's; DM-309: no tests in the update
+    assert (STACK, "tests") not in order, order
+    assert order.index((STACK, "build")) < order.index((STACK, "migrate")), order
+    assert order.index((STACK, "build")) < order.index((SERVICE, "up")), order
     assert order.index((SERVICE, "up")) < order.index((STACK, "up")), order
     facts = {(s.stack, s.name): s.verify or {} for s in green.steps}
     data = facts[(SERVICE, "data_copy")]["data"]
@@ -4827,13 +4857,22 @@ def test_probe_DM_264_a_route_of_the_product_into_its_dependency(
         assert verdict.result == "green", printed
 
 
-def test_probe_DM_248_a_test_box_stands_on_a_tag(tmp_path: Path, mirror: Path) -> None:
+def test_probe_DM_248_a_test_box_stands_on_a_tag(
+    tmp_path: Path, mirror: Path, published: dict[str, Path]
+) -> None:
     """DM-248, the first case of the card (GooDo on a tag of velo): a test box
     whose passport names a tag stands on it -- ``update`` fetches the tag, the
     release is named by it, ``current`` points there, the heartbeat says
     ``kind: tag``. Measured into the run's journal (par0 14.3): the fact of
     ``fetch_root``. The box goes back to the branch after it, for the last
-    test of the group."""
+    test of the group.
+
+    Changed by DM-309 (the owner's word 14.12): the probe of DM-309 in group
+    ``g`` -- the incident of 14.12. The box on the tag with a brand by branch;
+    the passport's ``main`` moves on to a commit of its own; ``update brand``
+    keeps the product as ``current`` runs it -- the tag's release and its
+    commit, never the branch's head (at 9b771c6: ``fetch_root`` took the
+    head). The pair: the brand moved to the new commit of its branch."""
     tag = "dm248-tested"
     _run(["git", "--git-dir", str(mirror), "tag", "-f", tag, BLANK_COMMIT])
     file = _passport(tmp_path, version=45)
@@ -4849,6 +4888,54 @@ def test_probe_DM_248_a_test_box_stands_on_a_tag(tmp_path: Path, mirror: Path) -
     assert code == 0, err
     product = json.loads("".join(out))["components"]["product"]
     assert (product["ref"], product["kind"], product["release"]) == (tag, "tag", tag)
+    # DM-309: the incident of 14.12 -- update brand on the tag, main moved on
+    skin, texts = published["primer-blank-skin"], published["primer-blank-texts"]
+    branch = "dm309/brand"
+    [green] = _git("--git-dir", str(skin), "rev-parse", "v1.1.0^{commit}")
+    [blue] = _git("--git-dir", str(skin), "rev-parse", "v1.0.0^{commit}")
+    _run(["git", "--git-dir", str(skin), "update-ref", f"refs/heads/{branch}", green])
+    packages = {
+        "skin": {"repo": f"file://{skin}", "branch": branch},
+        "texts": {"repo": f"file://{texts}", "version": "1.0.0"},
+    }
+    try:
+        on_tag = yaml.safe_load(
+            _passport(tmp_path, version=45, packages=packages).read_text()
+        )
+        on_tag["product"]["ref"] = tag
+        branded = tmp_path / "passport-dm309-tag.yaml"
+        branded.write_text(yaml.safe_dump(on_tag, sort_keys=False))
+        first, printed = _install(branded, "update")
+        assert first.result == "green", printed
+        assert (OPT / "current").resolve().name == tag, printed
+        copy = _copy_of_blank(tmp_path, mirror, "dm309-moved")
+        _git("-C", str(copy), "commit", "-q", "--allow-empty", "-m", "DM-309: moved")
+        _git(
+            "-C", str(copy), "push", "-q", "--force", str(mirror),
+            "HEAD:refs/heads/main",
+        )  # fmt: skip
+        [moved] = _git("--git-dir", str(mirror), "rev-parse", "refs/heads/main")
+        assert moved != BLANK_COMMIT
+        on_branch = dict(on_tag, product={**on_tag["product"], "ref": "main"})
+        by_branch = tmp_path / "passport-dm309-branch.yaml"
+        by_branch.write_text(yaml.safe_dump(on_branch, sort_keys=False))
+        _run(
+            ["git", "--git-dir", str(skin), "update-ref", f"refs/heads/{branch}", blue]
+        )
+        brand, printed = _verdict_of("update", "brand", "--passport", str(by_branch))
+        facts = {step.name: step.verify or {} for step in brand.steps}
+        warnings.warn(f"DM-309 measure: {facts.get('fetch_root')}", stacklevel=1)
+        assert brand.result == "green", printed
+        assert (OPT / "current").resolve().name == tag, printed
+        assert facts["fetch_root"]["head"] == BLANK_COMMIT != moved, printed
+        link = OPT / "releases" / "primer-blank-skin@dm309%2Fbrand"
+        assert os.readlink(link) == f"primer-blank-skin@{blue[:12]}", printed
+    finally:
+        _run(["git", "--git-dir", str(mirror), "update-ref", "refs/heads/main",
+              BLANK_COMMIT])  # fmt: skip
+        _run(
+            ["git", "--git-dir", str(skin), "update-ref", "-d", f"refs/heads/{branch}"]
+        )
     back, printed = _install(_passport(tmp_path, version=45), "update")
     assert back.result == "green", printed
     assert (OPT / "current").resolve().name != tag
@@ -4953,7 +5040,11 @@ def test_tier3_a_failed_job_runs_on_the_repeat(tmp_path: Path, mirror: Path) -> 
     ``build`` in the journal that name provenance or bake, the totals of the
     tests. Then asserted: the tests of the copy are green -- the test that
     fails is kept out of the context by ``Dockerfile.dockerignore`` alone, so
-    the image of the tests was built by BuildKit."""
+    the image of the tests was built by BuildKit.
+
+    Changed by DM-309 (the owner's word 14.12): no update runs the tests --
+    the command ``test`` runs them, after the green repeat, on the release it
+    put in place."""
     assert (OPT / "current").is_symlink(), "the whole install runs first"
     _blank_with_a_job_that_fails_once(tmp_path, mirror)
     passport = _passport(tmp_path, version=48)
@@ -4966,20 +5057,14 @@ def test_tier3_a_failed_job_runs_on_the_repeat(tmp_path: Path, mirror: Path) -> 
         if '"build"' in line and ("provenance" in line or "bake" in line)
     ]
     host = facts.get(("pridem-host", "provision_host"), {})
-    tests = facts.get((STACK, "tests"), {})
     print(
         "DM-126 measure: the builder",
         {"buildx": host.get("buildx"), "docker": host.get("docker"),
-         "build lines": built[:4], "tests": tests.get("junit"),
+         "build lines": built[:4],
          "app image": facts.get((STACK, "build"), {}).get("app_image")},
     )  # fmt: skip
     assert host.get("buildx"), host
-    junit = tests.get("junit")
-    assert isinstance(junit, dict), printed
-    total, failed_tests = junit["total"], junit["failed"]
-    assert isinstance(total, int) and total > 0 and failed_tests == 0, (
-        f"the planted test ran: Dockerfile.dockerignore was not read\n{printed}"
-    )
+    assert (STACK, "tests") not in facts, printed  # DM-309: not in a deploy
     assert red.result == "red", printed
     [failed] = [s for s in red.steps if s.status == "failed"]
     assert (failed.stack, failed.name) == (FILES, "up"), red.steps
@@ -4996,6 +5081,17 @@ def test_tier3_a_failed_job_runs_on_the_repeat(tmp_path: Path, mirror: Path) -> 
     assert again.result == "green", printed
     assert _files_up(again).get("jobs") == [JOB_ONCE], again.steps
     assert _container(FILES, "files") == files
+    # the tests of the copy, by the command ``test`` on the release the green
+    # repeat put in place (DM-309)
+    tested, printed_test = _verdict_of("test", STACK)
+    [tests] = [step.verify or {} for step in tested.steps if step.name == "tests"]
+    print("DM-126 measure: the tests", tests.get("junit"))
+    junit = tests.get("junit")
+    assert isinstance(junit, dict), printed_test
+    total, failed_tests = junit["total"], junit["failed"]
+    assert isinstance(total, int) and total > 0 and failed_tests == 0, (
+        f"the planted test ran: Dockerfile.dockerignore was not read\n{printed_test}"
+    )
     # the pair: the job ended well -- nothing to run, nothing to say
     idle, printed = _install(passport, "update")
     assert idle.result == "green", printed
@@ -5605,51 +5701,102 @@ def _labelled(kind: str) -> list[str]:
     return _stdout(["docker", *kind.split(), "--filter", "label=pridem.stack"])
 
 
-def test_tier3_red_tests_stop_before_any_migrate(tmp_path: Path, mirror: Path) -> None:
-    """DM-126, the first of group ``d``, on a clean box: a first install of
-    the blank whose tests are red. The verdict is red at ``tests`` of the
-    product with one failed test; the service's environment was whole before
-    the product rendered its own; no ``stop_for_migrate``, ``migrate``,
-    ``up`` or ``seeds`` of any stack began; no restore is needed; no
-    container of the service, none of the product's app or frontend; no
-    ``current``, no ``state.json``. The pair is the probe of DM-59, next in
-    the group: the same ladder, green, goes through ``migrate`` and ``up``.
-    Measured into the run's output first (par0 14.3): the steps of the
-    verdict with their status, the containers the red install left."""
+def _step_began(run_id: str, stack: str, name: str) -> bool:
+    """The run's journal has the line of ``(stack, name)`` beginning."""
+    journal = Path("/opt/pridem/journal") / f"{run_id}.jsonl"
+    try:
+        lines = journal.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue  # the last line half written
+        if row.get("event") == "step_started" and (
+            row.get("stack"),
+            row.get("name"),
+        ) == (stack, name):
+            return True
+    return False
+
+
+def test_tier3_a_run_stopped_by_stop_run_runs_its_finally(
+    tmp_path: Path, mirror: Path
+) -> None:
+    """DM-309 (the owner's word 14.12), the first of group ``d``, on a clean
+    box: a first install of the blank whose tests are red -- no deploy runs
+    them: no ``tests`` in its ladder, it goes past every build to
+    ``migrate``. Once ``migrate`` of the product began, ``stop-run`` with the
+    run's id: the run stops as at Ctrl-C -- red, a step ``interrupted``, no
+    step after it begun, its ``finally`` run; the box's lock free after it;
+    no ``current``, no ``state.json``: the box the destroy after it takes.
+    The pair: ``stop-run`` of another run's id, while the install runs, is
+    refused and stops nothing. Measured into the run's output first (par0
+    14.3): the steps of the verdict with their status, the containers left.
+
+    Changed by DM-309: it was ``test_tier3_red_tests_stop_before_any_migrate``
+    -- red tests stopped the first install before ``migrate``; no deploy runs
+    the tests now. The box it leaves is the same kind: interrupted, a release
+    and the database's volume on the disk."""
     assert not (OPT / "current").exists(), "a clean box"
     _blank_with_a_red_test(tmp_path, mirror)
-    red, printed = _install(_passport(tmp_path, version=30))
+    passport = _passport(tmp_path, version=30)
+    ran: list[tuple[Verdict, str]] = []
+    install = threading.Thread(target=lambda: ran.append(_install(passport)))
+    install.start()
+    run_id: str | None = None
+    refused: tuple[int, list[str], list[str]] | None = None
+    stopped: tuple[int, list[str], list[str]] | None = None
+    deadline_at = time.monotonic() + 3000
+    while install.is_alive() and time.monotonic() < deadline_at:
+        try:
+            run_id = json.loads(Path("/opt/pridem/lock").read_text())["run_id"]
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        if run_id is not None and refused is None:
+            refused = _pridem("--json", "stop-run", "2026-01-01T00:00:00Z-0000")
+        if run_id is not None and _step_began(run_id, STACK, "migrate"):
+            stopped = _pridem("--json", "stop-run", run_id)
+            break
+        time.sleep(0.2)
+    install.join(timeout=1800)
+    assert not install.is_alive(), "the install did not stop"
+    [(red, printed)] = ran
     ladder = [(s.stack, s.name, s.status) for s in red.steps if s.phase == "main"]
     left = {project: _services_of(project) for project in (STACK, SERVICE, FILES)}
-    print("DM-126 measure: the red install", ladder, "containers", left)
+    print("DM-309 measure: the stopped install", ladder, "containers", left)
+    assert refused is not None and refused[0] == 1, refused
+    assert '"stop-not-holder"' in "\n".join(refused[1]), refused
+    assert stopped is not None and stopped[0] == 0, (stopped, printed)
+    assert json.loads("\n".join(stopped[1]))["stopped"] == red.run_id, stopped
     assert red.result == "red", printed
-    [failed] = [s for s in red.steps if s.status == "failed"]
-    assert (failed.stack, failed.name) == (STACK, "tests"), printed
-    assert failed.reason is not None and failed.reason.code == "tests:failed", printed
-    assert failed.reason.model_dump()["failed"] == 1, failed.reason
     order = [(stack, name) for stack, name, _ in ladder]
-    assert order.index((SERVICE, "derive_env")) < order.index((STACK, "render_env"))
-    assert order.index((STACK, "render_env")) < order.index((STACK, "tests")), order
-    late = ("stop_for_migrate", "migrate", "up", "seeds")
+    assert (STACK, "tests") not in order, order
+    codes = [s.reason.code for s in red.steps if s.reason is not None]
+    assert "interrupted" in codes, (codes, printed)
+    late = ("egress", "up", "seeds", "finalize")
     begun = [step for step in ladder if step[1] in late and step[2] != "skipped"]
     assert begun == [], begun
-    assert not [i for i in red.report.incomplete if i.what == "restore"], printed
-    assert left[SERVICE] == [], left
-    assert "app" not in left[STACK] and "frontend" not in left[STACK], left
+    after = [s for s in red.steps if s.phase == "finally"]
+    assert after and all(s.status != "skipped" for s in after), printed
+    code, _, err = _pridem("status")
+    assert code != 1, err  # the lock went with the run
     assert not (OPT / "current").exists()
     assert not Path("/opt/pridem/state.json").exists()
 
 
 def test_tier3_destroy_after_an_interrupted_install() -> None:
-    """DM-126, on the box the red install left: no ``state.json``, no
+    """DM-126, on the box the stopped install left: no ``state.json``, no
     ``current``, a release on the disk and a labelled volume of the product
-    (the database the tests ran in). ``destroy`` takes it all: green, no
+    (the database ``migrate`` brought up -- DM-309: the run stopped by
+    ``stop-run``, no tests ran). ``destroy`` takes it all: green, no
     volume kept, nothing labelled left, ``/opt/primer-blank`` down to its
     mark and ``minted.yaml`` -- the volume's entry is named by ``primer.yaml``
     of the release on the disk. Before DM-126 this was
     ``persistent-unknown``. The pair of the persistent side is
     ``test_tier3_destroy_takes_the_blank_off_the_box`` (group ``c``)."""
-    assert not Path("/opt/pridem/state.json").exists(), "the red install runs first"
+    assert not Path("/opt/pridem/state.json").exists(), "the stopped install first"
     assert not (OPT / "current").exists()
     releases = sorted(path.name for path in (OPT / "releases").iterdir())
     before = _labelled("volume ls -q")
@@ -5688,7 +5835,11 @@ def test_probe_DM_59_product_gets_the_seams_of_its_service_after_health(
     service goes up, healthy, before the product renders its env". A seam is
     ready with the provider's environment now -- two halves of the ladder,
     the tests of the product before the point of no return; the values the
-    product holds are asserted as before."""
+    product holds are asserted as before.
+
+    Changed by DM-309 (the owner's word 14.12): no ``tests`` in the update -- the
+    product's ``build`` stands before the first ``migrate`` and the service's
+    ``up``."""
     assert not (OPT / "current").exists(), "destroy runs first"
 
     _blank_without_service(tmp_path, mirror, step=10)
@@ -5713,8 +5864,9 @@ def test_probe_DM_59_product_gets_the_seams_of_its_service_after_health(
     assert green.result == "green", printed
     order = [(s.stack, s.name) for s in green.steps if s.phase == "main"]
     assert order.index((SERVICE, "derive_env")) < order.index((STACK, "render_env"))
-    assert order.index((STACK, "tests")) < order.index((STACK, "migrate")), order
-    assert order.index((STACK, "tests")) < order.index((SERVICE, "up")), order
+    assert (STACK, "tests") not in order, order  # DM-309: not in a deploy
+    assert order.index((STACK, "build")) < order.index((STACK, "migrate")), order
+    assert order.index((STACK, "build")) < order.index((SERVICE, "up")), order
     assert order.index((SERVICE, "up")) < order.index((STACK, "up")), order
     assert order.index((SERVICE, "derive_env")) < order.index((SERVICE, "up")), order
     facts = {(s.stack, s.name): s.verify or {} for s in green.steps}

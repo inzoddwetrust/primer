@@ -34,10 +34,15 @@ from pridem.steps.passport import NO_PASSPORT, Fetched
 from pridem.steps.ssl import reload_nginx
 
 ALL_MODES: frozenset[Mode] = frozenset({"install", "deploy", "reinstall"})
-CURL_TIMEOUT_S = 15
-READY = Waiting(deadline_s=60, poll_s=2)
+READY = Waiting(poll_s=2)  # until policies.limits.up (DM-309)
 """How long ``verify`` asks the front again after the reload: nginx answers at
 once, the front's container may still be starting (DM-80)."""
+
+
+def _max_time(ctx: StepContext) -> list[str]:
+    """``--max-time`` of the run's ``policies.limits.http``; none without it."""
+    http = ctx.limits.http
+    return [] if http is None else ["--max-time", str(http)]
 
 
 class Frontend(Step):
@@ -104,8 +109,7 @@ class Frontend(Step):
                     "curl",
                     "-k",
                     "-sS",
-                    "--max-time",
-                    str(CURL_TIMEOUT_S),
+                    *_max_time(ctx),
                     "--resolve",
                     f"{domain}:443:127.0.0.1",
                     "-o",

@@ -61,21 +61,25 @@ def test_probe_DM_237_update_one_component(tmp_path: Path) -> None:
     -- itself fresh, the services by its lock (no hold), the brand held; a
     service -- the product at its commit, the brand held, the other services
     held, itself tried (its version, or none: the newest in the range). The
-    pair: ``update`` with no component holds nothing."""
+    pair: ``update`` with no component holds nothing.
+
+    Changed by DM-309 (the owner's word 14.12): the hold names the release
+    ``current`` names (``Hold.release``) -- a commit here; a tag is the probe of
+    DM-309."""
     passport = _passport()
     ctx = _box(tmp_path, passport)
     name = "aivis"  # the example product's repository
     assert _component(ctx, "brand", passport) == (  # type: ignore[arg-type]
-        Hold(commit=SHA, services=True),
+        Hold(release=SHA, services=True),
         {},
     )
     assert _component(ctx, name, passport) == (Hold(packages=True), {})  # type: ignore[arg-type]
     assert _component(ctx, "comms=4.3.0", passport) == (  # type: ignore[arg-type]
-        Hold(commit=SHA, packages=True, services=True),
+        Hold(release=SHA, packages=True, services=True),
         {"comms": "4.3.0"},
     )
     assert _component(ctx, "comms", passport) == (  # type: ignore[arg-type]
-        Hold(commit=SHA, packages=True, services=True),
+        Hold(release=SHA, packages=True, services=True),
         {"comms": ""},
     )
     assert UpdateArgs().component is None  # the pair: the whole server
@@ -123,9 +127,13 @@ def _brand_repo(tmp: Path) -> None:
 
 
 def test_the_brand_updated_leaves_the_product_on_its_commit(tmp_path: Path) -> None:
-    """The product's branch moved: a brand update (``Hold(commit=…)``) takes
+    """The product's branch moved: a brand update (``Hold(release=…)``) takes
     the product at the commit it runs, no newer one -- and the brand's newest
-    commit. The pair: no hold -- the product's new head."""
+    commit. The pair: no hold -- the product's new head.
+
+    Changed by DM-309 (the owner's word 14.12): the hold names the release
+    ``current`` names (``Hold.release``) -- a commit here; a tag is the probe of
+    DM-309."""
     _brand_repo(tmp_path)
     yaml_text = product(tmp_path, dependency=False, packages=True)
     remote(tmp_path, "aivis", {"primer.yaml": yaml_text})
@@ -153,7 +161,7 @@ def test_the_brand_updated_leaves_the_product_on_its_commit(tmp_path: Path) -> N
         assert isinstance(fact, dict)
         return str(fact["head"])
 
-    assert fetched_root(Hold(commit=first, services=True)) == first
+    assert fetched_root(Hold(release=first, services=True)) == first
     assert fetched_root(None) == second
 
 

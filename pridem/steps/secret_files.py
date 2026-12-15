@@ -36,7 +36,7 @@ from pridem.stacks.options import off_keys, switched_on
 from pridem.stacks.passport import Passport
 from pridem.stacks.schema import Asked
 from pridem.steps.base import StepContext, StepFailed
-from pridem.steps.compose import COMMAND_TIMEOUT_S, ComposeStack, out
+from pridem.steps.compose import ComposeStack, out
 
 FILES_DIR = "files"
 MODE = 0o600
@@ -119,7 +119,7 @@ def _id(ctx: StepContext, image: str, *args: str) -> str | None:
         ["docker", "run", "--rm", "--network", "none", "--entrypoint", args[0],
          "--", image, *args[1:]],
         expect=(0, 1, 2),
-        timeout=COMMAND_TIMEOUT_S,
+        timeout=ctx.limits.command,
     )  # fmt: skip
     return lines[0].strip() if code == 0 and lines else None
 
@@ -137,7 +137,7 @@ def owner(
         _, lines = out(
             ctx,
             ["docker", "image", "inspect", "-f", "{{.Config.User}}", "--", image],
-            timeout=COMMAND_TIMEOUT_S,
+            timeout=ctx.limits.command,
         )
         user = lines[0].strip() if lines else ""
     if not user:

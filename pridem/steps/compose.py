@@ -102,7 +102,7 @@ from pridem.stacks.names import MACHINE_PREFIX
 from pridem.stacks.routes import alias, routed_services
 from pridem.stacks.schema import PROXY_VARIABLES, Asked, Product, Service
 from pridem.stacks.seams import Pair
-from pridem.steps.base import StepContext, StepFailed
+from pridem.steps.base import COMMAND, StepContext, StepFailed, _Command, limit_of
 
 NETWORK = "pridem"
 EGRESS_NETWORK = "pridem-egress"
@@ -110,9 +110,6 @@ EGRESS_NETWORK = "pridem-egress"
 PROXY_ALIAS = "pridem-egress-proxy"
 PROXY_PORT = 3128
 PROXY_URL = f"http://{PROXY_ALIAS}:{PROXY_PORT}"
-COMMAND_TIMEOUT_S = 120
-BUILD_TIMEOUT_S = 3600
-UP_WAIT_S = 300
 # what compose stamps on a container it makes: the hash of its service's
 # configuration (``config --hash``) and the service's name
 CONFIG_HASH_LABEL = "com.docker.compose.config-hash"
@@ -313,7 +310,7 @@ def out(
     argv: Sequence[str],
     *,
     expect: tuple[int, ...] = (0,),
-    timeout: float = COMMAND_TIMEOUT_S,
+    timeout: float | None | _Command = COMMAND,
     passed_on: bool = True,
     env: Mapping[str, str] | None = None,
 ) -> tuple[int, list[str]]:
@@ -336,7 +333,9 @@ def out(
                 lines.append(piece + line)
                 piece = ""
 
-    result = ctx.runner.run(argv, expect=expect, timeout=timeout, env=env, on_line=keep)
+    result = ctx.runner.run(
+        argv, expect=expect, timeout=limit_of(ctx, timeout), env=env, on_line=keep
+    )
     return result.code, lines
 
 

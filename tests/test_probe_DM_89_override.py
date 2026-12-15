@@ -31,7 +31,7 @@ from pridem.stacks.env import env_file, write_private
 from pridem.state import Box
 from pridem.steps.base import StepFailed
 from pridem.steps.compose import ComposeStack, write_override
-from pridem.steps.finalize import FinalCheck, Finalize
+from pridem.steps.finalize import Finalize
 
 OLD = "services: {frontend: {volumes: [velo-look@1.4.1]}}\n"
 NEW = "services: {frontend: {volumes: [velo-look@1.4.2]}}\n"
@@ -42,7 +42,10 @@ def _deploy(tmp: Path, *, red: bool) -> tuple[ExitCode, ComposeStack]:
     running release's override binds 1.4.1, ``build`` of this run rendered the
     one that binds 1.4.2; ``packages`` validates it green; ``red``: the step
     after (``tests``, before the point of no return) is red. The running
-    release's compose comes back."""
+    release's compose comes back.
+
+    Changed by DM-309 (the owner's word 14.12): no final check before
+    ``finalize`` -- nothing reads the steps back after their ``verify``."""
     tmp.mkdir(parents=True, exist_ok=True)
     stack = made(tmp, skin_product("css"))
     root, fetched, package = skin_box(tmp)
@@ -62,8 +65,6 @@ def _deploy(tmp: Path, *, red: bool) -> tuple[ExitCode, ComposeStack]:
         _validate(package, 0),
         later,  # verify reads the mounts back
     ]
-    if not red:
-        script.append(later)  # the final check reads them back once more
     journal = Journal()
     gate = (
         ScriptedStep(
@@ -83,7 +84,7 @@ def _deploy(tmp: Path, *, red: bool) -> tuple[ExitCode, ComposeStack]:
     )
     stacks = [
         StackSteps(ENTRY, [packages(root, fetched, stack), gate]),
-        StackSteps("pridem-finalize", [FinalCheck(), finalize], root=True),
+        StackSteps("pridem-finalize", [finalize], root=True),
     ]
     with FakeRunner(*script) as runner, pridem.lock("probe"):
         outcome = plan(stacks, "install", runner=runner)[0].run()

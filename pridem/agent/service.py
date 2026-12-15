@@ -5,7 +5,7 @@ One process per box: it holds ``agent/agent.lock`` of the box's agent
 directory by ``flock`` for its whole life; a second agent is refused, the
 holder named. It never takes the box's lock: the verbs it runs take it.
 
-Two loops, two threads:
+Three loops, three threads:
 
 - **The heartbeat** -- every ``heartbeat_s`` of the registration a light one
   (``light_beat``: the moment, the machine's version, the processes that hold
@@ -24,7 +24,18 @@ Two loops, two threads:
   then refused ``expired``; another refusal of the command line before a run
   is a line of the agent's log and the refusal ``refused-before-run`` to the
   Panel (DM-231), its ``reason`` the object the machine printed (DM-241). One run at a
-  time: no command is asked for while one runs.
+  time: the queue's loop asks for no command while one runs.
+- **The stop** (DM-309, the owner's word 14.12) -- while the box's lock is held
+  (a run of the agent's own, of the console, of a timer) this loop asks the
+  queue: the Panel gives ``stop-run`` alone then, and it is run at once,
+  ``pridem --json stop-run <run_id>`` with no ``--command`` -- it writes no
+  verdict; the Panel hears ``commands/<id>/stopped`` with the run signalled,
+  or the machine's refusal (``refused-before-run``). The run stopped writes
+  its own red verdict, which goes as any run's. Any other command taken
+  then is handed to the queue's loop, run there as a command taken while the
+  box is busy; no more is asked for until it is. A run of the agent has no
+  limit of the agent's own: ``policies.limits.run`` of the passport's copy,
+  none without it (a run that hangs is stopped by ``stop-run``).
 
 The run's journal is the one whose header names the command, written since
 the run began. Every ``STREAM_TICK_S`` the agent reads it whole and sends the
@@ -86,7 +97,7 @@ from pridem.agent.client import (
     Refused,
     Unread,
 )
-from pridem.agent.command import checked
+from pridem.agent.command import STOP_RUN, checked
 from pridem.agent.envelope import EnvelopeRefused, envelope
 from pridem.agent.history import (
     RETRY_UNREAD_S,
@@ -119,6 +130,8 @@ from pridem.protocol import (
 from pridem.report.box_snapshot import BoxSnapshot
 from pridem.report.refusal import REFUSAL, Busy, Coded
 from pridem.runner import Runner, RunnerError, Stream, SubprocessRunner
+from pridem.stacks.loader import ContractError
+from pridem.stacks.passport import limits_of, load_passport
 from pridem.state import (
     HISTORY,
     JOURNAL,
@@ -128,8 +141,10 @@ from pridem.state import (
     holders,
 )
 from pridem.steps.identity import HttpTransport, PanelUnreachable, Requests
+from pridem.steps.passport import PASSPORT_COPY
 from pridem.verbs.base import Context
 from pridem.verbs.base import Refused as Refusal
+from pridem.verbs.panel import Stopped
 from pridem.verbs.state import snapshot
 
 BUSY_PAUSE_S = 5.0
@@ -141,9 +156,6 @@ to it: a Panel that holds no long-poll is not asked in a loop."""
 HISTORY_BATCH = 20
 SELF_UPDATE = "self-update"
 """The verb that replaces the machine under the agent (DM-163)."""
-RUN_TIMEOUT_S = 24 * 3600.0
-"""A run the agent started longer than a day is stopped: no rollout lasts so
-long; ``recover`` of the next run gives it its verdict."""
 BACKOFF_S = (1.0, 300.0)
 """The first pause after a failed request and the longest (TZ-2 10)."""
 TRANSPORT: frozenset[RefusalCode] = frozenset(
@@ -250,6 +262,7 @@ class Agent:
     heartbeat_s: int
     full_state_s: int
     executable: str = "pridem"
+    fs_root: Path = Path("/")
     monotonic: Callable[[], float] = time.monotonic
     full_due: threading.Event = field(default_factory=threading.Event)
     replaced: threading.Event = field(default_factory=threading.Event)
@@ -257,6 +270,10 @@ class Agent:
     another; the agent ends and systemd starts it (DM-163)."""
     _cursor: Cursor | None = None
     _retried: float | None = None
+    _handed: Command | None = None
+    """A command the stop's loop took while the box was busy and that is not
+    ``stop-run``: the queue's loop runs it next."""
+    _lock: threading.Lock = field(default_factory=threading.Lock)
 
     # --- the heartbeat ----------------------------------------------------------
 
@@ -289,22 +306,101 @@ class Agent:
     # --- the queue ----------------------------------------------------------------
 
     def turn(self) -> None:
-        """One turn of the queue: nothing while the box's lock is held,
-        else one long-poll and the command it gives. A failed request
-        raises to ``serve``."""
+        """One turn of the queue: a command the stop's loop handed over
+        first; nothing while the box's lock is held, else one long-poll and
+        the command it gives. A failed request raises to ``serve``."""
+        handed = self._take_handed()
+        if handed is not None:
+            self.handle(handed)
+            return
         if holders(self.root / LOCK):
             self.pause(BUSY_PAUSE_S)
             return
         self.sync()
         self.give_backups()
+        self._poll(self.handle)
+
+    def _poll(self, taken: Callable[[Command], None]) -> None:
+        """One long-poll; the command it gives to ``taken``."""
         asked = self.monotonic()
         command = self.client.next_command()
         if command is not None:
-            self.handle(command)
+            taken(command)
             return
         quick = self.monotonic() - asked
         if quick < QUIET_POLL_S:  # a Panel that holds no long-poll
             self.pause(QUIET_POLL_S - quick)
+
+    # --- stop-run ------------------------------------------------------------------
+
+    def watch(self) -> None:
+        """One turn of the stop's loop (DM-309): while the box's lock is held
+        -- a run of the agent's or of the console -- the long-poll goes on
+        here, the Panel gives ``stop-run`` alone then; it runs at once. Any
+        other command taken here goes to the queue's loop, run there as a
+        command taken while the box is busy; no more is asked for until it
+        is. A failed request raises to ``stops``."""
+        if self._has_handed() or not holders(self.root / LOCK):
+            self.pause(BUSY_PAUSE_S)
+            return
+        self._poll(self._taken_busy)
+
+    def _taken_busy(self, command: Command) -> None:
+        if command.verb == STOP_RUN:
+            self.handle(command)
+            return
+        with self._lock:
+            self._handed = command
+
+    def _has_handed(self) -> bool:
+        with self._lock:
+            return self._handed is not None
+
+    def _take_handed(self) -> Command | None:
+        with self._lock:
+            handed, self._handed = self._handed, None
+            return handed
+
+    def stops(self, stopping: Callable[[], bool]) -> None:
+        """The stop's loop: turns, a pause after each failed request."""
+        backoff = Backoff()
+        while not stopping():
+            if self._tried(self.watch, "stop-run"):
+                backoff.reset()
+            elif not backoff.wait(self.pause):
+                return
+
+    def _stop(self, command: Command, argv: list[str]) -> None:
+        """``stop-run``: no journal, no verdict of its own -- the Panel hears
+        that the run was signalled (``commands/<id>/stopped``) or the
+        machine's refusal (``refused-before-run``)."""
+        printed: list[str] = []
+        try:
+            result = self.runner.run(
+                [self.executable, "--json", STOP_RUN, *argv],
+                expect=(0, 1, 2),
+                timeout=None,
+                on_line=lambda stream, text, cut: (
+                    printed.append(text) if stream is Stream.STDOUT else None
+                ),
+            )
+            code: int | None = result.code
+        except RunnerError as error:
+            self.say(f"command {command.id}: {type(error).__name__}")
+            code = None
+        stopped = _stopped(printed) if code == 0 else None
+        if stopped is not None:
+            self.say(f"command {command.id}: run {stopped.stopped} is stopping")
+            self._deliver(
+                partial(self.client.stopped, command.id, stopped.stopped), "stopped"
+            )
+            return
+        refused = _refusal(printed)
+        self.say(f"command {command.id}: the machine's refusal {refused.refused}")
+        self._deliver(
+            partial(self.client.refuse, command.id, "refused-before-run", refused),
+            "refusal",
+        )
 
     def handle(self, command: Command) -> None:
         """A command taken: refused by its code, or run."""
@@ -315,6 +411,9 @@ class Agent:
             self._deliver(lambda: self.client.refuse(command.id, code), "refusal")
             return
         verb, argv = found
+        if verb.name == STOP_RUN:
+            self._stop(command, argv)
+            return
         line = [self.executable, "--json", "--command", command.id, verb.name, *argv]
         while True:
             ran = self._run(command, line)
@@ -329,6 +428,17 @@ class Agent:
             if not self.pause(BUSY_PAUSE_S):
                 return
 
+    def run_limit(self) -> float | None:
+        """``policies.limits.run`` of the box's passport copy; none without
+        it, or without a copy that reads (DM-309): a run that hangs is
+        stopped by ``stop-run``."""
+        copy = self.fs_root / PASSPORT_COPY
+        try:
+            passport = load_passport(copy) if copy.is_file() else None
+        except (ContractError, OSError):
+            passport = None
+        return limits_of(passport).run
+
     def _run(self, command: Command, argv: list[str]) -> str:
         """Run ``argv`` and stream its journal; ``busy`` -- the box's lock
         refused it before a run."""
@@ -342,7 +452,7 @@ class Agent:
                 result = self.runner.run(
                     argv,
                     expect=(0, 1, 2),
-                    timeout=RUN_TIMEOUT_S,
+                    timeout=self.run_limit(),
                     on_line=lambda stream, text, cut: (
                         printed.append(text) if stream is Stream.STDOUT else None
                     ),
@@ -595,6 +705,10 @@ class Agent:
             target=self.beats, args=(over,), name="pridem-heartbeat", daemon=True
         )
         heart.start()
+        watcher = threading.Thread(
+            target=self.stops, args=(over,), name="pridem-stop", daemon=True
+        )
+        watcher.start()
         self.queue(over)
         heart.join(self.heartbeat_s + 1)
 
@@ -625,6 +739,17 @@ class NotHeld(Exception):
     def __init__(self, seq: int) -> None:
         super().__init__(seq)
         self.seq = seq
+
+
+def _stopped(printed: list[str]) -> Stopped | None:
+    """What ``stop-run --json`` printed: the run it signalled; ``None`` --
+    no line that reads."""
+    for text in reversed(printed):
+        try:
+            return Stopped.model_validate_json(text)
+        except ValidationError:
+            continue
+    return None
 
 
 def _refusal(printed: list[str]) -> Busy | Coded:
@@ -708,6 +833,7 @@ def run_agent(
                 owner=uid,
                 heartbeat_s=registration.heartbeat_s,
                 full_state_s=registration.full_state_s,
+                fs_root=fs_root,
             ).serve(stopping)
     except AgentRunning as running:
         held = f" ({running})" if str(running) else ""

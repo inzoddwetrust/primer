@@ -50,7 +50,8 @@ is the SHA-256 of the DER of the first certificate of ``fullchain.pem``. After
 a reload the old workers still answer for a moment -- measured: the old and the
 new certificate alternate for about 0.1 s -- so ``served`` is
 ``SERVED_STEADY`` handshakes in a row ``SERVED_PAUSE_S`` apart, within
-``SERVED_WAIT_S``, or ``not-served``. Every step that places the pair reloads
+``policies.limits.ssl_served`` (without it -- until they do, DM-309), or
+``not-served``. Every step that places the pair reloads
 nginx once when nginx answers; a reload that failed is done again by the
 ``check`` of the next run, which sees nginx serve another certificate than the
 file (``serve``).
@@ -71,6 +72,7 @@ CN holds (REVIEW-0006 B30).
 """
 
 import hashlib
+import math
 import re
 import socket
 import ssl
@@ -114,7 +116,6 @@ RENEW_BEFORE = timedelta(days=30)
 EXPIRING_BEFORE = timedelta(days=7)
 SELF_SIGNED_DAYS = 90
 CERT_NAME = "pridem"
-CERTBOT_TIMEOUT_S = 600
 SELF_SIGNED_CN = "pridem"
 """The CN of the machine's self-signed pair: a CN holds 64 characters, a
 domain may be longer; the names are in the SAN (REVIEW-0006 B30)."""
@@ -124,8 +125,6 @@ SERVED_STEADY = 10
 """Handshakes in a row that must give one certificate: after a reload the
 old workers still answer for a moment (DM-185, measured)."""
 SERVED_PAUSE_S = 0.1
-SERVED_WAIT_S = 30.0
-HANDSHAKE_TIMEOUT_S = 5.0
 _PEM_CERT = re.compile(
     r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", re.DOTALL
 )
@@ -249,15 +248,16 @@ def file_fingerprint(root: Path) -> str:
         return "unreadable"
 
 
-def served_once(name: str, port: int) -> str | None:
+def served_once(name: str, port: int, timeout: float | None = None) -> str | None:
     """SHA-256 of the DER nginx gives one handshake on ``port`` of the host for
     the name ``name`` (SNI), read with no verification; ``None`` -- nobody
-    answers TLS there."""
+    answers TLS there. ``timeout`` -- of the handshake, ``policies.limits.http``;
+    ``None`` -- none (DM-309)."""
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
     try:
-        with socket.create_connection(("127.0.0.1", port), HANDSHAKE_TIMEOUT_S) as raw:
+        with socket.create_connection(("127.0.0.1", port), timeout) as raw:
             with context.wrap_socket(raw, server_hostname=name) as tls:
                 der = tls.getpeercert(binary_form=True)
     except OSError:  # refused, reset, timed out, a TLS alert (ssl.SSLError)
@@ -269,15 +269,17 @@ def served_steady(ctx: StepContext, name: str, port: int, want: str) -> str | No
     """``want`` once ``SERVED_STEADY`` handshakes in a row give it,
     ``SERVED_PAUSE_S`` apart. A reload leaves the old workers answering for a
     moment: the old and the new certificate alternate first (DM-185,
-    measured), so only a row counts. At ``SERVED_WAIT_S`` with no such row --
+    measured), so only a row counts. At ``policies.limits.ssl_served`` (none
+    without it, DM-309) with no such row --
     the last certificate seen that is not ``want`` (the old workers'), or
     ``None`` when nothing else answered: never ``want``, whichever answered
     last (DM-185 FIX: the last handshake of an alternation decided it)."""
-    deadline = time.monotonic() + SERVED_WAIT_S
+    limit = ctx.limits.ssl_served
+    deadline = math.inf if limit is None else time.monotonic() + limit
     row = 0
     other: str | None = None
     while True:
-        seen = served_once(name, port)
+        seen = served_once(name, port, ctx.limits.http)
         if seen == want:
             row += 1
             if row >= SERVED_STEADY:
@@ -298,7 +300,7 @@ def served_fact(
     or ``not-served``. Not ``required`` and nobody answers -- ``none``: nginx
     is not up yet, and the step that brings it up reads the pair."""
     file = file_fingerprint(root)
-    if not required and served_once(name, port) is None:
+    if not required and served_once(name, port, ctx.limits.http) is None:
         return "none"
     seen = served_steady(ctx, name, port, file)
     if seen != file:
@@ -306,12 +308,14 @@ def served_fact(
     return file
 
 
-def serving(root: Path, name: str, port: int) -> CheckResult:
+def serving(
+    root: Path, name: str, port: int, timeout: float | None = None
+) -> CheckResult:
     """``check``'s look at what nginx serves: another certificate than the
     file -- ``serve`` (a reload, again if the last one failed); nobody
     answering or the file's -- nothing to do."""
     file = file_fingerprint(root)
-    seen = served_once(name, port)
+    seen = served_once(name, port, timeout)
     if seen is None or seen == file:
         return CheckResult(False)
     params: dict[str, Json] = {"served": seen, "file": file}
@@ -484,7 +488,7 @@ def issue(ctx: StepContext, root: Path, names: list[str], secrets: Secrets) -> N
             "--expand",
             *[word for name in names for word in ("-d", name)],
         ),
-        timeout=CERTBOT_TIMEOUT_S,
+        timeout=ctx.limits.certbot,
     )
     _copy_issued(root, secrets)
     reload_nginx(ctx, root)
@@ -499,7 +503,7 @@ def renew(ctx: StepContext, root: Path, secrets: Secrets) -> bool:
         argv(
             root, "run", "--rm", "certbot", "renew", "--webroot", "-w", "/var/www/acme"
         ),
-        timeout=CERTBOT_TIMEOUT_S,
+        timeout=ctx.limits.certbot,
     )
     return _copy_issued(root, secrets)
 
@@ -577,13 +581,13 @@ class TlsFiles(Step):
         if given is not None:
             if _placed(self.root) != given:
                 return needed
-            return serving(self.root, names[0], self.port)
+            return serving(self.root, names[0], self.port, ctx.limits.http)
         if not pair_matches(ctx, self.root):
             return needed  # torn by a crash between the two renames
         facts = cert_facts(ctx, self.root)
         kept = mode == "letsencrypt" and not facts["self_signed"]  # issued: ssl's
         if kept or _fresh(facts, names, self._now()):
-            return serving(self.root, names[0], self.port)
+            return serving(self.root, names[0], self.port, ctx.limits.http)
         return needed
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:
@@ -593,7 +597,7 @@ class TlsFiles(Step):
                 place_pair(self.root, *provided_pair(passport))
             else:
                 self_sign(ctx, self.root, self._names())
-        if served_once(self._names()[0], self.port) is not None:
+        if served_once(self._names()[0], self.port, ctx.limits.http) is not None:
             reload_nginx(ctx, self.root)  # nginx runs: it reads the pair now
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
@@ -786,15 +790,15 @@ class SslRenew(Step):
             given = provided_pair(_passport(self.fetched))  # before writing (B29)
             if _placed(self.root) != given:
                 return CheckResult(True, local_code("place"), {"act": "place"})
-            return self._serving()
+            return self._serving(ctx)
         # the machine's self-signed pair -- self-signed, defer, letsencrypt
         # before its issue -- or a pair the machine did not sign (B7)
         facts = cert_facts(ctx, self.root)
         names = strings(facts["domains"])
         if not facts["self_signed"]:
-            return self._serving()  # a CA's: never signed over
+            return self._serving(ctx)  # a CA's: never signed over
         if pair_matches(ctx, self.root) and _fresh(facts, names, self._now()):
-            return self._serving()
+            return self._serving(ctx)
         params: dict[str, Json] = {"domains": list[Json](names)}
         return CheckResult(True, local_code("sign", params), {"act": "sign", **params})
 
@@ -803,11 +807,11 @@ class SslRenew(Step):
         names = cert_names(cert_path(self.root))
         return names[0] if names else None
 
-    def _serving(self) -> CheckResult:
+    def _serving(self, ctx: StepContext) -> CheckResult:
         name = self._name()
         if name is None:
             return CheckResult(False)
-        return serving(self.root, name, self.port)
+        return serving(self.root, name, self.port, ctx.limits.http)
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:
         what = check.data.get("act")
@@ -815,7 +819,10 @@ class SslRenew(Step):
             copied = renew(ctx, self.root, self.secrets)
             self.renewed = copied
             name = self._name()
-            stale = name is not None and serving(self.root, name, self.port).needed
+            stale = (
+                name is not None
+                and serving(self.root, name, self.port, ctx.limits.http).needed
+            )
             if copied or stale:
                 reload_nginx(ctx, self.root)
             return

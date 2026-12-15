@@ -61,7 +61,7 @@ from pridem.steps.base import (
     local_code,
 )
 from pridem.steps.git import Repo, repo, run_git
-from pridem.steps.keys import KEY_CODES, FreshKeys, by_key
+from pridem.steps.keys import KEY_CODES
 
 ALL_MODES: frozenset[Mode] = frozenset({"install", "deploy", "reinstall"})
 
@@ -80,14 +80,17 @@ def _known[T](value: T | None, what: str) -> T:
 @dataclass(frozen=True)
 class Hold:
     """What ``update <component>`` keeps as the box runs it (DM-237, TZ
-    0.7.47 R): ``commit`` -- the product at the commit of its ``current``
-    (a brand or a service updated alone); ``packages`` -- every package by
+    0.7.47 R): ``release`` -- the product as its ``current`` runs it (a brand
+    or a service updated alone): the name of that release, a commit (a
+    branch's or a commit's) or a tag -- the same release, never the head of
+    ``product.ref`` (DM-309: a brand updated on a box running a tag took the
+    head of the branch); ``packages`` -- every package by
     branch at the commit of its link (the product or a service updated);
     ``services`` -- every service at the release of its ``current`` where it
     is not the lock's (a version tried on a test box stays until the product
     is updated). All decided by what is on the disk."""
 
-    commit: str | None = None
+    release: str | None = None
     packages: bool = False
     services: bool = False
 
@@ -106,9 +109,6 @@ class Resolved:
     tries: dict[str, str] = field(default_factory=dict)
     """``update --try <service>=<version>``: the version a test box runs in
     place of the lock's; ``check_lock`` puts it in ``lock``."""
-    fresh: FreshKeys | None = None
-    """The run's keys minted now: a refusal of one of them by its repository
-    is a wait again, not a red step (DM-111)."""
     hold: Hold | None = None
     """``update <component>`` (DM-237): what stays as the box runs it."""
 
@@ -163,7 +163,6 @@ def remote_target(
     found: Repo,
     ref: str,
     tag: bool,
-    fresh: FreshKeys | None = None,
 ) -> Target | None:
     """The commit of ``ref`` on the remote (``git ls-remote``); ``None`` if missing.
 
@@ -173,7 +172,7 @@ def remote_target(
     """
     full = f"refs/tags/{ref}" if tag else f"refs/heads/{ref}"
     argv = ["ls-remote", found.url(), full, f"{full}^{{}}"]
-    _, lines = by_key(ctx, fresh, found, lambda: run_git(ctx, root, argv))
+    _, lines = run_git(ctx, root, argv)
     commits: dict[str, str] = {}
     for line in lines:
         commit, _, name = line.partition("\t")
@@ -328,12 +327,10 @@ class Checkout:
         stack: str,
         found: Repo,
         bare: Path | None = None,
-        fresh: FreshKeys | None = None,
     ) -> None:
         self.root = root
         self.stack = stack
         self.repo = found
-        self.fresh = fresh
         self.home = root / "opt" / stack
         self.bare = bare or self.home / "git"
         self.releases = self.home / "releases"
@@ -358,12 +355,7 @@ class Checkout:
         else:
             self.git(ctx, "remote", "set-url", "origin", self.repo.url())
         args = ("fetch", "--quiet", "--prune", "--tags", "--force", "origin")
-        by_key(
-            ctx,
-            self.fresh,
-            self.repo,
-            lambda: self.git(ctx, *args, "+refs/heads/*:refs/heads/*"),
-        )
+        self.git(ctx, *args, "+refs/heads/*:refs/heads/*")
 
     def show(self, ctx: StepContext, commit: str, path: str) -> str | None:
         """``git show <commit>:<path>``: the target commit's file, or ``None``
@@ -529,27 +521,46 @@ class FetchRoot(_SourceStep):
         commit starts is ``ambiguous-commit`` with them."""
         super().__init__(resolved, root)
         self.stack = stack
-        self.checkout = Checkout(root, stack, repo(address), fresh=resolved.fresh)
+        self.checkout = Checkout(root, stack, repo(address))
         self.ref = ref
         self.tag = tag
         self.target: Target | None = None
 
     def _target(self, ctx: StepContext) -> Target | None:
         hold = self.resolved.hold
-        if hold is not None and hold.commit is not None:
+        if hold is not None and hold.release is not None:
             # the product as the box runs it (update of a brand or a service
-            # alone, DM-237): its commit, no remote asked
-            return Target(self.ref, False, hold.commit)
+            # alone, DM-237): its release, no remote asked
+            return self._held(ctx, hold.release)
         kinds = (True, False) if self.tag is None else (self.tag,)
         for tag in kinds:
-            found = remote_target(
-                ctx, self.root, self.checkout.repo, self.ref, tag, self.resolved.fresh
-            )
+            found = remote_target(ctx, self.root, self.checkout.repo, self.ref, tag)
             if found is not None:
                 return found
         if self._by_hex() and (self.checkout.bare / "HEAD").exists():
             return self._commit(ctx)
         return None
+
+    def _held(self, ctx: StepContext, release: str) -> Target:
+        """The release ``current`` names: a commit is its own target; a tag --
+        its release's commit, read from the release on the box (DM-309), so
+        the tag stays the release's name and the head of a branch is never
+        taken for it."""
+        if COMMIT.fullmatch(release) is not None:
+            return Target(self.ref, False, release)
+        where = self.checkout.releases / release
+        _, lines = run_git(ctx, self.root, ["-C", str(where), "rev-parse", "HEAD"])
+        commit = lines[0].strip() if lines else ""
+        if COMMIT.fullmatch(commit) is None:
+            raise StepFailed(
+                "not-a-commit",
+                {
+                    "repo": self.checkout.repo.address,
+                    "ref": release,
+                    "commit": commit[:80],
+                },
+            )
+        return Target(release, True, commit)
 
     def _by_hex(self) -> bool:
         """The ref may be a commit: a test box's ref of hex (DM-248)."""
@@ -645,13 +656,8 @@ class FetchRoot(_SourceStep):
         if self.target is None and COMMIT.fullmatch(self.ref) is not None:
             # not on a branch or a tag of the remote: asked for by its hash --
             # GitHub gives any commit it can reach, a pull request's included
-            by_key(
-                ctx,
-                self.resolved.fresh,
-                self.checkout.repo,
-                lambda: self.checkout.git(
-                    ctx, "fetch", "--quiet", "origin", self.ref, expect=(0, 1, 128)
-                ),
+            self.checkout.git(
+                ctx, "fetch", "--quiet", "origin", self.ref, expect=(0, 1, 128)
             )
             self.target = self._commit(ctx)
         if self.target is None:
@@ -732,9 +738,7 @@ class CheckLock(_SourceStep):
                 # product's range (TZ 0.7.47 R)
                 version = self._newest(ctx, name, dependency.repo, dependency.version)
             tag = f"v{version}"
-            target = remote_target(
-                ctx, self.root, repo(dependency.repo), tag, True, self.resolved.fresh
-            )
+            target = remote_target(ctx, self.root, repo(dependency.repo), tag, True)
             if target is None:
                 raise StepFailed(
                     "missing-tag",
@@ -750,9 +754,7 @@ class CheckLock(_SourceStep):
         """The newest release ``vX.Y.Z`` of a service in the product's range."""
         found = repo(address)
         argv = ["ls-remote", "--tags", found.url()]
-        _, lines = by_key(
-            ctx, self.resolved.fresh, found, lambda: run_git(ctx, self.root, argv)
-        )
+        _, lines = run_git(ctx, self.root, argv)
         versions: list[Version] = []
         for line in lines:
             ref = line.partition("\t")[2]
@@ -809,9 +811,7 @@ class CheckLock(_SourceStep):
             dependency = product.dependencies[name]
             entry = lock.dependencies[name]
             found = repo(dependency.repo)
-            target = remote_target(
-                ctx, self.root, found, entry.tag, True, self.resolved.fresh
-            )
+            target = remote_target(ctx, self.root, found, entry.tag, True)
             if target is None:
                 raise StepFailed(
                     "missing-tag",
@@ -873,9 +873,7 @@ class FetchServices(_SourceStep):
             dependency = product.dependencies[name]
             entry = lock.dependencies[name]
             found = repo(dependency.repo)
-            target = remote_target(
-                ctx, self.root, found, entry.tag, True, self.resolved.fresh
-            )
+            target = remote_target(ctx, self.root, found, entry.tag, True)
             if target is None:  # check_lock says it in its verify; doctor runs
                 # none -- the remote holds no such tag: this step's code, never
                 # an exception (DM-92 FIX)
@@ -883,8 +881,7 @@ class FetchServices(_SourceStep):
                     "missing-tag",
                     {"service": name, "tag": entry.tag, "repo": dependency.repo},
                 )
-            fresh = self.resolved.fresh
-            out.append((Checkout(self.root, name, found, fresh=fresh), target))
+            out.append((Checkout(self.root, name, found), target))
         return out
 
     def _read(self, ctx: StepContext, checkout: Checkout, target: Target) -> None:
@@ -1052,9 +1049,7 @@ class FetchPackages(_SourceStep):
                 tag = f"{package.branch}@{held.commit[:12]}"
             elif package.branch is not None:
                 # the newest commit of the branch, its release by the commit
-                head = remote_target(
-                    ctx, self.root, found, package.branch, False, self.resolved.fresh
-                )
+                head = remote_target(ctx, self.root, found, package.branch, False)
                 if head is None:
                     raise StepFailed(
                         "missing-branch",
@@ -1071,16 +1066,12 @@ class FetchPackages(_SourceStep):
                     "dir-clash", {"slots": _j([other[1], slot]), "release": release}
                 )
             bare = self.root / "opt" / self.stack / "packages" / f"{found.alias}.git"
-            checkout = Checkout(
-                self.root, self.stack, found, bare=bare, fresh=self.resolved.fresh
-            )
+            checkout = Checkout(self.root, self.stack, found, bare=bare)
             if head is not None:
                 # named as a tag's release is, by its directory: <repo>@<commit12>
                 target = Target(release, True, head.commit)
             else:
-                tagged = remote_target(
-                    ctx, self.root, found, tag, True, self.resolved.fresh
-                )
+                tagged = remote_target(ctx, self.root, found, tag, True)
                 if tagged is None:
                     raise StepFailed(
                         "missing-tag", {"slot": slot, "tag": tag, "repo": package.repo}
@@ -1222,13 +1213,11 @@ def source_steps(
     packages: Mapping[str, Package] | None = None,
     tries: Mapping[str, str] | None = None,
     chosen: Chosen | None = None,
-    fresh: FreshKeys | None = None,
     hold: Hold | None = None,
 ) -> tuple[Resolved, list[Step]]:
     """The ``sources`` ladder a plan builder puts after ``host``; ``chosen`` --
-    the dependencies the box uses (``None`` -- every one); ``fresh`` -- the
-    run's keys minted now (DM-111)."""
-    resolved = Resolved(tries=dict(tries or {}), fresh=fresh, hold=hold)
+    the dependencies the box uses (``None`` -- every one)."""
+    resolved = Resolved(tries=dict(tries or {}), hold=hold)
     steps: list[Step] = [
         FetchRoot(resolved, root, stack=stack, address=address, ref=ref, tag=tag),
         CheckLock(resolved, root, chosen),

@@ -12,6 +12,7 @@ request                                body                  answer
 ``POST heartbeat``                     ``Heartbeat``         empty
 ``GET commands/next`` (long-poll)      --                    ``Command`` / 204
 ``POST commands/<id>/refusal``         ``CommandRefusal``    empty
+``POST commands/<id>/stopped``         ``CommandStopped``    empty
 ``POST runs/<run_id>/events``          ``EventBatch``        ``EventsAccepted``
 ``POST runs/<run_id>/verdict``         ``VerdictEnvelope``   empty
 ``POST history``                       ``HistoryBatch``      ``HistoryAccepted``
@@ -304,6 +305,17 @@ class CommandRefusal(Strict):
         return self
 
 
+class CommandStopped(Strict):
+    """``POST commands/<id>/stopped``: the command ``stop-run`` signalled the
+    run that held the box (DM-309) -- it writes no verdict of its own. The
+    run stopped goes on to its ``finally`` and its red verdict
+    (``interrupted``), which come as any run's. A ``stop-run`` the machine
+    refused (no run, another run) is a ``CommandRefusal``
+    (``refused-before-run``) as any refused command."""
+
+    run_id: RunId
+
+
 # --- a run ------------------------------------------------------------------------
 
 
@@ -448,6 +460,7 @@ MESSAGES: tuple[type[Strict], ...] = (
     Heartbeat,
     Command,
     CommandRefusal,
+    CommandStopped,
     EventBatch,
     EventsAccepted,
     VerdictEnvelope,

@@ -46,17 +46,10 @@ def _write_key_in_place(root: Path) -> None:
     assert ssh_config_differs(root, [repo(ADDRESS, write=True)]) == []
 
 
-def _step(root: Path, *ticks: float) -> WriteKey:
-    clock = iter(ticks)
-    return WriteKey(
-        ADDRESS,
-        root,
-        git_dir=root / "box.git",
-        commit=COMMIT,
-        wait_s=100,
-        clock=lambda: next(clock),
-        sleep=lambda _: None,
-    )
+def _step(root: Path) -> WriteKey:
+    """The write key of ``ADDRESS``. Changed by DM-309 (the owner's word
+    14.12): no wait to give it."""
+    return WriteKey(ADDRESS, root, git_dir=root / "box.git", commit=COMMIT)
 
 
 def test_the_write_key_is_its_own_pair_and_alias(tmp_path: Path) -> None:
@@ -70,24 +63,27 @@ def test_the_write_key_is_its_own_pair_and_alias(tmp_path: Path) -> None:
     config = (tmp_path / KEYS / "ssh_config").read_text()
     assert f"Host {WRITE}\n" in config
     assert f"  IdentityFile {tmp_path / KEYS / WRITE}\n" in config
-    outcome, _ = run(tmp_path, _step(tmp_path, 0.0), [_dry(tmp_path, 0)] * 2)
+    outcome, _ = run(tmp_path, _step(tmp_path), [_dry(tmp_path, 0)] * 2)
     assert outcome.code is ExitCode.OK, outcome.steps
     assert outcome.steps[0].verify["alias"] == WRITE
 
 
 def test_a_write_key_refused_is_left_undone(tmp_path: Path) -> None:
-    """The key in place, the dry push refused until the wait ends: ``no-access``,
-    left undone -- the release is out and running by then. ssh that reaches
-    nothing: ``unreachable`` at once, left undone too."""
+    """The key in place, the dry push refused: ``no-access``, left undone --
+    the release is out and running by then. ssh that reaches nothing:
+    ``unreachable`` at once, left undone too.
+
+    Changed by DM-309 (the owner's word 14.12): ``no-access`` at once, on the
+    one look of ``check`` -- no wait."""
     _write_key_in_place(tmp_path)
     refused = _dry(tmp_path, 128, (Stream.STDERR, "ERROR: read only key"))
-    outcome, _ = run(tmp_path, _step(tmp_path, 0.0, 101.0), [refused] * 3)
+    outcome, _ = run(tmp_path, _step(tmp_path), [refused])
     assert outcome.code is ExitCode.INCOMPLETE, outcome.steps
     [left] = outcome.incomplete
     assert left.what == "write_key"
     assert left.reason.code == "write_key:no-access"
     lost = _dry(tmp_path, 128, (Stream.STDERR, "ssh: connect to host github.com"))
-    outcome, _ = run(tmp_path, _step(tmp_path, 0.0), [lost])
+    outcome, _ = run(tmp_path, _step(tmp_path), [lost])
     assert outcome.code is ExitCode.INCOMPLETE, outcome.steps
     assert [i.reason for i in outcome.incomplete] == [
         Code("write_key:unreachable", {"repo": ADDRESS})
@@ -106,20 +102,18 @@ def _without_types(data: dict[str, object]) -> None:
 def test_the_types_go_after_finalize_and_a_test_box_has_a_write_key(
     tmp_path: Path,
 ) -> None:
-    """The root stack: ``final_check``, ``finalize``, then ``write_key`` and
-    ``types`` -- a red deploy never reaches them. The pair: a product without
-    ``types`` gets no write key."""
+    """The root stack: ``finalize``, then ``write_key`` and ``types`` -- a red
+    deploy never reaches them. The pair: a product without ``types`` gets no
+    write key.
+
+    Changed by DM-309 (the owner's word 14.12): no ``final_check`` before
+    ``finalize``."""
     made, _ = planned(tmp_path / "with", "core")  # the fixture declares types
     [root] = deferred(made, "pridem-finalize")
-    assert [step.name for step in root.steps] == [
-        "final_check",
-        "finalize",
-        "write_key",
-        "types",
-    ]
+    assert [step.name for step in root.steps] == ["finalize", "write_key", "types"]
     made, _ = planned(tmp_path / "without", "core", product_patch=_without_types)
     [root] = deferred(made, "pridem-finalize")
-    assert [step.name for step in root.steps] == ["final_check", "finalize", "types"]
+    assert [step.name for step in root.steps] == ["finalize", "types"]
 
 
 def test_types_without_generate_are_refused_by_the_schema() -> None:

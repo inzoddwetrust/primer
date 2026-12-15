@@ -6,13 +6,16 @@ env; ``doctor`` never asks -- it writes nothing.
 A secret (its schema ``format: password`` / ``writeOnly``) is read with the
 echo off, everything else with it. The answer is checked against the field's
 schema at once -- its length, form, choices -- and asked again with the
-reason, never with the value; an empty answer, a closed terminal or ten
-minutes with none is no answer. The read is a loop of ``select``: a signal
+reason, never with the value; an empty answer or a closed terminal is no
+answer. A question waits for its answer with no end of its own (DM-309, the
+owner's word 14.12: no number of the machine stops a run) -- Ctrl-C or
+``stop-run`` ends it. The read is a loop of ``select``: a signal
 (Ctrl-C, a lost terminal) is only counted by the machine's handler (DM-92),
 and a blocking read would go on after it -- the loop checks the interrupt
 between its waits. Every console's live line stops while the person answers.
 """
 
+import math
 import re
 import select
 import sys
@@ -25,8 +28,6 @@ from pridem.events import Json, paused
 from pridem.interrupt import Interrupt
 from pridem.steps.passport import Ask
 
-ANSWER_WAIT_S = 600.0
-"""Ten minutes a question: the box's lock holds every deploy meanwhile."""
 POLL_S = 0.5
 
 
@@ -55,13 +56,14 @@ def read_answer(
     *,
     hidden: bool,
     interrupt: Interrupt,
-    wait_s: float,
+    wait_s: float | None,
     stdin: TextIO,
     stderr: TextIO,
 ) -> str:
     """One answer: ``question`` on ``stderr``, a line from ``stdin`` --
     without the echo when ``hidden``. ``""`` -- none: EOF, or ``wait_s``
-    passed. A counted signal raises ``Interrupted`` (``interrupt.check``)."""
+    passed (``None`` -- no end). A counted signal raises ``Interrupted``
+    (``interrupt.check``)."""
     stderr.write(question)
     stderr.flush()
     fd = stdin.fileno()
@@ -71,7 +73,7 @@ def read_answer(
         quiet[3] &= ~termios.ECHO
         termios.tcsetattr(fd, termios.TCSADRAIN, quiet)
     try:
-        deadline = time.monotonic() + wait_s
+        deadline = math.inf if wait_s is None else time.monotonic() + wait_s
         while time.monotonic() < deadline:
             interrupt.check()
             ready, _, _ = select.select([stdin], [], [], POLL_S)
@@ -88,7 +90,7 @@ def read_answer(
 def terminal_asker(
     interrupt: Interrupt,
     *,
-    wait_s: float = ANSWER_WAIT_S,
+    wait_s: float | None = None,
     stdin: TextIO | None = None,
     stderr: TextIO | None = None,
 ) -> Ask:

@@ -27,7 +27,6 @@ from pridem.events import (
     Code,
     ConsoleSink,
     Json,
-    KeyAttempt,
     KeyNeeded,
     RecipientNeeded,
     Secrets,
@@ -164,9 +163,12 @@ def test_colors_on_a_terminal_and_never_under_no_color() -> None:
         assert "\x1b[3" not in plain.getvalue(), environ
 
 
-def test_a_key_to_add_is_a_block_with_its_page_its_rights_and_the_wait() -> None:
+def test_a_key_to_add_is_a_block_with_its_page_its_rights_and_what_next() -> None:
     """The key whole, where it goes, read-only in green words or write with its
-    reason, that the box goes on by itself, and how long it waits."""
+    reason, and what to run once it is added.
+
+    Changed by DM-309 (the owner's word 14.12): the box does not wait for the
+    key -- the block says to run ``key-check``, then the deploy again."""
     out = io.StringIO()
     _console(out).notice(
         KeyNeeded(
@@ -175,7 +177,6 @@ def test_a_key_to_add_is_a_block_with_its_page_its_rights_and_the_wait() -> None
             page=keys_page("git@github.com:VELO2026-app/velo.git"),
             write=False,
             why=None,
-            wait_s=1800,
         )
     )
     printed = out.getvalue()
@@ -185,13 +186,11 @@ def test_a_key_to_add_is_a_block_with_its_page_its_rights_and_the_wait() -> None
     assert "\nssh-ed25519 AAAA velo\n" in printed
     assert "Go to: https://github.com/VELO2026-app/velo/settings/keys" in printed
     assert "READ-ONLY is enough: do NOT tick 'Allow write access'." in printed
-    assert (
-        "Waiting for access to git@github.com:VELO2026-app/velo.git, up to 30m00s"
-        in printed
-    )
+    assert "Added it? Run key-check, then the deploy again." in printed
+    assert "Waiting" not in printed
     out = io.StringIO()
     _console(out).notice(
-        KeyNeeded("x", "k", None, True, "the box pushes the generated types", 60)
+        KeyNeeded("x", "k", None, True, "the box pushes the generated types")
     )
     assert (
         "IMPORTANT: tick 'Allow write access' — the box pushes the generated types."
@@ -337,13 +336,14 @@ def test_every_step_of_the_machine_has_a_title() -> None:
 
 def test_the_key_step_hands_the_console_its_block(tmp_path: Path) -> None:
     """The ceremony of a key (``deploy_key``): minted, not yet working -- the
-    step tells the console the key whole, its page, read-only, and how long
-    it waits; the journal keeps its lines as before. The pair: a key that
-    works tells the console nothing.
+    step tells the console the key whole, its page, read-only; the journal
+    keeps its lines as before. The pair: a key that works tells the console
+    nothing.
 
-    Changed by DM-126: the key of the pair is one a run saw work steadily --
-    three looks in a row end the first ceremony; a key no run saw steady is
-    fresh in the next run and has its block again."""
+    Changed by DM-126: the key of the pair is one a run saw work steadily.
+    Changed by DM-309 (the owner's word 14.12): no wait and no look after the
+    block -- the run is red ``no-access`` at once; the key once added, the
+    next run's one look finds it and says nothing."""
     from itertools import count
 
     from plan_support import ListSink
@@ -352,10 +352,10 @@ def test_the_key_step_hands_the_console_its_block(tmp_path: Path) -> None:
     from pridem.plan import Plan, StackSteps
     from pridem.steps.keys import DeployKey
 
-    def plan(step: DeployKey, calls: list[FakeCall], got: list[object]) -> None:
+    def plan(step: DeployKey, calls: list[FakeCall], got: list[object]) -> str:
         ticks = count()
         with _KeygenRunner(*calls) as runner:  # it writes the key files keygen would
-            Plan(
+            outcome = Plan(
                 [StackSteps("pridem-sources", [step], root=True)],
                 mode="install",
                 role="test",
@@ -364,52 +364,27 @@ def test_the_key_step_hands_the_console_its_block(tmp_path: Path) -> None:
                 clock=lambda: float(next(ticks)),
                 notice=got.append,
             ).run()
+        return outcome.code.name
 
     got: list[object] = []
-    clock = count()  # DM-247: every look reads the clock -- what is left
-    step = DeployKey(
-        ADDRESS,
-        tmp_path,
-        wait_s=100,
-        clock=lambda: float(next(clock)),
-        sleep=lambda s: None,
-    )
-    plan(
-        step,
-        [
-            keygen(tmp_path),
-            lsremote(tmp_path, 128),
-            lsremote(tmp_path, 0),
-            lsremote(tmp_path, 0),
-            lsremote(tmp_path, 0),
-            lsremote(tmp_path, 0),
-        ],
-        got,
-    )
-    # DM-247: each look of the wait is a key_attempt -- the journal's, not the
-    # console's block
-    attempts = [n for n in got if isinstance(n, KeyAttempt)]
-    assert [(a.attempt, a.result) for a in attempts] == [
-        (1, "refused"),
-        (2, "access"),
-        (3, "access"),
-        (4, "access"),
-    ]
-    assert [n for n in got if not isinstance(n, KeyAttempt)] == [
+    assert plan(DeployKey(ADDRESS, tmp_path), [keygen(tmp_path)], got) == "FAILED"
+    assert got == [
         KeyNeeded(
             repo=ADDRESS,
             key=PUBLIC.strip(),
             page=keys_page(ADDRESS),
             write=False,
             why=None,
-            wait_s=100,
         )
     ]
     again: list[object] = []
-    plan(
-        DeployKey(ADDRESS, tmp_path),
-        [lsremote(tmp_path, 0), lsremote(tmp_path, 0)],
-        again,
+    assert (
+        plan(
+            DeployKey(ADDRESS, tmp_path),
+            [lsremote(tmp_path, 0), lsremote(tmp_path, 0)],
+            again,
+        )
+        == "OK"
     )
     assert again == []
 
@@ -456,27 +431,27 @@ def test_the_box_s_age_key_is_a_block_once_and_a_sentence_after(tmp_path: Path) 
 
 
 def test_the_recipient_block_says_where_the_key_goes() -> None:
-    """Changed by DM-241: the block says the Panel gives the passport; the
-    pair -- no wait, no waiting line."""
+    """Changed by DM-241: the block says the Panel gives the passport.
+    Changed by DM-309 (the owner's word 14.12): no wait, no waiting line --
+    the block says to run the deploy again."""
     out = io.StringIO()
-    _console(out).notice(RecipientNeeded("age1abc", 1800))
+    _console(out).notice(RecipientNeeded("age1abc"))
     printed = out.getvalue()
     assert "Passport of this box — the Panel gives it" in printed
     assert "\nage1abc\n" in printed
     assert "drop the server's passport into the Panel" in printed
+    assert "Then run the deploy again: the box reads its passport." in printed
     assert "ops repository" not in printed
-    assert (
-        "Waiting for the Panel to give this box its passport, up to 30m00s" in printed
-    )
-    out = io.StringIO()
-    _console(out).notice(RecipientNeeded("age1abc", 0))
-    assert "Waiting" not in out.getvalue()
+    assert "Waiting" not in printed
 
 
-def test_the_wait_for_the_passport_s_recipient_is_a_block(tmp_path: Path) -> None:
-    """DM-107 FIX, changed by DM-241: ``fetch_passport`` waits for the Panel to
-    give the box its passport -- it tells the console the box's key and how
-    long it waits, once; the pair: a passport there tells nothing."""
+def test_a_box_not_a_recipient_is_a_block_and_red_at_once(tmp_path: Path) -> None:
+    """DM-107 FIX, changed by DM-241: ``fetch_passport`` tells the console the
+    box's key when the Panel's passport is not for it; the pair: a passport
+    there tells nothing.
+
+    Changed by DM-309 (the owner's word 14.12): no wait -- the block once, the
+    run red ``fetch_passport:not-recipient`` at once."""
     from itertools import count
 
     from plan_support import ListSink
@@ -492,9 +467,9 @@ def test_the_wait_for_the_passport_s_recipient_is_a_block(tmp_path: Path) -> Non
 
     from pridem.plan import Plan, StackSteps
 
-    def run(steps: list[object], got: list[object]) -> None:
+    def run(steps: list[object], got: list[object]) -> str | None:
         ticks = count()
-        Plan(
+        outcome = Plan(
             [StackSteps("pridem-passport", steps, root=True)],  # type: ignore[arg-type]
             mode="install",
             role="test",
@@ -503,25 +478,23 @@ def test_the_wait_for_the_passport_s_recipient_is_a_block(tmp_path: Path) -> Non
             clock=lambda: float(next(ticks)),
             notice=got.append,
         ).run()
+        reason = outcome.steps[0].reason
+        return None if reason is None else reason.code
 
     root = tmp_path / "box"
     public = box_key(root)
     owner = mint(tmp_path / "owner.key")
     panel = PassportPanel(root)
     panel.put(encrypt(tmp_path, passport(), owner))
-
-    def panel_adds_the_box(seconds: float) -> None:
-        panel.put(encrypt(tmp_path, passport(), owner, public))
-
-    _, steps = panel_steps(root, panel, wait_s=100, sleep=panel_adds_the_box)
+    _, steps = panel_steps(root, panel)
     got: list[object] = []
-    run(list(steps), got)
-    waited = [n for n in got if isinstance(n, RecipientNeeded) and n.wait_s]
-    assert waited == [RecipientNeeded(key=public, wait_s=100)]
+    assert run(list(steps), got) == "fetch_passport:not-recipient"
+    assert got == [RecipientNeeded(key=public)]
+    panel.put(encrypt(tmp_path, passport(), owner, public))
     _, steps = panel_steps(root, panel)
     again: list[object] = []
-    run(list(steps), again)
-    assert [n for n in again if isinstance(n, RecipientNeeded) and n.wait_s] == []
+    assert run(list(steps), again) is None
+    assert [n for n in again if isinstance(n, RecipientNeeded)] == []
 
 
 class _Waits(Step):
@@ -538,7 +511,7 @@ class _Waits(Step):
         return CheckResult(True, local_code("wait"))
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:
-        ctx.notice(RecipientNeeded(key="age1pridemconsolekey", wait_s=0))
+        ctx.notice(RecipientNeeded(key="age1pridemconsolekey"))
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         return Verified({"version": 1})

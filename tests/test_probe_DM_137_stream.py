@@ -42,7 +42,8 @@ def _secret(root: Path) -> str:
 class Talking(ScriptedStep):
     """A step that says what a run says: a line in two pieces with a known
     secret across their seam and a notice between them, a second notice,
-    then ``lines`` more lines -- enough to pass a small journal limit."""
+    then ``lines`` more lines -- enough to pass a small journal limit.
+    Changed by DM-309 (the owner's word 14.12): its notices name no wait."""
 
     def __init__(self, name: str, order: int, secret: str, lines: int) -> None:
         super().__init__(name, order, Journal())
@@ -62,11 +63,10 @@ class Talking(ScriptedStep):
                 page="https://github.com/a/blank/settings/keys",
                 write=False,
                 why=None,
-                wait_s=1800,
             )
         )
         ctx.on_line(Stream.STDOUT, self.secret[half:] + " end", False)
-        ctx.notice(RecipientNeeded(key="age1pridemtestrecipient", wait_s=0))
+        ctx.notice(RecipientNeeded(key="age1pridemtestrecipient"))
         for number in range(self.lines):
             ctx.on_line(Stream.STDERR, f"line {number} " + "x" * 80, False)
 
@@ -261,7 +261,10 @@ def test_a_failure_to_write_the_end_is_said_and_keeps_the_code(
 def test_a_notice_is_cleaned_of_known_secrets(tmp_path: Path) -> None:
     """A notice carries what a step put in it: a known secret in it is
     cleaned in the journal, as every line is (contract 2 rule 2). The pair:
-    the rest of the notice is there."""
+    the rest of the notice is there.
+
+    Changed by DM-309 (the owner's word 14.12): the key's notice has no ``wait_s``
+    and no ``again`` -- no run waits for a key."""
     blank_box(tmp_path)
     secret = _secret(tmp_path)
 
@@ -274,7 +277,6 @@ def test_a_notice_is_cleaned_of_known_secrets(tmp_path: Path) -> None:
                     page=None,
                     write=True,
                     why=f"it pushes with {secret}",
-                    wait_s=0,
                 )
             )
 
@@ -287,8 +289,6 @@ def test_a_notice_is_cleaned_of_known_secrets(tmp_path: Path) -> None:
         "key": KEY,
         "write": True,
         "why": "it pushes with [redacted]",
-        "wait_s": 0,
-        "again": False,
     }
 
 

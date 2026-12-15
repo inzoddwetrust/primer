@@ -40,6 +40,7 @@ host files under ``root``; the machine's limits are constants.
 import fcntl
 import ipaddress
 import json
+import math
 import os
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -51,25 +52,18 @@ from pridem.files import atomic_write, private_dir
 from pridem.runner import Stream
 from pridem.stacks import names as machine
 from pridem.steps.base import (
+    COMMAND,
     CheckResult,
     Mode,
     StepContext,
     StepFailed,
     Verified,
+    _Command,
+    limit_of,
     local_code,
 )
 from pridem.steps.base import Step as _Step
 from pridem.steps.compose import EGRESS_NETWORK, NETWORK
-
-APT_LOCK_TIMEOUT_S = 600
-"""How long ``apt`` waits for a dpkg lock another actor holds: a constant of
-the machine, not a passport field; longer means the host is not quiet."""
-
-MIN_FREE_DISK_GIB = 10
-"""Free space the root file system needs before anything is built."""
-
-QUIET_TIMEOUT_S = 1800
-"""How long ``wait_host_quiet`` waits for ``apt-daily*`` services and cloud-init."""
 
 HOST_PACKAGES = (
     "docker.io",
@@ -99,9 +93,18 @@ APT_ENV = {"DEBIAN_FRONTEND": "noninteractive", "NEEDRESTART_MODE": "a"}
 restarts services by itself instead of asking (Ubuntu 24.04 asks)."""
 
 
-def apt_get(*args: str, timeout_s: int) -> list[str]:
-    """``apt-get`` that waits for a held dpkg lock instead of failing on it."""
-    return ["apt-get", "-o", f"DPkg::Lock::Timeout={timeout_s}", *args]
+APT_NO_LIMIT = -1
+"""apt's own word for a wait with no end: ``DPkg::Lock::Timeout=-1`` waits
+until the lock is free (measured, apt 2.8.4: a held ``lock-frontend``
+waited for, then the command ran)."""
+
+
+def apt_get(*args: str, timeout_s: int | None) -> list[str]:
+    """``apt-get`` that waits for a held dpkg lock instead of failing on it,
+    up to ``policies.limits.apt_lock`` -- ``None``, until it is free (DM-309,
+    the owner's word 14.12)."""
+    wait = APT_NO_LIMIT if timeout_s is None else timeout_s
+    return ["apt-get", "-o", f"DPkg::Lock::Timeout={wait}", *args]
 
 
 def apt_env() -> dict[str, str]:
@@ -114,7 +117,7 @@ def _out(
     argv: Sequence[str],
     *,
     expect: tuple[int, ...] = (0,),
-    timeout: float = 120,
+    timeout: float | None | _Command = COMMAND,
     env: Mapping[str, str] | None = None,
 ) -> tuple[int, list[str]]:
     """Run ``argv``; its stdout lines, and every line to the step's log."""
@@ -126,7 +129,7 @@ def _out(
             lines.append(line)
 
     result = ctx.runner.run(
-        list(argv), expect=expect, timeout=timeout, env=env, on_line=keep
+        list(argv), expect=expect, timeout=limit_of(ctx, timeout), env=env, on_line=keep
     )
     return result.code, lines
 
@@ -170,15 +173,15 @@ def _dpkg_free(root: Path) -> bool:
 def wait_dpkg(
     ctx: StepContext,
     root: Path,
-    timeout_s: float,
+    timeout_s: float | None,
     *,
     clock: Callable[[], float] = time.monotonic,
 ) -> None:
     """Wait for the locks of dpkg as ``apt-get -o DPkg::Lock::Timeout`` does:
-    up to ``timeout_s``, a signal ending the wait (DM-190 FIX, E12). dpkg has
-    no such wait of its own; past the timeout the command runs and says so
-    itself."""
-    deadline = clock() + timeout_s
+    up to ``timeout_s`` -- ``None``, until they are free (DM-309) -- a signal
+    ending the wait (DM-190 FIX, E12). dpkg has no such wait of its own; past
+    the timeout the command runs and says so itself."""
+    deadline = math.inf if timeout_s is None else clock() + timeout_s
     while not _dpkg_free(root) and clock() < deadline:
         ctx.interrupt.sleep(1.0)
 
@@ -289,7 +292,7 @@ class Preflight(_HostStep):
     codes: ClassVar[dict[str, str]] = {
         "not-ubuntu": "needs Ubuntu 24.04, found {found}",
         "not-root": "needs root, runs as uid {uid}",
-        "disk-low": "{free_gib} GiB free on {path}, needs {min_gib}",
+        "disk-low": "{free_bytes} bytes free on {path}, needs {needs_bytes}",
         "docker-dead": "docker is installed and does not answer",
         "dns-mismatch": "domains do not resolve to this box: {domains}",
     }
@@ -299,11 +302,14 @@ class Preflight(_HostStep):
         root: Path = Path("/"),
         *,
         domains: Sequence[str] = (),
-        min_free_gib: float = MIN_FREE_DISK_GIB,
+        min_free: int = 0,
     ) -> None:
+        """``min_free`` -- bytes, ``policies.host.disk_min_free``; 0 -- the
+        default: the run stops only when nothing is free (DM-309, the owner's
+        word 14.12)."""
         super().__init__(root)
         self.domains = tuple(domains)
-        self.min_free_gib = min_free_gib
+        self.min_free = min_free
 
     def check(self, ctx: StepContext) -> CheckResult:
         return CheckResult(False)  # preflight only reads; it never acts
@@ -326,15 +332,13 @@ class Preflight(_HostStep):
         if uid != ["0"]:
             raise StepFailed("not-root", {"uid": uid[0] if uid else "?"})
         disk = os.statvfs(self.root)
-        free_gib = round(disk.f_bavail * disk.f_frsize / 2**30, 1)
-        if free_gib < self.min_free_gib:
+        free = disk.f_bavail * disk.f_frsize
+        free_gib = round(free / 2**30, 1)  # said, never compared (DM-309)
+        needs = max(self.min_free, 1)
+        if free < needs:
             raise StepFailed(
                 "disk-low",
-                {
-                    "free_gib": free_gib,
-                    "path": str(self.root),
-                    "min_gib": self.min_free_gib,
-                },
+                {"free_bytes": free, "path": str(self.root), "needs_bytes": needs},
             )
         fact: dict[str, Json] = {"os": found, "root": True, "free_gib": free_gib}
         if _installed(ctx, "docker.io"):
@@ -365,7 +369,7 @@ class WaitHostQuiet(_HostStep):
     for_the_run = True
     codes: ClassVar[dict[str, str]] = {
         "pause": "stop {timers} and wait for {services}",
-        "host-busy": "{services} still running after {timeout_s} s",
+        "host-busy": "{services} still running",
         "timers-running": "{timers} still active after the pause",
         **PAUSED_CODES,
     }
@@ -374,13 +378,11 @@ class WaitHostQuiet(_HostStep):
         self,
         root: Path = Path("/"),
         *,
-        timeout_s: float = QUIET_TIMEOUT_S,
         poll_s: float = 5.0,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] | None = None,
     ) -> None:
         super().__init__(root)
-        self.timeout_s = timeout_s
         self.poll_s = poll_s
         self.clock = clock
         self.sleep = sleep
@@ -405,7 +407,7 @@ class WaitHostQuiet(_HostStep):
                 ctx,
                 ["cloud-init", "status", "--wait"],
                 expect=(0, 2),
-                timeout=self.timeout_s,
+                timeout=ctx.limits.host_quiet,
             )
         timers = strings(check.data.get("timers"))
         if timers:
@@ -413,12 +415,12 @@ class WaitHostQuiet(_HostStep):
                 self.root, timers
             )  # before stopping: a dying run leaves the record
             _out(ctx, ["systemctl", "stop", *timers])
-        deadline = self.clock() + self.timeout_s
+        # policies.limits.host_quiet; without it -- until they end (DM-309)
+        limit = ctx.limits.host_quiet
+        deadline = math.inf if limit is None else self.clock() + limit
         while busy := [service for service in APT_SERVICES if _busy(ctx, service)]:
             if self.clock() >= deadline:
-                raise StepFailed(
-                    "host-busy", {"services": _j(busy), "timeout_s": self.timeout_s}
-                )
+                raise StepFailed("host-busy", {"services": _j(busy)})
             ctx.interrupt.check()  # a signal ends the wait (DM-45)
             (self.sleep or ctx.interrupt.sleep)(self.poll_s)
             ctx.interrupt.check()
@@ -430,9 +432,7 @@ class WaitHostQuiet(_HostStep):
             raise StepFailed("timers-running", {"timers": _j(running)})
         busy = [service for service in APT_SERVICES if _busy(ctx, service)]
         if busy:
-            raise StepFailed(
-                "host-busy", {"services": _j(busy), "timeout_s": self.timeout_s}
-            )
+            raise StepFailed("host-busy", {"services": _j(busy)})
         return Verified({"paused": _j(paused), "busy": []})
 
 
@@ -533,11 +533,9 @@ class ProvisionHost(_HostStep):
         root: Path = Path("/"),
         *,
         packages: Sequence[str] = HOST_PACKAGES,
-        lock_timeout_s: int = APT_LOCK_TIMEOUT_S,
     ) -> None:
         super().__init__(root)
         self.packages = tuple(packages)
-        self.lock_timeout_s = lock_timeout_s
 
     def check(self, ctx: StepContext) -> CheckResult:
         missing = [package for package in self.packages if not _installed(ctx, package)]
@@ -553,26 +551,21 @@ class ProvisionHost(_HostStep):
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:
         missing = strings(check.data.get("missing"))
-        timeout = self.lock_timeout_s + 1800
+        lock = ctx.limits.apt_lock
         if check.data.get("audit") is True:
             # a dpkg run cut midway (a reboot, a killed apt) leaves packages
             # half done: apt refuses everything until they are configured
             # (DM-190, E12) -- only when dpkg itself says so
             # dpkg fails on a held lock at once: wait as apt does (DM-190 FIX)
-            wait_dpkg(ctx, self.root, self.lock_timeout_s)
-            _out(ctx, ["dpkg", "--configure", "-a"], timeout=timeout, env=apt_env())
+            wait_dpkg(ctx, self.root, lock)
+            _out(ctx, ["dpkg", "--configure", "-a"], env=apt_env())
         if not missing:
             return
-        update = apt_get("update", timeout_s=self.lock_timeout_s)
-        _out(ctx, update, timeout=timeout, env=apt_env())
-        install = apt_get(
-            "install",
-            "-y",
-            "--no-install-recommends",
-            *missing,
-            timeout_s=self.lock_timeout_s,
-        )
-        _out(ctx, install, timeout=timeout, env=apt_env())
+        for args in (
+            ("update",),
+            ("install", "-y", "--no-install-recommends", *missing),
+        ):
+            _out(ctx, apt_get(*args, timeout_s=lock), env=apt_env())
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         missing = [package for package in self.packages if not _installed(ctx, package)]
@@ -780,9 +773,7 @@ def host_steps(
     root: Path = Path("/"),
     *,
     domains: Sequence[str] = (),
-    min_free_gib: float = MIN_FREE_DISK_GIB,
-    lock_timeout_s: int = APT_LOCK_TIMEOUT_S,
-    quiet_timeout_s: float = QUIET_TIMEOUT_S,
+    min_free: int = 0,
     network: bool = True,
 ) -> tuple[list[_Step], list[_Step]]:
     """The host ladder and its ``finally``: what a plan builder puts first.
@@ -792,9 +783,9 @@ def host_steps(
     the machine's networks, and in ``reinstall`` it runs after the host's
     ladder in one plan (DM-86 FIX: the stack after it could not come up)."""
     main: list[_Step] = [
-        Preflight(root, domains=domains, min_free_gib=min_free_gib),
-        WaitHostQuiet(root, timeout_s=quiet_timeout_s),
-        ProvisionHost(root, lock_timeout_s=lock_timeout_s),
+        Preflight(root, domains=domains, min_free=min_free),
+        WaitHostQuiet(root),
+        ProvisionHost(root),
         DaemonJson(root),
         *([EnsureNetwork(root)] if network else []),
         Locale(root),

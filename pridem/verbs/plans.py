@@ -33,7 +33,7 @@ What a stack needs and when it is known:
 - the product -- deferred: its ``primer.yaml@target``, read by ``fetch_root``.
   One stack per entry of ``stacks``, the entry named as the product first,
   then the others. The first half of every entry: ``render_env`` at the head
-  of the first, ``build -> [derive_env] -> packages -> tests``. Then the
+  of the first, ``build -> [derive_env] -> packages``. Then the
   second half of every service's entry, ``stop_for_migrate -> migrate -> up
   -> seeds``, and of every entry of the product, ``stop_for_migrate ->
   migrate -> egress -> up -> seeds`` -- ``migrate`` where the entry declares
@@ -63,8 +63,10 @@ refuses it (``name-mismatch``): the env and the override are under
 ``/opt/<name>`` of ``primer.yaml``, and one product has one directory.
 
 The point of no return of a plan is the first ``migrate`` that acts, of a
-service or of the product. The tests of every entry of the product run before
-it (owner's decision of 19.11, DM-126): red tests leave every stack as it ran.
+service or of the product. Every build of the product is before it (DM-126).
+The product's tests are in no deploy on any role -- the ``test`` command runs
+them on the release that runs (DM-309, the owner's word 14.12): a test the
+product's own CI did not run is not before the point of no return.
 The product's ``render_env`` takes a seam's value once the provider's
 ``next.env`` is read back with no placeholder left -- before the provider's
 health; the product's ``up`` still comes after the provider's.
@@ -86,7 +88,7 @@ from pridem.plan import Deferred, Stack, StackSteps
 from pridem.stacks import names as machine
 from pridem.stacks.env import own_entry
 from pridem.stacks.options import switched_on
-from pridem.stacks.passport import Passport
+from pridem.stacks.passport import Passport, size_bytes
 from pridem.stacks.routes import dependency_routes
 from pridem.stacks.schema import Derived, Product, Service
 from pridem.stacks.seams import Pair, SeamMemory, installed, pairs
@@ -107,14 +109,14 @@ from pridem.steps.destroy import STACK as DESTROY_STACK
 from pridem.steps.destroy import destroy_steps
 from pridem.steps.egress import Egress
 from pridem.steps.env import DeriveEnv, RenderEnv, SeamsCheck
-from pridem.steps.finalize import FinalCheck, Finalize
+from pridem.steps.finalize import Finalize
 from pridem.steps.frontend import Frontend
 from pridem.steps.gc import GC_STACK, gc_steps
 from pridem.steps.git import repo
 from pridem.steps.host import EnsureNetwork, host_steps
 from pridem.steps.host_policy import host_policy_steps
 from pridem.steps.identity import HttpTransport, Requests
-from pridem.steps.keys import DeployKey, FreshKeys, WriteKey
+from pridem.steps.keys import DeployKey, WriteKey
 from pridem.steps.migrate import Migrate, StartStopped, StopForMigrate, Stopped
 from pridem.steps.nginx import Nginx, dependency_entries
 from pridem.steps.packages import Packages
@@ -146,7 +148,6 @@ from pridem.steps.sources import (
     source_steps,
 )
 from pridem.steps.ssl import Ssl, TlsFiles
-from pridem.steps.tests import TestReport, Tests
 from pridem.steps.timers import timer_steps
 from pridem.steps.types import Types
 from pridem.steps.up import Up
@@ -201,9 +202,6 @@ class _Known:
     memory: SeamMemory = field(default_factory=SeamMemory)
     stopped: Stopped = field(default_factory=Stopped)
     """What ``stop_for_migrate`` stopped; ``start_stopped`` reads it (DM-22)."""
-    fresh: FreshKeys | None = None
-    """The fresh keys of this run (DM-111, DM-126): ``deploy_key`` fills it,
-    the steps that go to a repository read it."""
     later: list[StackSteps] = field(default_factory=list)
     """The second half of the services' entries -- from ``stop_for_migrate``
     on: made by ``services`` with the first, run after the first half of the
@@ -256,14 +254,23 @@ def _domains(passport: Passport | None) -> list[str]:
     return sorted(set(passport.domains.values()))
 
 
+def _min_free(passport: Passport | None) -> int:
+    """``policies.host.disk_min_free`` in bytes; 0 without it (DM-309)."""
+    host = None if passport is None else passport.policies.host
+    if host is None or host.disk_min_free is None:
+        return 0
+    return size_bytes(host.disk_min_free)
+
+
 def deploy_plan(
     session: Session, fs_root: Path, wanted: Wanted, preread: Passport | None
 ) -> Planned:
     """The plan of ``install``, ``update``, ``deploy``, ``reinstall``, ``doctor``."""
     root, box, secrets = fs_root, session.box, session.secrets
-    report = TestReport()
-    known = _Known(fresh=FreshKeys(root))
-    host, final = host_steps(root, domains=_domains(preread), network=False)
+    known = _Known()
+    host, final = host_steps(
+        root, domains=_domains(preread), min_free=_min_free(preread), network=False
+    )
     source = wanted.source
     panel = (
         None
@@ -303,7 +310,6 @@ def deploy_plan(
             packages=passport.packages,
             tries=wanted.tries,
             chosen=chosen,
-            fresh=known.fresh,
             hold=wanted.hold,
         )
         known.resolved = resolved
@@ -315,7 +321,7 @@ def deploy_plan(
         for step in steps:
             if isinstance(step, FetchRoot | FetchPackages):
                 own.append(step)
-        key = DeployKey(passport.product.repo, root, fresh=known.fresh)  # file:// none
+        key = DeployKey(passport.product.repo, root)  # file:// none
         # a package of the passport from its own repository: its key, as a
         # product's or a service's, in a stack of its slot -- one key a stack
         # (DM-127, contract 1 section 9); file:// has none
@@ -331,7 +337,6 @@ def deploy_plan(
                         package.repo,
                         root,
                         others=[a for a in addresses if a != package.repo],
-                        fresh=known.fresh,
                     )
                 ],
             )
@@ -355,7 +360,7 @@ def deploy_plan(
         for name in [n for n in product.dependencies if n in used]:
             address = product.dependencies[name].repo
             others = [a for a in addresses if a != address]
-            key = DeployKey(address, root, others=others, fresh=known.fresh)
+            key = DeployKey(address, root, others=others)
             made.append(StackSteps(name, [key]))
         made.append(StackSteps(machine.DEPENDENCIES, list(known.dependencies)))
         return made
@@ -690,20 +695,6 @@ def deploy_plan(
                     fetched=fetched,
                 ),
             ]
-            if stage.test is not None and stage.app is not None:
-                steps.append(
-                    Tests(
-                        product,
-                        entry,
-                        release=release,
-                        ref=ref,
-                        commit=commit,
-                        root=root,
-                        report=report,
-                        secrets=secrets,
-                        fetched=fetched,
-                    )
-                )
             made.append(StackSteps(entry, steps))
             steps = restoring(product, entry, release, ref, commit)
             if stage.migrate is not None and stage.app is not None:
@@ -737,8 +728,10 @@ def deploy_plan(
             )
             steps += _seeds(product, entry, release, ref, commit)
             after.append(StackSteps(entry, steps))
-        # every test of the product is behind, no migrate has run: the
-        # services from stop_for_migrate on, then the product (DM-126)
+        # every build of the product is behind, no migrate has run: the
+        # services from stop_for_migrate on, then the product (DM-126). The
+        # product's tests are not in a deploy on any role -- the ``test``
+        # command runs them (DM-309)
         made += [*known.later, *after]
         made.append(
             StackSteps(machine.SEAMS, [_seams_verify(product, release, ref, commit)])
@@ -879,7 +872,6 @@ def deploy_plan(
             StackSteps(
                 machine.FINALIZE,
                 [
-                    FinalCheck(),
                     Finalize(
                         releases=releases,
                         entries=entries,
@@ -926,9 +918,7 @@ def deploy_plan(
         stacks.append(
             StackSteps(
                 DESTROY_STACK,
-                destroy_steps(
-                    root, box=box, new_secrets=wanted.new_secrets, rechecked=False
-                ),
+                destroy_steps(root, box=box, new_secrets=wanted.new_secrets),
             )
         )
     stacks += [
@@ -963,7 +953,7 @@ def deploy_plan(
     restore_on = (
         frozenset({f"{ROLLBACK_CHECK}:migrated"}) if wanted.rollback else frozenset()
     )
-    return Planned(stacks, finally_, fetched, report, restore_on)
+    return Planned(stacks, finally_, fetched, restore_on=restore_on)
 
 
 def destroy_plan(

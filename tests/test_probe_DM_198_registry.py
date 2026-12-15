@@ -98,6 +98,7 @@ NO_VERDICT_VERBS: dict[str, list[str]] = {
     "state": ["state"],
     "report": ["report", RUN_ID],
     "logs": ["logs", STACK],
+    "stop-run": ["stop-run", RUN_ID],  # DM-309
 }
 NO_VERDICT_ACTIONS: dict[Case, tuple[list[str], str]] = {
     ("ssl", "action", "status"): (["ssl", "status"], "ssl status"),
@@ -144,7 +145,11 @@ def test_probe_DM_198_the_marks_of_the_registry_are_what_the_verbs_do(
     Changed by DM-248, on the dispatcher's word 02.12: the box is a test box,
     which asks no name -- a run without ``--confirm`` goes on to its verdict;
     another server's name is still refused. The name asked on prod and
-    preview: ``test_dm110_confirm``, ``test_probe_DM_248``."""
+    preview: ``test_dm110_confirm``, ``test_probe_DM_248``.
+
+    Changed by DM-309 (the owner's word 14.12): ``stop-run`` writes no verdict and
+    refuses ``--command`` as every such verb; the agent takes it all the same -- it
+    stops the run that writes one."""
     dump = _a_box(tmp_path)
 
     # --- destructive -----------------------------------------------------------
@@ -221,7 +226,7 @@ def test_probe_DM_198_the_marks_of_the_registry_are_what_the_verbs_do(
         ),
     ]
     assert {(v, a.get("action")) for v, a in queued} == {
-        *((name, None) for name in NO_VERDICT_VERBS),
+        *((name, None) for name in NO_VERDICT_VERBS if name != "stop-run"),
         *((verb, value) for verb, _, value in NO_VERDICT_ACTIONS),
     }
     for verb, args in queued:
@@ -229,6 +234,7 @@ def test_probe_DM_198_the_marks_of_the_registry_are_what_the_verbs_do(
     carried: list[tuple[str, dict[str, Json]]] = [
         ("ssl", {"action": "renew"}),
         ("db", {"action": "dump", "stack": STACK}),
+        ("stop-run", {"run_id": RUN_ID}),  # no verdict, taken (DM-309)
     ]
     for verb, args in carried:
         found = checked(_command(verb, args), NOW)

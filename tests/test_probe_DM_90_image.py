@@ -15,15 +15,9 @@ from dataclasses import replace
 from pathlib import Path
 
 from compose_support import (
-    APP_IMAGE,
     CONFIG,
-    FRONT_IMAGE,
     OLD_SHA,
     compose,
-    config_call,
-    executable_calls,
-    image_call,
-    raw_config_call,
 )
 from env_support import box, passport_data
 from plan_support import Journal, ScriptedStep, plan
@@ -37,7 +31,7 @@ from pridem.state import Box
 from pridem.steps.base import StepFailed
 from pridem.steps.build import Build
 from pridem.steps.compose import ComposeStack, override_text, write_override
-from pridem.steps.finalize import FinalCheck, Finalize
+from pridem.steps.finalize import Finalize
 
 OLD_APP = "blank-app:111111111111"
 NEW_APP = "blank-app:0e82be562d18"
@@ -54,7 +48,10 @@ def _deploy(root: Path, *, red: bool) -> tuple[ExitCode, ComposeStack]:
     of no return) is red. The running release's compose comes back.
 
     Changed by DM-182: the compose check reads the executable form -- its calls are
-    in the scenario."""
+    in the scenario.
+
+    Changed by DM-309 (the owner's word 14.12): no final check before
+    ``finalize`` -- nothing reads the steps back after their ``verify``."""
     deploy = compose(root)
     running = replace(compose(root, commit=OLD_SHA), staged=False)
     write_override(
@@ -88,17 +85,9 @@ def _deploy(root: Path, *, red: bool) -> tuple[ExitCode, ComposeStack]:
         root=root,
     )
     script = green_build(root)
-    if not red:  # the final check reads build back once more
-        script += [
-            raw_config_call(deploy),
-            config_call(deploy),
-            *executable_calls(deploy),  # DM-182
-            image_call(deploy, "app", APP_IMAGE),
-            image_call(deploy, "frontend", FRONT_IMAGE),
-        ]
     stacks = [
         StackSteps("blank", [build, gate]),
-        StackSteps("pridem-finalize", [FinalCheck(), finalize], root=True),
+        StackSteps("pridem-finalize", [finalize], root=True),
     ]
     with FakeRunner(*script) as runner, pridem.lock("probe"):
         outcome = plan(stacks, "install", runner=runner)[0].run()

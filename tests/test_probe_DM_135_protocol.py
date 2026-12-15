@@ -101,7 +101,10 @@ def _samples(verdict: Body, lines: list[Body]) -> dict[str, Body]:
     ``expires_at``, required now. Changed by DM-241, on the dispatcher's word
     30.11: a registration without a passport -- the age key's public half,
     the server's name in the answer; ``PassportDelivery``; the reason of a
-    refusal before a run."""
+    refusal before a run.
+
+    Changed by DM-309 (the owner's word 14.12): ``CommandStopped`` -- the agent ran
+    ``stop-run``."""
     envelope: Body = {
         "verdict": verdict,
         "signature": "c2lnbmF0dXJl",
@@ -143,6 +146,7 @@ def _samples(verdict: Body, lines: list[Body]) -> dict[str, Body]:
             "code": "refused-before-run",
             "reason": {"refused": "no-entry", "params": {"verb": "db", "entry": "x"}},
         },
+        "CommandStopped": {"run_id": str(verdict["run_id"])},  # DM-309
         "PassportDelivery": {"passport": "server:\n    name: ENC[AES256_GCM,data:x]\n"},
         "BackupOffer": {"run_id": "2026-12-06T10:00:00Z-ab12", "manifest": MANIFEST},
         "BackupAccepted": {"backup_id": "bk-1", "have": ["db-blank.dump"]},
@@ -193,6 +197,7 @@ REQUESTS = [
     "RegisterRequest",
     "Heartbeat",
     "CommandRefusal",
+    "CommandStopped",
     "EventBatch",
     "VerdictEnvelope",
     "HistoryBatch",

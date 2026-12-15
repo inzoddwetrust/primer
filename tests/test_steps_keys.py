@@ -52,7 +52,7 @@ class _KeygenRunner(FakeRunner):
         argv: Sequence[str],
         *,
         expect: tuple[int, ...] = (0,),
-        timeout: float,
+        timeout: float | None,
         cwd: Path | None = None,
         env: Mapping[str, str] | None = None,
         on_line: OnLine,
@@ -112,23 +112,18 @@ def keygen(root: Path) -> FakeCall:
     return FakeCall(argv)
 
 
-def test_ceremony_mints_waits_and_never_shows_the_private_part(tmp_path: Path) -> None:
-    """Changed by DM-111: the key minted counts as working after three looks
-    in a row (``STEADY``), not one -- GitHub spreads a new key server by
-    server; then ``verify``'s look."""
-    step = DeployKey(
-        ADDRESS, tmp_path, wait_s=100, clock=lambda: 0.0, sleep=lambda s: None
-    )
-    calls = [
-        keygen(tmp_path),
-        lsremote(tmp_path, 128),
-        lsremote(tmp_path, 0),
-        lsremote(tmp_path, 0),
-        lsremote(tmp_path, 0),
-        lsremote(tmp_path, 0),  # verify
-    ]
-    outcome, sink = run(tmp_path, step, calls)
-    assert outcome.code is ExitCode.OK, outcome.steps
+def test_ceremony_mints_and_never_shows_the_private_part(tmp_path: Path) -> None:
+    """The key minted, the ssh files drawn, the public part shown; the run
+    red ``no-access`` until a person adds the key. The pair: the key in place
+    with access -- no act at all.
+
+    Changed by DM-111: the key minted counts as working after three looks in
+    a row. Changed by DM-309 (the owner's word 14.12): no look and no wait
+    after the key is shown -- ``no-access`` at once; ``key-check`` and the
+    deploy again once it is added."""
+    outcome, sink = run(tmp_path, DeployKey(ADDRESS, tmp_path), [keygen(tmp_path)])
+    reason = outcome.steps[0].reason
+    assert reason is not None and reason.code == "deploy_key:no-access"
     key = tmp_path / KEYS / repo(ADDRESS).alias
     assert stat.S_IMODE(key.stat().st_mode) == 0o600
     printed = "\n".join(str(event) for event in sink.events)
@@ -224,15 +219,11 @@ def test_verify_reads_the_ssh_files_back(
     assert reason.params == {"path": str(tmp_path / KEYS / "ssh_config")}
 
 
-def test_no_access_by_the_deadline_is_red_with_the_public_part_only(
-    tmp_path: Path,
-) -> None:
-    clock = iter([0.0, 5.0, 11.0])
-    step = DeployKey(
-        ADDRESS, tmp_path, wait_s=10, clock=lambda: next(clock), sleep=lambda s: None
-    )
-    calls = [keygen(tmp_path), lsremote(tmp_path, 128), lsremote(tmp_path, 128)]
-    outcome, _ = run(tmp_path, step, calls)
+def test_no_access_is_red_with_the_public_part_only(tmp_path: Path) -> None:
+    """Changed by DM-309 (the owner's word 14.12): red at once, not at a
+    deadline -- the key in place refused on the one look of ``check``."""
+    run(tmp_path, DeployKey(ADDRESS, tmp_path), [keygen(tmp_path)])  # minted
+    outcome, _ = run(tmp_path, DeployKey(ADDRESS, tmp_path), [lsremote(tmp_path, 128)])
     reason = outcome.steps[0].reason
     assert reason is not None and reason.code == "deploy_key:no-access"
     assert reason.params["public_key"] == PUBLIC

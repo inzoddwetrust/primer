@@ -18,12 +18,13 @@ has none. Its steps, in order:
   ``fstab``). The machine's own file gets its line. The machine's own swap is
   the file ``/opt/pridem/host/swapfile``; a file of it not switched on (an
   ``act`` cut short) is made again whole. Room: the disk keeps
-  ``MIN_FREE_DISK_GIB`` beside the swap, checked before the file is made
-  (``disk-low``). No field -- no swap is made.
+  ``policies.host.disk_min_free`` beside the swap (nothing without it); a swap
+  that does not fit is no file and a warning ``disk-low``, never a stop
+  (DM-309, the owner's word 14.12). No field -- no swap is made.
 - ``memory`` -- RAM and the swap switched on, from ``/proc/meminfo`` after
-  ``swap``: below ``MIN_RAM_GIB`` of RAM or ``MIN_MEMORY_GIB`` of both,
-  refused before anything is built (``memory-low``). Judged with or without
-  the field. It only reads; ``doctor`` names nothing of it.
+  ``swap``: below ``policies.host.memory_min`` of both -- a warning
+  ``memory-low``, never a stop; without the field no threshold at all (DM-309,
+  the owner's word 14.12). It only reads; ``doctor`` names nothing of it.
 - ``password_login`` -- with ``policies.host.password_login: closed``, the
   login by password is closed, only when root has a key: see
   ``PasswordLogin``. Without the field nothing is touched and the fact says
@@ -34,7 +35,7 @@ import os
 from pathlib import Path
 from typing import ClassVar
 
-from pridem.events import Json
+from pridem.events import Code, Json
 from pridem.files import atomic_write
 from pridem.hostinfo import GIB, meminfo
 from pridem.stacks.passport import HostPolicy, Passport, size_bytes
@@ -48,7 +49,6 @@ from pridem.steps.base import (
     local_code,
 )
 from pridem.steps.compose import out
-from pridem.steps.host import MIN_FREE_DISK_GIB
 from pridem.steps.passport import NO_PASSPORT, Fetched
 
 POLICY_MODES: frozenset[Mode] = frozenset({"install", "deploy", "reinstall"})
@@ -63,17 +63,6 @@ space of a path as ``\\x20``."""
 SIZE_SLACK = 2**20
 """``swapon`` shows a file's size less its header page: a swap within a MiB of
 the passport's is that size."""
-
-MIN_RAM_GIB = 3.5
-"""The RAM a box needs, swap or no swap. A VPS sold as 4 GB reports about
-3.8 GiB of ``MemTotal`` (goodo-test, velo-dev): it passes; a 2 GB one does
-not, whatever its swap -- a build that lives in swap is the build of goodo-test
-without one, 26 min at a load of 49 (22.11)."""
-MIN_MEMORY_GIB = 7.5
-"""RAM and swap together. velo-dev -- 3.8 GiB of RAM and a swap of 4 GB --
-has installed velo green since 23.11; goodo-test with the same RAM and no swap
-built velo in 26 min at a load of 49 beside its running instance (22.11). The
-floor is that working pair, 3.8 + 4 = 7.8, less what a kernel keeps."""
 
 
 def _passport(fetched: Fetched) -> Passport:
@@ -130,8 +119,8 @@ class Swap(Step):
         **NO_PASSPORT,
         "make": "make a swap of {size} at {path}",
         "fstab": "write the line of {path} into /etc/fstab",
-        "disk-low": "{free_gib} GiB free on {path}, needs {need_gib} "
-        "({min_gib} beside a swap of {size})",
+        "disk-low": "no swap of {size}: {free_bytes} bytes free on {path}, it "
+        "needs {needs_bytes} with policies.host.disk_min_free beside it",
         "not-on": "{path} is not switched on after swapon",
         "not-in-fstab": "{path} is switched on and not in /etc/fstab",
         "foreign-not-in-fstab": "swap not in /etc/fstab, gone after a reboot: {paths}",
@@ -142,12 +131,11 @@ class Swap(Step):
         *,
         fetched: Fetched,
         root: Path = Path("/"),
-        min_free_gib: float = MIN_FREE_DISK_GIB,
     ) -> None:
         self.fetched = fetched
         self.root = root
-        self.min_free_gib = min_free_gib
-        """What the disk keeps beside the swap: ``preflight``'s floor."""
+        self.short: Code | None = None
+        """The swap did not fit (DM-309): no file, a warning of ``verify``."""
 
     @property
     def path(self) -> Path:
@@ -172,6 +160,8 @@ class Swap(Step):
     def act(self, ctx: StepContext, check: CheckResult) -> None:
         if check.would is not None and check.would.code == "make":
             self._make(ctx, _policy(self.fetched).swap or "")
+            if self.short is not None:
+                return  # no file, no line of fstab
         fstab = self._fstab()
         if str(self.path) not in _fstab_swaps(fstab):
             head = fstab if not fstab or fstab.endswith("\n") else fstab + "\n"
@@ -180,24 +170,25 @@ class Swap(Step):
             )
 
     def _make(self, ctx: StepContext, size: str) -> None:
-        """The machine's own file, made whole: one cut short is made again."""
+        """The machine's own file, made whole: one cut short is made again.
+        One that does not fit beside ``policies.host.disk_min_free`` is not
+        made: a warning, the run goes on (DM-309)."""
         wanted = size_bytes(size)
         self.path.unlink(missing_ok=True)  # ours and off: its room is free again
         self.path.parent.mkdir(parents=True, exist_ok=True)
         disk = os.statvfs(self.path.parent)
         free = disk.f_bavail * disk.f_frsize
-        need = int(self.min_free_gib * GIB) + wanted
+        kept = _policy(self.fetched).disk_min_free
+        need = (size_bytes(kept) if kept is not None else 0) + wanted
         if free < need:
-            raise StepFailed(
-                "disk-low",
-                {
-                    "free_gib": _gib(free),
-                    "path": str(self.path.parent),
-                    "need_gib": _gib(need),
-                    "min_gib": self.min_free_gib,
-                    "size": size,
-                },
-            )
+            params: dict[str, Json] = {
+                "free_bytes": free,
+                "path": str(self.path.parent),
+                "needs_bytes": need,
+                "size": size,
+            }
+            self.short = local_code("disk-low", params)
+            return
         fd = os.open(self.path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
         try:
             os.posix_fallocate(fd, 0, wanted)  # no holes: swapon refuses them
@@ -213,7 +204,8 @@ class Swap(Step):
         on = active_swaps(ctx)
         in_fstab = _fstab_swaps(self._fstab())
         mine = str(self.path)
-        if check.needed and not any(path == mine for path, _, _ in on):
+        made = check.needed and self.short is None
+        if made and not any(path == mine for path, _, _ in on):
             raise StepFailed("not-on", {"path": mine})
         if any(path == mine for path, _, _ in on) and mine not in in_fstab:
             raise StepFailed("not-in-fstab", {"path": mine})
@@ -231,10 +223,12 @@ class Swap(Step):
         lost = sorted(path for path, _, _ in on if path not in in_fstab)
         if lost:
             fact["not_in_fstab"] = list[Json](lost)
+        warnings = () if self.short is None else (self.short,)
         if lost and wanted is not None:  # without the field: a fact, no more
             params: dict[str, Json] = {"paths": list[Json](lost)}
-            return Verified(fact, local_code("foreign-not-in-fstab", params))
-        return Verified(fact)
+            left = local_code("foreign-not-in-fstab", params)
+            return Verified(fact, left, warnings=warnings)
+        return Verified(fact, warnings=warnings)
 
 
 class Memory(Step):
@@ -248,20 +242,13 @@ class Memory(Step):
     codes: ClassVar[dict[str, str]] = {
         "meminfo-unreadable": "/proc/meminfo has no MemTotal or SwapTotal",
         "memory-low": "RAM {ram_gib} GiB + swap {swap_gib} GiB = {total_gib} GiB, "
-        "needs {min_gib} GiB, and {min_ram_gib} GiB of RAM: add RAM, or a swap "
-        "by policies.host.swap",
+        "below policies.host.memory_min {memory_min}: add RAM, or a swap by "
+        "policies.host.swap",
     }
 
-    def __init__(
-        self,
-        root: Path = Path("/"),
-        *,
-        min_ram_gib: float = MIN_RAM_GIB,
-        min_memory_gib: float = MIN_MEMORY_GIB,
-    ) -> None:
+    def __init__(self, root: Path = Path("/"), *, fetched: Fetched) -> None:
         self.root = root
-        self.min_ram_gib = min_ram_gib
-        self.min_memory_gib = min_memory_gib
+        self.fetched = fetched
 
     def check(self, ctx: StepContext) -> CheckResult:
         return CheckResult(False)  # it only reads
@@ -279,13 +266,11 @@ class Memory(Step):
             "swap_gib": _gib(swap),
             "total_gib": _gib(ram + swap),
         }
-        if ram < self.min_ram_gib * GIB or ram + swap < self.min_memory_gib * GIB:
-            low = {
-                **fact,
-                "min_gib": self.min_memory_gib,
-                "min_ram_gib": self.min_ram_gib,
-            }
-            raise StepFailed("memory-low", low, fact)
+        least = _policy(self.fetched).memory_min
+        if least is not None and ram + swap < size_bytes(least):
+            # a warning, never a stop (DM-309, the owner's word 14.12)
+            low = local_code("memory-low", {**fact, "memory_min": least})
+            return Verified(fact, warnings=(low,))
         return Verified(fact)
 
 
@@ -493,6 +478,6 @@ def host_policy_steps(root: Path, *, fetched: Fetched) -> list[Step]:
     """The ``pridem-host-policy`` ladder, right after the passport's."""
     return [
         Swap(fetched=fetched, root=root),
-        Memory(root),
+        Memory(root, fetched=fetched),
         PasswordLogin(fetched=fetched, root=root),
     ]

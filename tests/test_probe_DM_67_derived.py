@@ -156,9 +156,8 @@ def script(cs: ComposeStack, env_dir: Path) -> list[FakeCall]:
         # up: check -- nothing runs yet
         image_call(cs, "comms-app", IMAGE),
         FakeCall(tuple(cs.argv("ps", "-q", operands=("comms-app",)))),
-        FakeCall(
-            tuple(cs.argv("up", "-d", "--no-build", "--wait", "--wait-timeout", "300"))
-        ),
+        # DM-309: no --wait-timeout without policies.limits.up
+        FakeCall(tuple(cs.argv("up", "-d", "--no-build", "--wait"))),
         # up: verify -- the image, the configuration, conformance
         image_call(cs, "comms-app", IMAGE),
         ps_app,

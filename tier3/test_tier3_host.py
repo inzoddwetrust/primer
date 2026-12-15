@@ -31,11 +31,14 @@ from pridem.plan import Plan, StackSteps
 from pridem.report.schema import build_verdict
 from pridem.runner import SubprocessRunner
 from pridem.state import Box
+from pridem.stacks.passport import NO_LIMITS, Limits
 from pridem.steps.host import HOST_PACKAGES, host_steps, ProvisionHost
 
 extra, lock_timeout = sys.argv[1].split(",") if sys.argv[1] else [], int(sys.argv[2])
-main, final = host_steps(domains=[sys.argv[3]], lock_timeout_s=lock_timeout)
-main[2] = ProvisionHost(packages=(*HOST_PACKAGES, *extra), lock_timeout_s=lock_timeout)
+# DM-309: the lock's limit is the passport's policies.limits.apt_lock; 0 -- none
+limits = Limits(apt_lock=lock_timeout) if lock_timeout else NO_LIMITS
+main, final = host_steps(domains=[sys.argv[3]])
+main[2] = ProvisionHost(packages=(*HOST_PACKAGES, *extra))
 box = Box(Path("/opt/pridem"))
 secrets = Secrets(())
 with box.lock("tier3-host"):
@@ -44,6 +47,7 @@ with box.lock("tier3-host"):
         [StackSteps("host", main, root=True)], mode="install", role="test",
         runner=SubprocessRunner(), sink=ConsoleSink(sys.stdout, secrets),
         finally_=[StackSteps("host", final, root=True)],
+        limits=lambda: limits,
     ).run()
     verdict = build_verdict(
         outcome,
@@ -237,10 +241,14 @@ def _installed(package: str) -> bool:
 
 
 def test_probe_DM_12_planted_dpkg_lock_waits_then_passes() -> None:
+    """Changed by DM-309 (the owner's word 14.12): no limit in the passport
+    (``0`` -- no ``policies.limits.apt_lock``): apt waits for the lock with no
+    end of its own (``-1``) and the run passes once it is free -- the probe of
+    DM-309 in this group (at 9b771c6: 600 s of the machine)."""
     _absent("sl")
     timer = _held(10)
     try:
-        verdict, lines = _plan("sl", 120)
+        verdict, lines = _plan("sl", 0)
     finally:
         timer.join()
     assert verdict.result == "green", lines
@@ -283,25 +291,34 @@ class Sink:
         pass
 
 fetched = Fetched(passport=load_passport(Path(sys.argv[1])))
-floor = float(sys.argv[2])
-memory = Memory(min_memory_gib=floor) if floor else Memory()
+memory = Memory(fetched=fetched)
 outcome = Plan(
     [StackSteps("pridem-host-policy", [Swap(fetched=fetched), memory], root=True)],
     mode="install", role="test", runner=SubprocessRunner(), sink=Sink(),
 ).run()
 print("OUTCOME " + json.dumps({"code": int(outcome.code),
-    "incomplete": [i.reason.code for i in outcome.incomplete], "steps": [
+    "incomplete": [i.reason.code for i in outcome.incomplete],
+    "warnings": [w.reason.code for w in outcome.warnings], "steps": [
     {"name": r.name, "status": r.status, "verify": r.verify,
      "reason": r.reason.as_json() if r.reason is not None else None}
     for r in outcome.steps
 ]}))
 """
 """``swap`` and ``memory`` of ``pridem-host-policy`` alone, on the runner as on a
-box (DM-132); ``argv[2]`` -- a floor of memory planted for the refusal, or 0."""
+box (DM-132). Changed by DM-309 (the owner's word 14.12): the floor of
+memory is the passport's ``policies.host.memory_min`` -- no ``argv[2]``."""
 SWAPFILE = "/opt/pridem/host/swapfile"
 
 
-def _policy_passport(tmp: Path, swap: str | None) -> Path:
+def _policy_passport(
+    tmp: Path, swap: str | None, memory_min: str | None = None
+) -> Path:
+    """Changed by DM-309 (the owner's word 14.12): ``memory_min`` of
+    ``policies.host`` -- the floor of memory is the passport's."""
+    host = {
+        **({"swap": swap} if swap is not None else {}),
+        **({"memory_min": memory_min} if memory_min is not None else {}),
+    }
     data = {
         "schema": 1,
         "version": 1,
@@ -320,7 +337,7 @@ def _policy_passport(tmp: Path, swap: str | None) -> Path:
             },
             "backup": {"enabled": False},
             "timers": {"gc": "daily"},
-            **({"host": {"swap": swap}} if swap is not None else {}),
+            **({"host": host} if host else {}),
         },
         "packages": {},
         "cloud": {},
@@ -331,8 +348,8 @@ def _policy_passport(tmp: Path, swap: str | None) -> Path:
     return file
 
 
-def _policy(passport: Path, floor: float = 0) -> dict[str, object]:
-    code, lines = _run([PYTHON, "-c", POLICY_SCRIPT, str(passport), str(floor)])
+def _policy(passport: Path) -> dict[str, object]:
+    code, lines = _run([PYTHON, "-c", POLICY_SCRIPT, str(passport)])
     [line] = [line for line in lines if line.startswith("OUTCOME ")]
     found = json.loads(line.removeprefix("OUTCOME "))
     assert isinstance(found, dict), lines
@@ -354,7 +371,11 @@ def test_probe_DM_132_swap_on_the_box_and_memory_refused(tmp_path: Path) -> None
     machine, switches the runner's off), the machine makes its own of the
     passport's size, in ``/etc/fstab`` once, and the repeat makes nothing.
     ``memory`` with a floor planted above any runner's memory is refused with
-    its numbers -- the floor is planted, the runner's memory is real."""
+    its numbers -- the floor is planted, the runner's memory is real.
+
+    Changed by DM-309 (the owner's word 14.12): the floor is the passport's
+    ``memory_min`` and below it ``memory`` warns, never stops -- the run is
+    green with the warning ``memory:memory-low``."""
     sshd = Path("/usr/sbin/sshd").exists()
     keys = Path("/root/.ssh/authorized_keys")
     said: tuple[int, list[str]] = (-1, [])
@@ -409,9 +430,10 @@ def test_probe_DM_132_swap_on_the_box_and_memory_refused(tmp_path: Path) -> None
     again = _policy(passport)
     assert again["code"] == 0, again
     assert Path("/etc/fstab").read_text() == fstab
-    refused = _policy(passport, floor=10**6)
+    refused = _policy(_policy_passport(tmp_path / "floor", "1G", "999999G"))
     steps = refused["steps"]
     assert isinstance(steps, list)
     [memory] = [step for step in steps if step["name"] == "memory"]
-    assert memory["status"] == "failed", refused
-    assert memory["reason"]["code"] == "memory:memory-low", refused
+    assert memory["status"] == "ok", refused
+    assert refused["code"] == 0, refused
+    assert refused["warnings"] == ["memory:memory-low"], refused

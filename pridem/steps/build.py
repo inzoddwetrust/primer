@@ -79,7 +79,6 @@ from pridem.steps.base import (
     local_code,
 )
 from pridem.steps.compose import (
-    BUILD_TIMEOUT_S,
     REFUSAL_CODES,
     ComposeStack,
     built_services,
@@ -442,7 +441,7 @@ class Build(Step):
         out(
             ctx,
             self.compose.argv("build", *build_args(self.compose)),
-            timeout=BUILD_TIMEOUT_S,
+            timeout=ctx.limits.build,
         )
         # the images are there: each file under the user its service runs as
         for item, path in rendered.files.items():

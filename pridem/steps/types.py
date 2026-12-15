@@ -83,7 +83,6 @@ OPENAPI_LIMIT = 16 * 1024 * 1024
 """The most of the OpenAPI document and of the generated types taken."""
 MOUNT = "/primer/types"
 """Where ``generate`` finds ``openapi.json`` and writes ``out``."""
-TIMEOUT_S = 600
 CHECK_REF = "refs/pridem/types-check"
 """Where ``verify`` fetches the remote's branch to read the push back."""
 
@@ -118,7 +117,7 @@ class Types(LeftUndone, Step):
     name = "types"
     title = "Generate the types"
     idle = "types"
-    order = 4  # in the root stack: after final_check, finalize, write_key
+    order = 4  # in the root stack: after finalize and write_key
     modes = ALL_MODES
     codes: ClassVar[dict[str, str]] = {
         "generate": "make the types of {commit} and compare them with {path}",
@@ -221,7 +220,7 @@ class Types(LeftUndone, Step):
         result = ctx.runner.run(
             [*argv, *words],
             expect=tuple(range(256)),
-            timeout=TIMEOUT_S,
+            timeout=ctx.limits.types,
             on_line=take,
         )
         if over:
@@ -250,7 +249,10 @@ class Types(LeftUndone, Step):
             *words,
         ]
         result = ctx.runner.run(
-            argv, expect=tuple(range(256)), timeout=TIMEOUT_S, on_line=ctx.on_line
+            argv,
+            expect=tuple(range(256)),
+            timeout=ctx.limits.types,
+            on_line=ctx.on_line,
         )
         return result.code
 

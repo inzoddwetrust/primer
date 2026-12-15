@@ -508,8 +508,8 @@ SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 @dataclass(frozen=True)
 class KeyNeeded:
     """A step needs a person to add a key (DM-107): the console shows the key,
-    the repository it goes to and its page, with which rights, and that it
-    waits."""
+    the repository it goes to and its page, with which rights. The box does
+    not wait for it: the step is red, ``key-check`` looks again (DM-309)."""
 
     repo: str
     """The repository's address."""
@@ -521,23 +521,17 @@ class KeyNeeded:
     """The key must be allowed to write."""
     why: str | None
     """Why it must write."""
-    wait_s: float
-    """How long the step waits for the key to work."""
-    again: bool = False
-    """The key was taken and the next request refused it: GitHub has not
-    spread it yet -- the block again, the box waits again (DM-111)."""
 
 
 @dataclass(frozen=True)
 class RecipientNeeded:
     """The Panel has no passport encrypted for the box's age key yet (DM-241:
     the Panel adds the key the registration gave it to the passport's
-    recipients itself) -- the box waits, its key shown. DM-107 FIX."""
+    recipients itself) -- its key shown; the box does not wait (DM-309), the
+    Panel runs the deploy again. DM-107 FIX."""
 
     key: str
     """The box's public age key, whole."""
-    wait_s: float
-    """How long the step waits for it; 0 -- it does not wait."""
 
 
 @dataclass(frozen=True)
@@ -551,31 +545,7 @@ class SecretsUnread:
     why: Literal["minted", "env", "primer-yaml"]
 
 
-@dataclass(frozen=True)
-class KeyAttempt:
-    """One look of a step that waits for a key (DM-247): the journal -- and
-    the Panel by it -- sees the wait go; the console does not draw it, its
-    live line waits already. The time is the journal line's."""
-
-    repo: str
-    """The repository's address."""
-    attempt: int
-    """The look's number in this wait, from 1."""
-    result: Literal["access", "refused"]
-    answer: tuple[str, ...]
-    """What GitHub said to a refusal -- its lines of stderr, the last few,
-    each cut; none to an access."""
-    row: int
-    """Looks with access in a row, this one included."""
-    steady: int
-    """How many in a row the key needs."""
-    next_s: float
-    """The pause before the next look; ``0`` -- the wait is over."""
-    left_s: float
-    """What is left of the wait."""
-
-
-Notice = KeyNeeded | RecipientNeeded | SecretsUnread | KeyAttempt
+Notice = KeyNeeded | RecipientNeeded | SecretsUnread
 """What a step or a run tells a person -- a key to add (DM-107), secrets not
 read (DM-183): the console shows it, the journal writes it as a ``notice``
 line (DM-137)."""
@@ -622,7 +592,7 @@ class ConsoleSink:
     a terminal shows it live (a spinner and its time), redrawn by a ticker
     that ends with the step, on ``close`` and when the terminal is gone;
     elsewhere one line says it began. ``notice`` shows what a person must do
-    (a key to add) and that the run waits. Colors only on a terminal, never
+    (a key to add); no run waits for it (DM-309). Colors only on a terminal, never
     under ``NO_COLOR`` or ``TERM=dumb``. Every word comes from ``catalog``;
     lines are cleaned of known secrets.
     """
@@ -657,7 +627,6 @@ class ConsoleSink:
         self._tick_s = tick_s
         self._lock = threading.Lock()
         self._live: tuple[str, float] | None = None
-        self._waiting: tuple[str, str, float] | None = None
         self._stop = threading.Event()
         self._ticker: threading.Thread | None = None
         self.dead = False
@@ -688,9 +657,7 @@ class ConsoleSink:
         del kept[:-CAUSE_LINES]  # the last few, never the whole output
 
     def notice(self, notice: Notice) -> None:
-        """A key to add: the block, then the live line waits for it."""
-        if isinstance(notice, KeyAttempt):
-            return  # the journal's, and the Panel's: the live line waits (DM-247)
+        """A key to add: the block (DM-309: the box does not wait for it)."""
         if isinstance(notice, RecipientNeeded):
             self._recipient(notice)
             return
@@ -712,8 +679,6 @@ class ConsoleSink:
             notice.key,
             "",
         ]
-        if notice.again:  # taken, then refused: GitHub spreads it (DM-111)
-            lines.insert(4, say(catalog, "@key.again", repo=notice.repo))
         if notice.page is not None:
             lines.append(say(catalog, "@key.go", page=notice.page))
         lines.append(say(catalog, "@key.add"))
@@ -725,16 +690,10 @@ class ConsoleSink:
             lines.append(self._paint("green", say(catalog, "@key.read")))
         lines += [say(catalog, "@key.already"), ""]
         self._write("\n".join(lines) + "\n")
-        with self._lock:
-            self._waiting = ("@key.waiting", notice.repo, notice.wait_s)
-        if not self.tty:
-            wait = _spent(catalog, notice.wait_s)
-            self._line(say(catalog, "@key.waits", repo=notice.repo, wait=wait))
 
     def _recipient(self, notice: RecipientNeeded) -> None:
-        """The box waits for the Panel to give it its passport (DM-241): the
-        block with the box's key, then -- when the step waits -- the live
-        line."""
+        """The Panel has not given the box its passport (DM-241): the block
+        with the box's key; the box does not wait (DM-309)."""
         catalog = self._words()
         self._clear()
         rule = "═" * 60
@@ -742,13 +701,6 @@ class ConsoleSink:
         lines.append(say(catalog, "@recipient.add"))
         lines += [say(catalog, "@recipient.then"), ""]
         self._write("\n".join(lines) + "\n")
-        if notice.wait_s <= 0:
-            return
-        with self._lock:
-            self._waiting = ("@recipient.waiting", "", notice.wait_s)
-        if not self.tty:
-            wait = _spent(catalog, notice.wait_s)
-            self._line(say(catalog, "@recipient.waits", wait=wait))
 
     def close(self) -> None:
         """No ticker outlives the plan."""
@@ -786,7 +738,6 @@ class ConsoleSink:
         label = self._label(event.stack, event.name)
         with self._lock:
             self._live = (label, self._clock())
-            self._waiting = None
         if not self.tty:
             self._line(say(self._words(), "@console.begins", label=label))
             return
@@ -798,22 +749,12 @@ class ConsoleSink:
         turn = 0
         while not self._stop.is_set() and not self.dead:
             with self._lock:
-                live, waiting = self._live, self._waiting
+                live = self._live
             if live is None:
                 return
             label, began = live
             spent = _spent(self._words(), self._clock() - began)
-            if waiting is not None:
-                key, subject, wait_s = waiting
-                text_ = say(
-                    self._words(),
-                    key,
-                    subject=subject,
-                    spent=spent,
-                    wait=_spent(self._words(), wait_s),
-                )
-            else:
-                text_ = say(self._words(), "@console.live", label=label, spent=spent)
+            text_ = say(self._words(), "@console.live", label=label, spent=spent)
             self._write(f"\r\x1b[2K{SPINNER[turn % len(SPINNER)]} {text_}")
             turn += 1
             self._stop.wait(self._tick_s)
@@ -850,7 +791,6 @@ class ConsoleSink:
         self._clear()
         with self._lock:
             self._live = None
-            self._waiting = None
         catalog = self._words()
         label = self._label(record.stack, record.name)
         idle = catalog.get(f"@idle.{record.name}")

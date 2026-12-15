@@ -11,8 +11,6 @@ import os
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
-from datetime import UTC, datetime
-from itertools import count
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -40,10 +38,8 @@ from env_support import (
     service,
     service_data,
 )
-from plan_support import ListSink
 
 from pridem.events import Json, Secrets
-from pridem.plan import Plan, StackSteps
 from pridem.report.catalog import ENGLISH, with_steps
 from pridem.report.codes import ExitCode
 from pridem.report.schema import build_verdict
@@ -53,7 +49,6 @@ from pridem.stacks.schema import Product, Service
 from pridem.state import JournalSink
 from pridem.steps.base import CheckResult, StepFailed
 from pridem.steps.env import DeriveEnv, RenderEnv
-from pridem.steps.finalize import FinalCheck
 from pridem.steps.passport import PASSPORT_COPY, Fetched
 
 ASKED = "invented-telegram-token-0001"
@@ -123,7 +118,7 @@ class Reading(FakeRunner):
         argv: Sequence[str],
         *,
         expect: tuple[int, ...] = (0,),
-        timeout: float,
+        timeout: float | None,
         cwd: Path | None = None,
         env: Mapping[str, str] | None = None,
         on_line: OnLine,
@@ -778,35 +773,6 @@ def test_two_derived_keys_one_red_leaves_the_env_as_render_env_wrote_it(
     assert not env_file.exists()
     assert DERIVED not in runner.files[2]  # the second derive got no derived value
     assert secrets.text(DERIVED) == "[redacted]"
-
-
-def test_the_final_check_reads_both_passes_green(tmp_path: Path) -> None:
-    """``final_check`` verifies ``render_env`` again after ``derive_env``: the
-    real value is there, and the provides are the derived ones.
-
-    Changed by DM-182: the compose check reads the executable form -- its calls are
-    in the scenario."""
-    made, comms, root, fetched = comms_box(tmp_path, derived=True)
-    env_file = root / "opt" / "comms" / "env" / "derive.env"
-    steps = passes(comms, root, fetched, made)
-    ticks = count()
-    with Reading(
-        derive_call(env_file, lines=[(STDOUT, DERIVED)]),
-        *checked_calls(root),
-        *checked_calls(root),  # final_check verifies derive_env again (DM-182)
-    ) as runner:
-        outcome = Plan(
-            [StackSteps("comms", steps), StackSteps("end", [FinalCheck()], root=True)],
-            mode="install",
-            role="test",
-            runner=runner,
-            sink=ListSink(),
-            clock=lambda: float(next(ticks)),
-            now=lambda: datetime(2026, 11, 5, tzinfo=UTC),
-        ).run()
-    assert outcome.code is ExitCode.OK, outcome.steps
-    assert outcome.steps[-1].verify == {"verified": 2}
-    assert steps[0].rendered["TELEGRAM_BOT_URL"] == DERIVED
 
 
 def test_derive_env_gives_the_provides_their_derived_value(tmp_path: Path) -> None:

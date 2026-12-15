@@ -45,7 +45,7 @@ class _KeygenRunner(FakeRunner):
         argv: Sequence[str],
         *,
         expect: tuple[int, ...] = (0,),
-        timeout: float,
+        timeout: float | None,
         cwd: Path | None = None,
         env: Mapping[str, str] | None = None,
         on_line: OnLine,
@@ -90,13 +90,22 @@ def _run(
 
 
 def _key(root: Path, address: str) -> DeployKey:
-    """A product's key, with no real pause."""
-    return DeployKey(address, root, wait_s=100, clock=lambda: 0.0, sleep=lambda s: None)
+    """A product's key. Changed by DM-309 (the owner's word 14.12): no wait
+    to give it."""
+    return DeployKey(address, root)
 
 
 def _ceremony(root: Path, address: str) -> list[FakeCall]:
-    """A key minted and seen steady (three looks), then ``verify``'s look."""
-    return [_keygen(root, address), *[_lsremote(root, address)] * 4]
+    """A key added to its repository: in place, ``check``'s look and
+    ``verify``'s. Changed by DM-309 (the owner's word 14.12): a key minted in
+    the run is red ``no-access`` at once -- the one that works is one a
+    person added, then ran the deploy again."""
+    key = root / KEYS / repo(address).alias
+    key.parent.mkdir(parents=True, exist_ok=True)
+    key.write_text("-----BEGIN OPENSSH PRIVATE KEY-----\n")
+    key.with_name(key.name + ".pub").write_text("ssh-ed25519 AAAA pridem\n")
+    key.chmod(0o600)
+    return [_lsremote(root, address)] * 2
 
 
 def test_probe_DM_188_ssh_github_on_443_is_held_to_the_machine_copy(
@@ -107,7 +116,10 @@ def test_probe_DM_188_ssh_github_on_443_is_held_to_the_machine_copy(
     looks up on that port, ``[ssh.github.com]:443``. A copy of the old form
     (``github.com`` alone) is drawn again. The pair: ``github.com`` on 22 is
     still held to the copy; ``ssh.github.com`` on 22 and ``github.com`` on 443
-    are not GitHub's ssh as the machine knows it -- first use, as any host."""
+    are not GitHub's ssh as the machine knows it -- first use, as any host.
+
+    Changed by DM-309 (the owner's word 14.12): the ceremony is a key a person added
+    (``_ceremony``) -- no wait for a key minted in the run."""
     keys = tmp_path / KEYS
     for address in (ON_443, "ssh://git@SSH.GitHub.com:443/primer/primer-ops"):
         block = ssh_config(tmp_path, [repo(address)])

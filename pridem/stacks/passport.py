@@ -395,6 +395,66 @@ class HostPolicy(Strict):
 
     swap: Size | None = None
     password_login: Literal["closed"] | None = None
+    disk_min_free: Size | None = None
+    """Free space the root file system needs before a run builds (DM-309);
+    absent -- none: ``preflight`` stops only when nothing is free at all
+    (the owner's word 14.12). A swap that does not fit is no file and a
+    warning."""
+    memory_min: Size | None = None
+    """RAM and the swap switched on together (DM-309); below it -- a warning,
+    never a stop; absent -- no threshold at all."""
+
+
+Seconds = Annotated[int, Field(ge=1)]
+
+
+class Limits(Strict):
+    """Every limit of a run, by name (DM-309, the owner's word 14.12: no
+    number in the machine's code stops or holds back a run). Absent -- no
+    limit: a command runs until it ends, a wait waits until it is over, and
+    ``migrate`` is tried once; a run that hangs is stopped by a person
+    (``stop-run``). Seconds, but ``migrate_tries`` -- a count."""
+
+    command: Seconds | None = None
+    """A command of the machine none of the others names (docker, git, apt)."""
+    build: Seconds | None = None
+    """``docker build`` of a release, of the tests' image."""
+    up: Seconds | None = None
+    """``up --wait``: the services healthy; a job of ``up``."""
+    stop: Seconds | None = None
+    """Services stopped or started (``stop_for_migrate``, ``start``)."""
+    migrate: Seconds | None = None
+    migrate_tries: Annotated[int, Field(ge=1)] | None = None
+    migrate_pause: Seconds | None = None
+    tests: Seconds | None = None
+    validate_: Seconds | None = Field(default=None, alias="validate")
+    """The product's ``validate`` of a package; a service's of its data."""
+    derive: Seconds | None = None
+    certbot: Seconds | None = None
+    dump: Seconds | None = None
+    """A dump, a restore, a copy of a volume."""
+    seed: Seconds | None = None
+    verb: Seconds | None = None
+    """A verb of the product (``pridem verb``)."""
+    types: Seconds | None = None
+    http: Seconds | None = None
+    """One request or connection: the Panel, the front's check, TLS, the
+    proxy's answer."""
+    prune: Seconds | None = None
+    self_update: Seconds | None = None
+    egress_ready: Seconds | None = None
+    """The proxy of the box answering after its container started."""
+    ssl_served: Seconds | None = None
+    """nginx serving the certificate it was given."""
+    apt_lock: Seconds | None = None
+    """The locks of dpkg another actor holds."""
+    host_quiet: Seconds | None = None
+    """The apt-daily services and cloud-init of the host."""
+    run: Seconds | None = None
+    """A whole run the agent started for a command of the Panel."""
+
+
+NO_LIMITS = Limits()
 
 
 class Policies(Strict):
@@ -404,6 +464,14 @@ class Policies(Strict):
     backup: Backup
     timers: Timers
     host: HostPolicy | None = None
+    limits: Limits | None = None
+
+
+def limits_of(passport: "Passport | None") -> Limits:
+    """The limits of a run on this passport; none without one (DM-309)."""
+    if passport is None or passport.policies.limits is None:
+        return NO_LIMITS
+    return passport.policies.limits
 
 
 def _package_branch(value: str) -> str:

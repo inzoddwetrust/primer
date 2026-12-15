@@ -404,12 +404,12 @@ def test_a_dependency_mount_is_not_a_bind_of_the_product(tmp_path: Path) -> None
 
 
 def _curl(root: Path) -> tuple[str, ...]:
+    """The front's check as curl gets it. Changed by DM-309 (the owner's word
+    14.12): no ``--max-time`` without ``policies.limits.http``."""
     return (
         "curl",
         "-k",
         "-sS",
-        "--max-time",
-        "15",
         "--resolve",
         f"{DOMAINS['frontend']}:443:127.0.0.1",
         "-o",
@@ -698,7 +698,10 @@ def test_a_candidate_a_red_run_left_is_validated_again(tmp_path: Path) -> None:
 
 def test_a_front_still_starting_is_asked_again_until_200(tmp_path: Path) -> None:
     """DM-80: after the reload the front's container may still be starting:
-    ``verify`` asks again after a pause until it answers 200."""
+    ``verify`` asks again after a pause until it answers 200.
+
+    Changed by DM-309 (the owner's word 14.12): ``Waiting`` takes its numbers by
+    keyword."""
     root, fetched = passport(tmp_path)
     pauses: list[float] = []
     ticks = iter(float(n) for n in range(100))
@@ -706,7 +709,9 @@ def test_a_front_still_starting_is_asked_again_until_200(tmp_path: Path) -> None
         product(),
         fetched=fetched,
         root=root,
-        waiting=Waiting(60, 2, clock=lambda: next(ticks), sleep=pauses.append),
+        waiting=Waiting(
+            deadline_s=60, poll_s=2, clock=lambda: next(ticks), sleep=pauses.append
+        ),
     )
     calls = [
         FakeCall(_curl(root), lines=stdout("502")),

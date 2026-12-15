@@ -148,7 +148,6 @@ READ_BACK_CODES: dict[str, str] = {
     "in the passport as a block (|), the console asks no file",
     "placeholder": "the env file holds placeholders for {keys}",
 }
-DERIVE_TIMEOUT_S = 300
 DERIVE_ENV = "derive.env"
 LANGUAGE_KEYS = frozenset({"languages", "default_language"})
 """The keys of the source ``passport`` that are the instance's languages."""
@@ -792,7 +791,7 @@ class DeriveEnv(Step):
                     image,
                     *command,
                 ],
-                timeout=DERIVE_TIMEOUT_S,
+                timeout=ctx.limits.derive,
                 on_line=keep,
             )
         except CommandFailed as error:

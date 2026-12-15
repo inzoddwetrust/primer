@@ -1,20 +1,15 @@
-"""The end of a plan: the final check, then ``finalize`` (TZ 7.3).
-
-``final_check`` is a marker: the plan, not the step, calls ``verify`` of every
-green step of the run once more (``plan.py``); one red fails it, and
-``finalize`` after it does not run.
+"""The end of a plan: ``finalize`` (TZ 7.3). There is no final check before it
+(DM-309, the owner's word 09.12 and 14.12: no final or safety checks).
 
 ``finalize`` switches ``current`` of every stack to its release --
 ``/opt/<stack>/current`` is a symlink replaced atomically (a temporary symlink
 and ``rename``, then fsync of the directory) -- and writes ``state.json``, the
 only writer of it in a plan: the composition, the passport's version,
 ``current``. A red gate anywhere before stops the plan before this
-step: ``current`` still names the release that ran. The final check runs
-before the switch: a release that did not pass it is never recorded as
-current (the containers it runs on are up; ``doctor`` shows ``current`` behind
-them). ``check`` acts whenever ``state.json`` is not the state this run
-would write -- the passport's version too: a new passport on
-the same releases is applied by the run, and ``state.json`` says so (DM-81);
+step: ``current`` still names the release that ran. ``check`` acts whenever
+``state.json`` is not the state this run would write -- the passport's
+version too: a new passport on the same releases is applied by the run, and
+``state.json`` says so (DM-81);
 ``verify`` reads both back (``state-passport``).
 
 With ``current`` go the environment (DM-68) and the overrides (DM-89): a
@@ -51,35 +46,12 @@ from pridem.steps.passport import NO_PASSPORT, Fetched
 ALL_MODES: frozenset[Mode] = frozenset({"install", "deploy", "reinstall"})
 
 
-class FinalCheck(Step):
-    """Marker of the final check; the plan does its work."""
-
-    name = "final_check"
-    title = "Final check"
-    said = "{verified} facts checked"
-    order = 1
-    modes = ALL_MODES
-    final_check = True
-    codes: ClassVar[dict[str, str]] = {
-        "red": "the final check is red at {stack} {step}: {reason}",
-    }
-
-    def check(self, ctx: StepContext) -> CheckResult:
-        return CheckResult(False)  # doctor asks; the plan never runs it in a run
-
-    def act(self, ctx: StepContext, check: CheckResult) -> None:
-        raise RuntimeError("the plan does the final check")
-
-    def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
-        raise RuntimeError("the plan does the final check")
-
-
 def current_link(root: Path, stack: str) -> Path:
     return root / "opt" / stack / "current"
 
 
 class Finalize(Step):
-    """``current`` of every stack and ``state.json``, after the final check."""
+    """``current`` of every stack and ``state.json``."""
 
     name = "finalize"
     quiet = True  # changes nothing that runs (DM-250: report.acted)

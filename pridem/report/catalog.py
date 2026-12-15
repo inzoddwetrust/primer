@@ -83,6 +83,7 @@ ENGLISH: Catalog = {
     "@doctor.heading": "## Doctor diff",
     "@doctor.item": "- {stack} · {name} — {words}",
     "@warnings.heading": "## Warnings",
+    "@output.heading": "## Output of {verb}",
     "@warnings.item": "- {stack} · {name} — {words}",
     "@rollback.passport-ref": "the passport still names {ref}: the next update "
     "brings it back — change the passport",
@@ -146,21 +147,12 @@ ENGLISH: Catalog = {
     "@key.add": "Click 'Add deploy key', paste the key above.",
     "@key.read": "READ-ONLY is enough: do NOT tick 'Allow write access'.",
     "@key.write": "IMPORTANT: tick 'Allow write access' — {why}.",
-    "@key.already": "Already added? The box goes on by itself as soon as the key "
-    "works.",
-    "@key.again": "GitHub has not taken the key yet: it worked, then {repo} "
-    "refused it. The box waits again.",
-    "@key.waits": "Waiting for access to {repo}, up to {wait}…",
-    "@key.waiting": "Waiting for access to {subject} · {spent} of {wait}",
+    "@key.already": "Added it? Run key-check, then the deploy again.",
     "@recipient.title": "Passport of this box — the Panel gives it",
     "@recipient.add": "The Panel has no passport for this box's key yet: drop the "
     "server's passport into the Panel. The key went to the Panel with the box's "
     "registration.",
-    "@recipient.then": "The box reads its passport as soon as the Panel gives it.",
-    "@recipient.waits": "Waiting for the Panel to give this box its passport, up "
-    "to {wait}…",
-    "@recipient.waiting": "Waiting for the Panel to give this box its passport · "
-    "{spent} of {wait}",
+    "@recipient.then": "Then run the deploy again: the box reads its passport.",
     "@mark.ok": "✓",
     "@mark.failed": "✗",
     "@mark.skipped": "–",

@@ -68,7 +68,7 @@ def test_probe_DM_46_edition_installs_only_its_services(tmp_path: Path) -> None:
 
 
 def test_probe_DM_46_product_waits_for_all_provides(tmp_path: Path) -> None:
-    """The product's tests run before the first ``migrate`` of any stack, and
+    """The product's build stands before the first ``migrate`` of any stack, and
     its ``up`` after ``up`` of every service of the edition; the product
     cannot render its env before a provider's is ready
     (``seam-before-health``); the pair: with the provides, it does.
@@ -78,11 +78,15 @@ def test_probe_DM_46_product_waits_for_all_provides(tmp_path: Path) -> None:
     env". A seam is ready with the provider's environment now, so that the
     product is built and tested before the point of no return; the order the
     probe holds is the new one. The refusal before the provider is ready is
-    as it was."""
+    as it was.
+
+    Changed by DM-309 (the owner's word 14.12): no ``tests`` in the ladder of a
+    deploy -- the product's ``build`` is what stands before the first ``migrate``."""
     made, _ = planned(tmp_path, "full")
     order = _both_halves(made)
     first = order.index(("aivis", "render_env"))
-    tests = order.index(("aivis", "tests"))
+    assert ("aivis", "tests") not in order  # DM-309: no tests in a deploy
+    tests = order.index(("aivis", "build"))
     migrates = [at for at, (_, name) in enumerate(order) if name == "migrate"]
     assert len(migrates) == 3, order  # comms, payments, the product: not none
     assert tests < min(migrates), order

@@ -1,8 +1,12 @@
-"""Every wait of a step ends on a signal (DM-45): the four loops that sleep
-until something happens -- the host's apt, the deploy key's access, the
-passport's recipient, the proxy's log -- ask the command's interrupt around
-each sleep and stop with ``Interrupted``; the pair: with no signal the same
-wait runs to its deadline and is red by its own code.
+"""Every wait of a step ends on a signal (DM-45): the loops that sleep until
+something happens -- the host's apt, the proxy's log, the front -- ask the
+command's interrupt around each sleep and stop with ``Interrupted``; the pair:
+with no signal the same wait runs to its deadline and is red by its own code.
+
+Changed by DM-309 (the owner's word 14.12): the waits for a key and for the
+Panel's passport are gone with their tests; the deadline of every wait that
+stays is the passport's (``policies.limits``) -- with none a wait has no end,
+so the pair gives one (``LIMITS``); a signal or ``stop-run`` ends it.
 """
 
 import signal
@@ -12,25 +16,29 @@ from pathlib import Path
 
 import pytest
 from passport_support import passport_example
-from test_steps_passport import PassportPanel, panel_steps
 
 from pridem.interrupt import Interrupt, Interrupted
 from pridem.runner import FakeCall, FakeRunner
-from pridem.stacks.passport import PASSPORT
+from pridem.stacks.passport import PASSPORT, Limits
 from pridem.stacks.schema import PRIMER_YAML, Product
-from pridem.steps import host, keys, passport
+from pridem.steps import host
 from pridem.steps.base import CheckResult, StepContext, StepFailed, Waiting
 from pridem.steps.egress import STATE_FORMAT, Egress
 from pridem.steps.frontend import Frontend
 from pridem.steps.host import WaitHostQuiet
-from pridem.steps.keys import DeployKey
-from pridem.steps.passport import Fetched, FetchPassport
+from pridem.steps.passport import Fetched
 
 Wait = Callable[[StepContext], object]
 
 
+LIMITS = Limits(host_quiet=3, up=3, egress_ready=3)
+"""The passport's limits of the waits here: with none a wait has no end."""
+
+
 def _ctx(runner: FakeRunner, interrupt: Interrupt) -> StepContext:
-    return StepContext(runner, "install", "test", "x", lambda *_: None, interrupt)
+    return StepContext(
+        runner, "install", "test", "x", lambda *_: None, interrupt, limits=LIMITS
+    )
 
 
 def _host(tmp: Path, sleep: Callable[[float], None], mp: pytest.MonkeyPatch) -> Wait:
@@ -38,43 +46,8 @@ def _host(tmp: Path, sleep: Callable[[float], None], mp: pytest.MonkeyPatch) -> 
     mp.setattr(host, "_busy", lambda ctx, unit: True)
     mp.setattr(host, "_installed", lambda ctx, package: False)
     ticks = count()
-    step = WaitHostQuiet(
-        tmp, timeout_s=3, poll_s=1, clock=lambda: float(next(ticks)), sleep=sleep
-    )
+    step = WaitHostQuiet(tmp, poll_s=1, clock=lambda: float(next(ticks)), sleep=sleep)
     return lambda ctx: step.act(ctx, CheckResult(False, data={"timers": []}))
-
-
-def _key(tmp: Path, sleep: Callable[[float], None], mp: pytest.MonkeyPatch) -> Wait:
-    """Changed by DM-111: the key's pauses are the policy's (``PAUSES_S``,
-    growing), not a ``poll_s`` of the step."""
-    # DM-247: a look of the key is ``look_access`` -- the outcome and the words
-    mp.setattr(keys, "look_access", lambda ctx, root, found: keys.Look(False))
-    ticks = count()
-    step = DeployKey(
-        "git@github.com:o/r.git",
-        tmp,
-        wait_s=3,
-        clock=lambda: float(next(ticks)),
-        sleep=sleep,
-    )
-    key = tmp / "opt/pridem/keys" / step.repo.alias
-    key.parent.mkdir(parents=True)
-    key.write_text("private\n")
-    key.with_name(key.name + ".pub").write_text("ssh-ed25519 AAAA\n")
-    return lambda ctx: step.act(ctx, CheckResult(False))
-
-
-def _passport(
-    tmp: Path, sleep: Callable[[float], None], mp: pytest.MonkeyPatch
-) -> Wait:
-    """Changed by DM-241: the box waits for the Panel's passport, not for
-    the ops repository -- the Panel says it holds none for the box yet."""
-    ticks = count()
-    _, [step] = panel_steps(tmp, PassportPanel(tmp), wait_s=3, sleep=sleep)
-    assert isinstance(step, FetchPassport)
-    step.clock = lambda: float(next(ticks))
-    mp.setattr(passport, "public_key", lambda ctx, key: "age1box")
-    return lambda ctx: step._wait(ctx, tmp / "t")
 
 
 def _proxy(tmp: Path, sleep: Callable[[float], None], mp: pytest.MonkeyPatch) -> Wait:
@@ -153,7 +126,9 @@ def _front(tmp: Path, sleep: Callable[[float], None], mp: pytest.MonkeyPatch) ->
         made,
         fetched=Fetched(),
         root=tmp,
-        waiting=Waiting(3, 1, clock=lambda: float(next(ticks)), sleep=sleep),
+        waiting=Waiting(
+            deadline_s=3, poll_s=1, clock=lambda: float(next(ticks)), sleep=sleep
+        ),
     )
     return lambda ctx: step.verify(ctx, CheckResult(False))
 
@@ -161,8 +136,6 @@ def _front(tmp: Path, sleep: Callable[[float], None], mp: pytest.MonkeyPatch) ->
 WAITS = {
     "frontend": _front,
     "host": _host,
-    "key": _key,
-    "passport": _passport,
     "proxy-log": _proxy,
     "proxy-ready": _ready,
 }

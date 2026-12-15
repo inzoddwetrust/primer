@@ -66,6 +66,10 @@ ARGV = {
     "restart": ["restart"],
     "register": ["register"],
     "self-update": ["self-update", "v0.1.99"],
+    "test": ["test"],
+    "key-check": ["key-check"],
+    "logs-find": ["logs-find", "boom", "--since", "10m", "--lines", "5"],
+    "logs-tail": ["logs-tail", "blank", "app", "--lines", "5"],
 }
 """The command line of each verb with a verdict."""
 ON_A_BOX = {"db", "backup", "restore", "seed", "verb", "start", "stop", "restart"}
@@ -82,6 +86,11 @@ out of what the probe reads."""
 SELF = {"self-update"}
 """DM-163: ``self-update`` fetches its release by the runner -- refused here,
 the probe is about what comes before."""
+
+PANEL = {"test", "key-check", "logs-find", "logs-tail"}
+"""DM-309: the verbs of the Panel's buttons, on a box that runs the blank
+(a test box); their commands are refused here -- the probe is about what
+comes before."""
 
 IDENTITY = {"register"}
 """DM-139: ``register`` refuses before the lock without its token and the
@@ -109,7 +118,7 @@ class Refusing:
         argv: Sequence[str],
         *,
         expect: tuple[int, ...] = (0,),
-        timeout: float,
+        timeout: float | None,
         cwd: Path | None = None,
         env: Mapping[str, str] | None = None,
         on_line: OnLine,
@@ -142,9 +151,22 @@ def test_the_probe_covers_the_verbs_with_a_verdict() -> None:
     with a verdict on a box.
 
     Changed by DM-163, on the dispatcher's word 26.11: ``self-update`` is a
-    verb with a verdict on a box."""
+    verb with a verdict on a box.
+
+    Changed by DM-309 (the owner's word 14.12): ``test``, ``key-check``,
+    ``logs-find`` and ``logs-tail`` are verbs with a verdict on a box."""
     assert WITH_VERDICT == sorted(
-        ["gc", "ssl", "status", *PLANS, *ON_A_BOX, *ROLLBACK, *IDENTITY, *SELF]
+        [
+            "gc",
+            "ssl",
+            "status",
+            *PLANS,
+            *ON_A_BOX,
+            *ROLLBACK,
+            *IDENTITY,
+            *SELF,
+            *PANEL,
+        ]
     )
     assert "version" in VERBS and not VERBS["version"].verdict
     assert {name for name, verb in VERBS.items() if not verb.box} == {
@@ -231,7 +253,7 @@ def test_probe_DM_54_recover_runs_before_every_plan_verb(
         from test_verbs_project import _box
 
         _box(tmp_path)
-    elif name in ON_A_BOX:
+    elif name in ON_A_BOX | PANEL:
         blank_box(tmp_path)
         if name == "restore":  # a whole backup of the blank's database
             from test_verbs_data import _a_dump
@@ -252,7 +274,7 @@ def test_probe_DM_54_recover_runs_before_every_plan_verb(
     if name in ROLLBACK:  # a previous release to go back to (DM-24)
         release_box(tmp_path, "prod", NEW, released(1, OLD), released(2, NEW))
         seeded = {run_of(1), run_of(2)}
-    if name in PLANS | ON_A_BOX | ROLLBACK | SELF:
+    if name in PLANS | ON_A_BOX | ROLLBACK | SELF | PANEL:
         run(argv, root=root, out=out, err=err, runner=Refusing(), fs_root=tmp_path)
     else:
         # no passport: the verbs' steps run nothing; status measures the

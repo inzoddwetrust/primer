@@ -310,6 +310,17 @@ SAMPLES: dict[str, tuple[dict[str, Json], list[str]]] = {
     "start": ({"stack": "aivis", "service": "app"}, ["aivis", "app"]),
     "stop": ({"stack": "aivis"}, ["aivis"]),
     "restart": ({"stack": "aivis", "service": "worker"}, ["aivis", "worker"]),
+    # the Panel's buttons (DM-309)
+    "test": ({"entry": "dep-a"}, ["dep-a"]),
+    "key-check": ({}, []),
+    "logs-find": (
+        {"text": "Traceback", "since": "2h", "lines": "200"},
+        ["Traceback", "--since", "2h", "--lines", "200"],
+    ),
+    "logs-tail": (
+        {"entry": "dep-a", "service": "app", "lines": "100"},
+        ["dep-a", "app", "--lines", "100"],
+    ),
 }
 """A command of each verb with a verdict: its arguments and, literally, the
 command line the machine gets for them."""

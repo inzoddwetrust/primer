@@ -19,8 +19,7 @@ from data_support import blank_box
 from history_support import NEW, OLD, STACK, release_box, released
 from passport_support import passport_example, section, write_passport
 from plan_support import Journal, ListSink, ScriptedStep
-from test_probe_DM_247 import _journal, _ls_remote, _step
-from test_steps_keys import keygen
+from test_probe_DM_247 import _ls_remote
 from test_steps_sources import (
     SERVICE,
     git,
@@ -328,22 +327,29 @@ def test_probe_DM_248_try_out_of_range_on_test(tmp_path: Path) -> None:
 
 def test_a_refusal_keeps_its_last_five_lines_in_order(tmp_path: Path) -> None:
     """A refusal of seven lines: ``answer`` is its last five, in their order --
-    never the first five (the mutation of the dispatcher, 02.12)."""
+    never the first five (the mutation of the dispatcher, 02.12).
+
+    Changed by DM-309 (the owner's word 14.12): no run waits for a key, so
+    no ``key_attempt`` carries the answer -- the fact of ``key-check`` does."""
+    from plan_support import ListSink
+    from test_steps_keys import ADDRESS
+
+    from pridem.plan import Plan, StackSteps
+    from pridem.runner import FakeRunner
+    from pridem.steps.keys import KeyCheck
+
     said = [f"line {i} of what the server said" for i in range(1, 8)]
     lines = tuple((Stream.STDERR, line) for line in said)
-    root = tmp_path
-    step = _step(root)
-    step.wait_s = 1
     ticks = count()
-    step.clock = lambda: float(next(ticks))
-    rows = _journal(
-        root,
-        step,
-        [keygen(root), _ls_remote(root, 128, lines)],
-    )
-    attempts: list[object] = []
-    for row in rows:
-        notice = row.get("notice")
-        if isinstance(notice, dict) and notice.get("kind") == "key_attempt":
-            attempts.append(notice["answer"])
-    assert attempts == [said[-5:]]
+    with FakeRunner(_ls_remote(tmp_path, 128, lines)) as runner:
+        outcome = Plan(
+            [StackSteps("pridem-keys", [KeyCheck([ADDRESS], tmp_path)], root=True)],
+            mode="command",
+            role="test",
+            runner=runner,
+            sink=ListSink(),
+            clock=lambda: float(next(ticks)),
+        ).run()
+    fact = outcome.steps[0].verify
+    assert fact is not None
+    assert fact["repos"] == [{"repo": ADDRESS, "access": False, "answer": said[-5:]}]

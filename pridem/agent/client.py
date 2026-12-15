@@ -36,6 +36,7 @@ from pridem.protocol import (
     Command,
     CommandRefusal,
     CommandRefusalCode,
+    CommandStopped,
     EventBatch,
     EventsAccepted,
     Heartbeat,
@@ -201,6 +202,13 @@ class PanelClient:
         )
         where = f"commands/{command_id}/refusal"
         self._empty(self._send("POST", where, refusal, REQUEST_TIMEOUT_S))
+
+    def stopped(self, command_id: str, run_id: str) -> None:
+        """``POST commands/<id>/stopped``: 204 -- ``stop-run`` signalled the
+        run (DM-309)."""
+        where = f"commands/{command_id}/stopped"
+        body = CommandStopped(run_id=run_id)
+        self._empty(self._send("POST", where, body, REQUEST_TIMEOUT_S))
 
     def events(self, run_id: str, batch: EventBatch) -> int:
         """``POST runs/<run_id>/events``: the last ``seq`` the Panel holds

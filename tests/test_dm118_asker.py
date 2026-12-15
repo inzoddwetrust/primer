@@ -4,10 +4,12 @@ and never the value; the read stops on a counted signal and after its wait;
 the live line pauses; ``doctor`` and a run with no terminal ask nobody."""
 
 import ast
+import inspect
 import io
 import json
 import os
 import termios
+import time
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 
@@ -157,14 +159,35 @@ def test_a_counted_signal_stops_the_question(tty: Tty) -> None:
 
 
 def test_no_answer_within_the_wait_is_none(tty: Tty) -> None:
-    """Q7: the lock holds every deploy -- after the wait, no answer."""
+    """Q7: a wait given -- after it, no answer.
+
+    Changed by DM-309 (the owner's word 14.12): the asker of a run waits with
+    no end of its own (ten minutes are gone); Ctrl-C or ``stop-run`` ends it.
+    The pair: an interrupt ends a wait with no end."""
     pty = tty("")
     answer = read_answer(
         "Value? ", hidden=False, interrupt=Interrupt(), wait_s=0.6,
         stdin=pty.stdin, stderr=io.StringIO(),
     )  # fmt: skip
     assert answer == ""
-    assert asker.ANSWER_WAIT_S == 600.0
+    assert inspect.signature(asker.terminal_asker).parameters["wait_s"].default is None
+    # no end of its own: the clock past any ten minutes, the answer still read
+    late = tty("late\n")
+    ticks = iter([0.0, *[10.0**9] * 100])
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(time, "monotonic", lambda: next(ticks))
+        answer = read_answer(
+            "Value? ", hidden=False, interrupt=Interrupt(), wait_s=None,
+            stdin=late.stdin, stderr=io.StringIO(),
+        )  # fmt: skip
+    assert answer == "late"
+    stopped = Interrupt()
+    stopped.receive(2)
+    with pytest.raises(Interrupted):
+        read_answer(
+            "Value? ", hidden=False, interrupt=stopped, wait_s=None,
+            stdin=pty.stdin, stderr=io.StringIO(),
+        )  # fmt: skip
 
 
 # --- the live line ------------------------------------------------------------

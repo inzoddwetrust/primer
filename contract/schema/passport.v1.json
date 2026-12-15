@@ -67,6 +67,16 @@
       "additionalProperties": false,
       "description": "What the machine makes of the host itself (DM-132), each optional.\n\n``swap`` -- the size of a swap the machine makes when the box has none\nswitched on at all (a hand-made one is kept as it is); absent -- the\nmachine makes none. The memory the box needs is judged whether or not the\nfield is there. ``password_login: closed`` -- the machine closes the login\nby password, only when root has a key it can read; absent -- it touches\nnothing. There is no ``open``: the machine never opens a login.",
       "properties": {
+        "disk_min_free": {
+          "pattern": "^[1-9][0-9]*[KMG]$",
+          "title": "Disk Min Free",
+          "type": "string"
+        },
+        "memory_min": {
+          "pattern": "^[1-9][0-9]*[KMG]$",
+          "title": "Memory Min",
+          "type": "string"
+        },
         "password_login": {
           "const": "closed",
           "title": "Password Login",
@@ -79,6 +89,129 @@
         }
       },
       "title": "HostPolicy",
+      "type": "object"
+    },
+    "Limits": {
+      "additionalProperties": false,
+      "description": "Every limit of a run, by name (DM-309, the owner's word 14.12: no\nnumber in the machine's code stops or holds back a run). Absent -- no\nlimit: a command runs until it ends, a wait waits until it is over, and\n``migrate`` is tried once; a run that hangs is stopped by a person\n(``stop-run``). Seconds, but ``migrate_tries`` -- a count.",
+      "properties": {
+        "apt_lock": {
+          "minimum": 1,
+          "title": "Apt Lock",
+          "type": "integer"
+        },
+        "build": {
+          "minimum": 1,
+          "title": "Build",
+          "type": "integer"
+        },
+        "certbot": {
+          "minimum": 1,
+          "title": "Certbot",
+          "type": "integer"
+        },
+        "command": {
+          "minimum": 1,
+          "title": "Command",
+          "type": "integer"
+        },
+        "derive": {
+          "minimum": 1,
+          "title": "Derive",
+          "type": "integer"
+        },
+        "dump": {
+          "minimum": 1,
+          "title": "Dump",
+          "type": "integer"
+        },
+        "egress_ready": {
+          "minimum": 1,
+          "title": "Egress Ready",
+          "type": "integer"
+        },
+        "host_quiet": {
+          "minimum": 1,
+          "title": "Host Quiet",
+          "type": "integer"
+        },
+        "http": {
+          "minimum": 1,
+          "title": "Http",
+          "type": "integer"
+        },
+        "migrate": {
+          "minimum": 1,
+          "title": "Migrate",
+          "type": "integer"
+        },
+        "migrate_pause": {
+          "minimum": 1,
+          "title": "Migrate Pause",
+          "type": "integer"
+        },
+        "migrate_tries": {
+          "minimum": 1,
+          "title": "Migrate Tries",
+          "type": "integer"
+        },
+        "prune": {
+          "minimum": 1,
+          "title": "Prune",
+          "type": "integer"
+        },
+        "run": {
+          "minimum": 1,
+          "title": "Run",
+          "type": "integer"
+        },
+        "seed": {
+          "minimum": 1,
+          "title": "Seed",
+          "type": "integer"
+        },
+        "self_update": {
+          "minimum": 1,
+          "title": "Self Update",
+          "type": "integer"
+        },
+        "ssl_served": {
+          "minimum": 1,
+          "title": "Ssl Served",
+          "type": "integer"
+        },
+        "stop": {
+          "minimum": 1,
+          "title": "Stop",
+          "type": "integer"
+        },
+        "tests": {
+          "minimum": 1,
+          "title": "Tests",
+          "type": "integer"
+        },
+        "types": {
+          "minimum": 1,
+          "title": "Types",
+          "type": "integer"
+        },
+        "up": {
+          "minimum": 1,
+          "title": "Up",
+          "type": "integer"
+        },
+        "validate": {
+          "minimum": 1,
+          "title": "Validate",
+          "type": "integer"
+        },
+        "verb": {
+          "minimum": 1,
+          "title": "Verb",
+          "type": "integer"
+        }
+      },
+      "title": "Limits",
       "type": "object"
     },
     "Package": {
@@ -122,6 +255,9 @@
         },
         "host": {
           "$ref": "#/$defs/HostPolicy"
+        },
+        "limits": {
+          "$ref": "#/$defs/Limits"
         },
         "ssl": {
           "enum": [

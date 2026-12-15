@@ -1,5 +1,6 @@
-"""The final check and ``finalize`` (DM-19): ``current`` and ``state.json``
-only after a green final check; the final check re-verifies every green step."""
+"""``finalize`` (DM-19): ``current`` and ``state.json`` only after every step
+before it went green. There is no final check: no step is verified twice
+(DM-309, the owner's word 14.12)."""
 
 import os
 from pathlib import Path
@@ -10,14 +11,13 @@ from env_support import passport_data
 from plan_support import Journal, ScriptedStep, plan
 from state_support import state
 
-from pridem.events import Code
 from pridem.plan import StackSteps
 from pridem.report.codes import ExitCode
 from pridem.stacks.env import env_file, write_private
 from pridem.state import Box
 from pridem.steps.base import CheckResult, Step, StepContext, StepFailed, Verified
 from pridem.steps.compose import override_file
-from pridem.steps.finalize import FinalCheck, Finalize, current_link
+from pridem.steps.finalize import Finalize, current_link
 from pridem.steps.passport import Fetched
 
 
@@ -63,8 +63,8 @@ def finalize(tmp: Path, box: Box) -> tuple[Finalize, Path]:
 
 def tail(*steps: Step) -> list[StackSteps]:
     return [
-        StackSteps("blank", steps[:-2], root=False),
-        StackSteps("pridem-finalize", steps[-2:], root=True),
+        StackSteps("blank", steps[:-1], root=False),
+        StackSteps("pridem-finalize", steps[-1:], root=True),
     ]
 
 
@@ -72,6 +72,11 @@ def tail(*steps: Step) -> list[StackSteps]:
 
 
 def test_probe_DM_19_current_not_switched_on_red(tmp_path: Path) -> None:
+    """A red step: ``finalize`` skipped, ``current`` and ``state.json`` as
+    they were; the pair -- green.
+
+    Changed by DM-309 (the owner's word 14.12): no final check before
+    ``finalize``."""
     box = Box(tmp_path / "pridem")
     step, release = finalize(tmp_path, box)
     journal = Journal()
@@ -79,11 +84,10 @@ def test_probe_DM_19_current_not_switched_on_red(tmp_path: Path) -> None:
         "up", 12, journal, check_raises=StepFailed("wrong-state", {"seen": "x"})
     )
     with box.lock("probe"):
-        outcome = plan(tail(red, FinalCheck(), step), "install")[0].run()
+        outcome = plan(tail(red, step), "install")[0].run()
     assert outcome.code is ExitCode.FAILED
     assert [(r.name, r.status) for r in outcome.steps] == [
         ("up", "failed"),
-        ("final_check", "skipped"),
         ("finalize", "skipped"),
     ]
     assert not current_link(tmp_path, "blank").exists()
@@ -92,39 +96,56 @@ def test_probe_DM_19_current_not_switched_on_red(tmp_path: Path) -> None:
     # the pair: green -- current names the release, state.json is written
     green = ScriptedStep("up", 12, journal, fact={"up": "ok"})
     with box.lock("probe"):
-        outcome = plan(tail(green, FinalCheck(), step), "install")[0].run()
+        outcome = plan(tail(green, step), "install")[0].run()
         written = box.read_state()
     assert outcome.code is ExitCode.OK, outcome.steps
     assert Path(os.readlink(current_link(tmp_path, "blank"))) == release
     assert written is not None and written.current == {"blank": "c" * 40}
-    assert outcome.steps[1].verify == {"verified": 1}
 
 
-def test_probe_DM_19_final_check_red_prevents_completed(tmp_path: Path) -> None:
+def test_probe_DM_309_no_plan_has_a_final_check(tmp_path: Path) -> None:
+    """DM-309 (the owner's word 14.12): a step whose state a later step
+    changes -- green at its ``verify``, red when read again -- leaves the run
+    green: its ``verify`` runs once, ``finalize`` switches ``current``. At
+    9b771c6 the final check read it again and the run was red
+    (``final_check:red``), ``current`` not switched. The pair: a step red at
+    its own ``verify`` still stops the run before ``finalize``."""
     box = Box(tmp_path / "pridem")
-    step, _ = finalize(tmp_path, box)
+    step, release = finalize(tmp_path, box)
     journal = Journal()
     flips = Flips("up", 12, journal)
     with box.lock("probe"):
-        outcome = plan(tail(flips, FinalCheck(), step), "install")[0].run()
-        written = box.read_state()
-    assert outcome.code is ExitCode.FAILED  # not green: not completed
-    up, final, last = outcome.steps
-    assert up.status == "ok"
-    assert final.reason == Code(
-        "final_check:red", {"stack": "blank", "step": "up", "reason": "up:wrong-state"}
-    )
-    assert last.status == "skipped"
-    assert not current_link(tmp_path, "blank").exists() and written is None
-    assert flips.calls == 2  # the plan itself re-verified it
+        outcome = plan(tail(flips, step), "install")[0].run()
+    assert outcome.code is ExitCode.OK, outcome.steps
+    assert [(r.name, r.status) for r in outcome.steps] == [
+        ("up", "ok"),
+        ("finalize", "ok"),
+    ]
+    assert flips.calls == 1
+    assert Path(os.readlink(current_link(tmp_path, "blank"))) == release
+    # the pair: red at its own verify -- finalize skipped, current as it was
+    os.unlink(current_link(tmp_path, "blank"))
+    red = Flips("up", 12, journal)
+    red.calls = 1  # its next verify is red
+    with box.lock("probe"):
+        outcome = plan(tail(red, step), "install")[0].run()
+    assert outcome.code is ExitCode.FAILED
+    assert [(r.name, r.status) for r in outcome.steps] == [
+        ("up", "failed"),
+        ("finalize", "skipped"),
+    ]
+    assert not current_link(tmp_path, "blank").exists()
 
 
 # --- the rest -------------------------------------------------------------------
 
 
-def test_doctor_shows_current_behind_after_a_red_final_check(tmp_path: Path) -> None:
+def test_doctor_shows_current_behind_after_a_red_run(tmp_path: Path) -> None:
     """Gate fix 3: the containers run the new release, ``current`` the old --
-    a fact ``doctor`` reports, not something it repairs."""
+    a fact ``doctor`` reports, not something it repairs.
+
+    Changed by DM-309 (the owner's word 14.12): no final check -- the run is
+    red by its ``up``."""
     box = Box(tmp_path / "pridem")
     step, release = finalize(tmp_path, box)
     old = release.parent / ("b" * 40)
@@ -133,9 +154,12 @@ def test_doctor_shows_current_behind_after_a_red_final_check(tmp_path: Path) -> 
     journal = Journal()
     with box.lock("probe"):
         box.write_state(state())
-        plan(tail(Flips("up", 12, journal), FinalCheck(), step), "install")[0].run()
+        red = ScriptedStep(
+            "up", 12, journal, check_raises=StepFailed("wrong-state", {"seen": "x"})
+        )
+        plan(tail(red, step), "install")[0].run()
         outcome = plan(
-            tail(ScriptedStep("up", 12, journal, needed=False), FinalCheck(), step),
+            tail(ScriptedStep("up", 12, journal, needed=False), step),
             "doctor",
         )[0].run()
     assert Path(os.readlink(current_link(tmp_path, "blank"))) == old
@@ -148,7 +172,10 @@ def test_current_is_replaced_atomically(
 ) -> None:
     """``current`` is never absent: a temporary symlink replaces it. DM-54:
     ``unlink`` and ``symlink`` are watched too -- neither ever touches
-    ``current`` itself, and ``current`` is there at every call."""
+    ``current`` itself, and ``current`` is there at every call.
+
+    Changed by DM-309 (the owner's word 14.12): no final check before
+    ``finalize``."""
     box = Box(tmp_path / "pridem")
     step, release = finalize(tmp_path, box)
     old = release.parent / ("b" * 40)
@@ -178,7 +205,7 @@ def test_current_is_replaced_atomically(
     monkeypatch.setattr(os, "symlink", watch_symlink)
     with box.lock("probe"):
         plan(
-            tail(ScriptedStep("up", 12, Journal(), fact={"a": 1}), FinalCheck(), step),
+            tail(ScriptedStep("up", 12, Journal(), fact={"a": 1}), step),
             "install",
         )[0].run()
     temp = link.with_name(".current.tmp")
@@ -188,41 +215,12 @@ def test_current_is_replaced_atomically(
     assert Path(os.readlink(link)) == release
 
 
-@pytest.mark.parametrize("red", ["last", "middle"])
-def test_final_check_reverifies_every_green_step_and_names_the_red_one(
-    tmp_path: Path, red: str
-) -> None:
-    """DM-19 fix: a red re-verify anywhere among several green steps fails the
-    final check by that step's name; every green step is verified again."""
-    box = Box(tmp_path / "pridem")
-    step, _ = finalize(tmp_path, box)
-    journal = Journal()
-    names = ["build", "migrate", "up"]
-    flipping = names[-1] if red == "last" else names[1]
-    steps: list[Step] = [
-        Flips(name, order, journal)
-        if name == flipping
-        else ScriptedStep(name, order, journal, fact={"seen": "ok"})
-        for name, order in zip(names, (10, 11, 12), strict=True)
-    ]
-    with box.lock("probe"):
-        outcome = plan(tail(*steps, FinalCheck(), step), "install")[0].run()
-        written = box.read_state()
-    final = outcome.steps[3]
-    assert final.reason == Code(
-        "final_check:red",
-        {"stack": "blank", "step": flipping, "reason": f"{flipping}:wrong-state"},
-    )
-    assert outcome.code is ExitCode.FAILED and written is None
-    # the pair: every green step up to the red one was verified a second time
-    # (Flips logs only its green call; its own count says the second came)
-    for name in names[: names.index(flipping)]:
-        assert journal.count(f"blank/{name}:verify") == 2, (name, journal)
-    [flips] = [s for s in steps if isinstance(s, Flips)]
-    assert flips.calls == 2
+def test_a_green_plan_verifies_every_step_once(tmp_path: Path) -> None:
+    """Every green step is verified once, ``finalize`` names no count of
+    them.
 
-
-def test_a_green_final_check_verified_every_green_step(tmp_path: Path) -> None:
+    Changed by DM-309 (the owner's word 14.12): it was the final check's
+    second verify of every step."""
     box = Box(tmp_path / "pridem")
     step, _ = finalize(tmp_path, box)
     journal = Journal()
@@ -232,17 +230,20 @@ def test_a_green_final_check_verified_every_green_step(tmp_path: Path) -> None:
         for name, order in zip(names, (10, 11, 12), strict=True)
     ]
     with box.lock("probe"):
-        outcome = plan(tail(*steps, FinalCheck(), step), "install")[0].run()
+        outcome = plan(tail(*steps, step), "install")[0].run()
     assert outcome.code is ExitCode.OK, outcome.steps
-    assert outcome.steps[3].verify == {"verified": 3}
-    assert [journal.count(f"blank/{name}:verify") for name in names] == [2, 2, 2]
+    assert [r.name for r in outcome.steps] == [*names, "finalize"]
+    assert [journal.count(f"blank/{name}:verify") for name in names] == [1, 1, 1]
 
 
 def test_the_switch_of_current_is_made_durable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """DM-55: after ``current`` is replaced, its directory is fsynced, so the
-    switch survives a power loss -- the rename alone may not."""
+    switch survives a power loss -- the rename alone may not.
+
+    Changed by DM-309 (the owner's word 14.12): no final check before
+    ``finalize``."""
     box = Box(tmp_path / "pridem")
     step, release = finalize(tmp_path, box)
     link = current_link(tmp_path, "blank")
@@ -262,7 +263,7 @@ def test_the_switch_of_current_is_made_durable(
     monkeypatch.setattr(os, "fsync", watch_fsync)
     with box.lock("probe"):
         outcome = plan(
-            tail(ScriptedStep("up", 12, Journal(), fact={"a": 1}), FinalCheck(), step),
+            tail(ScriptedStep("up", 12, Journal(), fact={"a": 1}), step),
             "install",
         )[0].run()
     assert outcome.code is ExitCode.OK, outcome.steps

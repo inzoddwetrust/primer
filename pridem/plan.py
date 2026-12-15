@@ -6,11 +6,8 @@ external service has a service as its root). Inside a stack, steps run by
 ``order``; ``restore`` and ``finally`` steps are chosen the same way, by
 ``order`` and by ``modes``.
 
-A step marked ``final_check`` is the final check of TZ 7.3: in its place the plan
-calls ``verify`` of every green step of ``main`` once more, with the check it
-was run with -- but a step not ``rechecked``, whose ``act`` a later step undoes
-by design (DM-22 FIX); one red fails it by the step's name and code, and the steps after
-it (``finalize``) do not run.
+There is no final check: no step's ``verify`` runs twice in a run (DM-309, the
+owner's word 09.12 and 14.12 -- no final or safety checks).
 
 In every mode but ``doctor`` -- ``install``, ``deploy``, ``reinstall``,
 ``destroy`` and the one-step plans ``gc`` and ``renew`` -- every step runs
@@ -108,6 +105,7 @@ from pridem.runner import (
     Runner,
     Stream,
 )
+from pridem.stacks.passport import NO_LIMITS, Limits
 from pridem.steps.base import (
     MODES,
     CheckResult,
@@ -286,8 +284,6 @@ class _Run:
     interrupted: bool = False
     incomplete: list[Incomplete] = field(default_factory=list)
     sink_failed: bool = False
-    green: list[tuple[str, Step, CheckResult]] = field(default_factory=list)
-    """Steps of ``main`` verified green, with their check: the final check."""
     acted: list[str] = field(default_factory=list)
     """``<stack>/<step>`` of every step whose ``act`` began, but the quiet
     ones (DM-250: none -- nothing changed, nothing stopped)."""
@@ -325,6 +321,7 @@ class Plan:
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         interrupt: Interrupt | None = None,
         notice: Callable[[Notice], None] | None = None,
+        limits: Callable[[], Limits] = lambda: NO_LIMITS,
     ) -> None:
         # the plan connects its console itself, whoever builds it (DM-107 FIX 2)
         if isinstance(sink, Attachable):
@@ -335,6 +332,9 @@ class Plan:
         self._selected: Mode = "deploy" if mode == "doctor" else mode
         self._mode = mode
         self._role_of = role
+        self._limits = limits
+        """The limits of the run (DM-309), read at each step: the passport may
+        arrive in the run itself (``fetch_passport``)."""
         self._runner = runner
         self._sink = sink
         self._clock = clock
@@ -449,6 +449,7 @@ class Plan:
             self._interrupt,
             self._notice,
             doctor=self._mode == "doctor",
+            limits=self._limits(),
         )
 
     def _record(self, phase: Phase, record: StepRecord) -> StepRecord:
@@ -690,33 +691,28 @@ class Plan:
         else:
             self._emit(StepStarted(phase, stack, step.name, step.order, started))
         try:
-            if step.final_check:
-                fact = self._final_check()
+            ctx = self._context(phase, stack, step)
+            check = step.check(ctx)
+            if check.needed:
+                if step.point_of_no_return:
+                    state.crossed = True
+                    state.crossed_by.append(step)
+                if not (step.quiet or step.for_the_run):
+                    state.acted.append(f"{stack}/{step.name}")
+                step.act(ctx, check)
+            verified = step.verify(ctx, check)
+            fact = dict(verified.fact)
+            if not fact:
+                reason = NO_FACT
             else:
-                ctx = self._context(phase, stack, step)
-                check = step.check(ctx)
-                if check.needed:
-                    if step.point_of_no_return:
-                        state.crossed = True
-                        state.crossed_by.append(step)
-                    if not (step.quiet or step.for_the_run):
-                        state.acted.append(f"{stack}/{step.name}")
-                    step.act(ctx, check)
-                verified = step.verify(ctx, check)
-                fact = dict(verified.fact)
-                if not fact:
-                    reason = NO_FACT
-                else:
-                    if verified.incomplete is not None:
-                        state.incomplete.append(
-                            Incomplete(step.name, _qualified(step, verified.incomplete))
-                        )
-                    state.warnings += [
-                        Warned(stack, step.name, _qualified(step, code))
-                        for code in verified.warnings
-                    ]
-                if reason is None and phase == "main":
-                    state.green.append((stack, step, check))
+                if verified.incomplete is not None:
+                    state.incomplete.append(
+                        Incomplete(step.name, _qualified(step, verified.incomplete))
+                    )
+                state.warnings += [
+                    Warned(stack, step.name, _qualified(step, code))
+                    for code in verified.warnings
+                ]
         except StepFailed as error:
             reason, fact = _qualified(step, error.reason), dict(error.fact)
         except Interrupted:
@@ -732,26 +728,6 @@ class Plan:
                 stack, step.name, step.order, status, reason, started, duration, fact
             ),
         )
-
-    def _final_check(self) -> Fact:
-        """``verify`` of every green step of ``main`` once more, with the check
-        it was run with; the first red one fails the final check by name."""
-        state = self._run
-        again = [(s, step, c) for s, step, c in state.green if step.rechecked]
-        for stack, step, check in again:
-            try:
-                step.verify(self._context("main", stack, step), check)
-            except StepFailed as error:
-                code = _qualified(step, error.reason).code
-                raise StepFailed(
-                    "red", {"stack": stack, "step": step.name, "reason": code}
-                ) from None
-            except Exception as error:  # a re-verify never crashes the plan
-                raise StepFailed(
-                    "red",
-                    {"stack": stack, "step": step.name, "reason": type(error).__name__},
-                ) from None
-        return {"verified": len(again)}
 
     def _doctor(self) -> PlanOutcome:
         state = self._run

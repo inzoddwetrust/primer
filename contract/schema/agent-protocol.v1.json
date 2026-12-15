@@ -512,6 +512,12 @@
             "short-secret",
             "state-damaged",
             "state-schema",
+            "stop-no-process",
+            "stop-no-run",
+            "stop-not-holder",
+            "test-no-product",
+            "test-none",
+            "test-role",
             "test-role-only",
             "token-missing",
             "token-short",
@@ -690,6 +696,22 @@
         "code"
       ],
       "title": "CommandRefusal",
+      "type": "object"
+    },
+    "CommandStopped": {
+      "additionalProperties": false,
+      "description": "``POST commands/<id>/stopped``: the command ``stop-run`` signalled the\nrun that held the box (DM-309) -- it writes no verdict of its own. The\nrun stopped goes on to its ``finally`` and its red verdict\n(``interrupted``), which come as any run's. A ``stop-run`` the machine\nrefused (no run, another run) is a ``CommandRefusal``\n(``refused-before-run``) as any refused command.",
+      "properties": {
+        "run_id": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z-[0-9a-f]{4}$",
+          "title": "Run Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id"
+      ],
+      "title": "CommandStopped",
       "type": "object"
     },
     "CommandTimedOutReason": {
@@ -1628,7 +1650,7 @@
     },
     "KeyAttemptNotice": {
       "additionalProperties": false,
-      "description": "One look of a wait for a key (DM-247): what came back, how long to the\nnext look, what is left -- the time is the line's ``at``.",
+      "description": "One look of a wait for a key (DM-247): what came back, how long to the\nnext look, what is left -- the time is the line's ``at``. Read in a\njournal of a machine before DM-309 (its lines still go to the Panel);\nthis one waits for no key and writes none.",
       "properties": {
         "answer": {
           "items": {
@@ -1740,9 +1762,7 @@
         "kind",
         "repo",
         "key",
-        "write",
-        "wait_s",
-        "again"
+        "write"
       ],
       "title": "KeyNeededNotice",
       "type": "object"
@@ -1758,6 +1778,11 @@
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
           "title": "Command",
           "type": "string"
+        },
+        "pid": {
+          "minimum": 1,
+          "title": "Pid",
+          "type": "integer"
         },
         "run_id": {
           "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z-[0-9a-f]{4}$",
@@ -2187,8 +2212,7 @@
       },
       "required": [
         "kind",
-        "key",
-        "wait_s"
+        "key"
       ],
       "title": "RecipientNeededNotice",
       "type": "object"

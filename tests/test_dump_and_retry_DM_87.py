@@ -34,7 +34,7 @@ from pridem.backup import dump_file
 from pridem.events import Code, Json
 from pridem.interrupt import Interrupt
 from pridem.runner import FakeCall, FakeRunner
-from pridem.steps import migrate as migrate_steps
+from pridem.stacks.passport import Limits
 from pridem.steps.base import CheckResult, StepContext
 from pridem.steps.data import BACKUPS, MIGRATE_BACKUPS, DumpBeforeMigrate
 from pridem.steps.migrate import Migrate
@@ -179,12 +179,21 @@ def _first(cs: object) -> list[FakeCall]:
     ]
 
 
+TRIES = Limits(migrate_tries=3, migrate_pause=10)
+"""The passport's tries of ``migrate`` and the pause between them (DM-309)."""
+
+
 def test_migrate_tries_again_on_a_red_exit_and_says_how_many(
     tmp_path: Path, app: LiveApp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Red, red, green: three tries, the pause asked of the interrupt between
     them; the fact ``acted: true, attempts: 3``. The pair: red three times --
-    red, ``restore`` needed; a timeout -- no second try."""
+    red, ``restore`` needed; a timeout -- no second try.
+
+    Changed by DM-309 (the owner's word 14.12): the tries and the pause are
+    the passport's ``policies.limits.migrate_tries`` and ``migrate_pause``
+    (given here: 3 and 10 s); without them ``migrate`` is tried once -- the
+    pair below."""
     pauses: list[float] = []
     monkeypatch.setattr(Interrupt, "sleep", lambda self, s: pauses.append(s))
     cs = migrate_compose(tmp_path, app.port)
@@ -197,17 +206,25 @@ def test_migrate_tries_again_on_a_red_exit_and_says_how_many(
         alembic_call(cs, "current", f"{HEAD} (head)", deps=True),
     ]
     with FakeRunner(*calls) as runner:
-        outcome, _ = run_entry([_migrate(tmp_path, app.port), after], runner)
+        outcome, _ = run_entry(
+            [_migrate(tmp_path, app.port), after], runner, limits=TRIES
+        )
     expected: dict[str, Json] = {"alembic_head": HEAD, "acted": True, "attempts": 3}
     assert outcome.steps[0].verify == expected
-    assert pauses == [migrate_steps.MIGRATE_PAUSE_S] * 2
+    assert pauses == [10.0] * 2
     # three red: red, restore needed
     pauses.clear()
     red = [*_first(cs), *(migrate_call(cs, code=1) for _ in range(3))]
     with FakeRunner(*red) as runner:
-        outcome, _ = run_entry([_migrate(tmp_path, app.port)], runner)
+        outcome, _ = run_entry([_migrate(tmp_path, app.port)], runner, limits=TRIES)
     assert outcome.steps[0].status == "failed" and outcome.needs_restore
     assert len(pauses) == 2
+    # no limits in the passport: one try, red at once, no pause
+    pauses.clear()
+    once = [*_first(cs), migrate_call(cs, code=1)]
+    with FakeRunner(*once) as runner:
+        outcome, _ = run_entry([_migrate(tmp_path, app.port)], runner)
+    assert outcome.steps[0].status == "failed" and pauses == []
     # a timeout: one try, no pause
     pauses.clear()
     timed = FakeCall(migrate_call(cs).argv, outcome="timeout")

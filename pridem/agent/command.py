@@ -4,7 +4,9 @@ too.
 
 - ``verb-unknown`` -- no verb of the machine by the name, or a run of one that
   writes no verdict: ``--command`` has nothing to carry there and the machine
-  refuses it before a run. Which run writes none is the registry's to say
+  refuses it before a run -- but ``stop-run`` (``STOP_RUN``, DM-309): it
+  writes none, it stops the run that writes one, and the agent runs it without
+  ``--command``. Which run writes none is the registry's to say
   (``Verb.writes_verdict``, DM-198) -- ``state``, ``version``, ``report``,
   ``logs``, and ``ssl status`` and ``db connect``, which write none though
   their verbs do; the agent keeps no list of its own. ``agent`` is no verb of
@@ -35,6 +37,9 @@ from pridem.protocol import Command, CommandRefusalCode
 from pridem.verbs import VERBS, Verb
 
 CONFIRM = "confirm"
+STOP_RUN = "stop-run"
+"""The one verb with no verdict the agent runs: it stops the run that holds
+the box (DM-309, the owner's word 14.12)."""
 
 
 class NotArgv(ValueError):
@@ -86,7 +91,7 @@ def checked(
 ) -> tuple[Verb, list[str]] | CommandRefusalCode:
     """The verb and its command line, or the code the agent refuses with."""
     verb = VERBS.get(command.verb)
-    if verb is None or not verb.writes_verdict(command.args):
+    if verb is None or not (verb.name == STOP_RUN or verb.writes_verdict(command.args)):
         return "verb-unknown"
     try:
         verb.args.model_validate(command.args)

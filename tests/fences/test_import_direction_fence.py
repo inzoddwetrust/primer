@@ -109,6 +109,7 @@ LAYERS: Layers = (
             "pridem.steps.git",
             "pridem.steps.history",
             "pridem.steps.keys",
+            "pridem.steps.logs",  # DM-309
             "pridem.steps.migrate",
             "pridem.steps.nginx",
             "pridem.steps.packages",
@@ -138,6 +139,7 @@ LAYERS: Layers = (
             "pridem.verbs.data",
             "pridem.verbs.deploy",
             "pridem.verbs.gc",
+            "pridem.verbs.panel",  # DM-309
             "pridem.verbs.plans",
             "pridem.verbs.register",
             "pridem.verbs.self_update",

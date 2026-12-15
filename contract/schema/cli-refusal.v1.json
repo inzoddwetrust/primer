@@ -166,6 +166,12 @@
             "short-secret",
             "state-damaged",
             "state-schema",
+            "stop-no-process",
+            "stop-no-run",
+            "stop-not-holder",
+            "test-no-product",
+            "test-none",
+            "test-role",
             "test-role-only",
             "token-missing",
             "token-short",
@@ -243,6 +249,11 @@
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
           "title": "Command",
           "type": "string"
+        },
+        "pid": {
+          "minimum": 1,
+          "title": "Pid",
+          "type": "integer"
         },
         "run_id": {
           "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z-[0-9a-f]{4}$",

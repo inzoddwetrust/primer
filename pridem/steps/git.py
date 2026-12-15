@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Literal
 
 from pridem.runner import Stream
-from pridem.steps.base import StepContext
+from pridem.steps.base import COMMAND, StepContext, _Command, limit_of
 
 KEYS = Path("opt/pridem/keys")
 """The machine's keys, ``ssh_config`` and ``known_hosts`` (contract 2 section 3)."""
@@ -178,7 +178,7 @@ def run_git(
     args: Sequence[str],
     *,
     expect: tuple[int, ...] = (0,),
-    timeout: float = 600,
+    timeout: float | None | _Command = COMMAND,
     env: Mapping[str, str] | None = None,
     stderr: list[str] | None = None,
     journal_stdout: bool = True,
@@ -212,7 +212,7 @@ def run_git(
     result = ctx.runner.run(
         ["git", *args],
         expect=expect,
-        timeout=timeout,
+        timeout=limit_of(ctx, timeout),
         env=dict(env) if env is not None else git_env(root),
         on_line=keep,
     )

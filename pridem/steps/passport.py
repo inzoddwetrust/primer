@@ -34,9 +34,9 @@ What the Panel says decides the source of the run, and the fact says it
 - no passport for this box yet -- ``Refusal {passport-none}``, or a document
   the box's key does not open (sops 128: the Panel has not added the key
   yet) -- with a copy the run goes on the copy (``panel``: why); with none
-  the step waits, printing the box's public key, up to ``RECIPIENT_WAIT_S``,
-  asking again every ``poll_s``; then red, ``passport-none`` or
-  ``not-recipient``;
+  the step prints the box's public key and is red at once, ``passport-none``
+  or ``not-recipient``: no wait (DM-309, the owner's word 14.12) -- the Panel
+  runs the deploy again once the key is among the passport's recipients;
 - no answer, a 5xx, a refusal of the transport, an answer not of contract 4 --
   the Panel is away: with a copy the run goes on the copy (``panel``: the
   cause), green; with none, red ``panel-unreachable {cause}``.
@@ -70,7 +70,6 @@ when and by which run an instance came to stand is read from them (DM-241).
 import http.client
 import os
 import re
-import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -118,10 +117,6 @@ PASSPORT_COPY = Path("opt/pridem/passport.yaml")
 BOX_HOME = Path("opt/pridem")
 """The machine's home: ``agent/`` -- the box's key and its registration."""
 
-RECIPIENT_WAIT_S = 1800
-"""How long ``fetch_passport`` waits for the Panel to give the box its
-passport -- the box's key among its recipients."""
-
 PASSPORT_PATH = "passport"
 """``GET <agent base>passport`` (contract 4)."""
 
@@ -129,7 +124,6 @@ PASSPORT_ANSWER_MAX = 2 * 1024 * 1024
 """The longest answer to ``GET passport`` read, in bytes: the document's
 ``PASSPORT_MAX`` characters, some of them two bytes, and its JSON."""
 
-PANEL_TIMEOUT_S = 30.0
 
 NOT_RECIPIENT = 128
 """sops 3.13.3: the data key cannot be decrypted with the identities given."""
@@ -206,7 +200,7 @@ def public_key(ctx: StepContext, key: Path) -> str | None:
     result = ctx.runner.run(
         ["age-keygen", "-y", str(key)],
         expect=(0, 1),
-        timeout=60,
+        timeout=ctx.limits.command,
         on_line=_keep(ctx, out),
     )
     return out[0].strip() if result.code == 0 and out else None
@@ -273,7 +267,9 @@ class AgeKey(Step):
         temp.unlink(missing_ok=True)  # left by a run that died
         try:
             ctx.runner.run(
-                ["age-keygen", "-o", str(temp)], timeout=60, on_line=ctx.on_line
+                ["age-keygen", "-o", str(temp)],
+                timeout=ctx.limits.command,
+                on_line=ctx.on_line,
             )
             temp.chmod(0o600)
         except BaseException:
@@ -523,12 +519,12 @@ class FetchPassport(Step):
             "the Panel gave no passport ({cause}) and the box has no copy to work on"
         ),
         "passport-none": (
-            "the Panel has no passport for this box after {wait_s} s: drop the "
-            "server's passport into the Panel"
+            "the Panel has no passport for this box: drop the server's passport "
+            "into the Panel, then run the deploy again"
         ),
         "not-recipient": (
             "the Panel's passport is not encrypted for this box's key "
-            "{public_key} after {wait_s} s"
+            "{public_key}: the Panel adds it, then run the deploy again"
         ),
         "damaged": (
             "the Panel's passport is not a sops file this box decrypts — sops "
@@ -567,10 +563,6 @@ class FetchPassport(Step):
         panel: PanelSource | None = None,
         file: Path | None = None,
         ask: Ask | None = None,
-        wait_s: float = RECIPIENT_WAIT_S,
-        poll_s: float = 10.0,
-        clock: Callable[[], float] = time.monotonic,
-        sleep: Callable[[float], None] | None = None,
     ) -> None:
         if (panel is None) == (file is None):
             raise ValueError("a passport comes from the Panel or a file")
@@ -585,10 +577,6 @@ class FetchPassport(Step):
         self.panel = panel
         self.file = file
         self.ask = ask if panel is None else None  # the Panel's passport: nobody
-        self.wait_s = wait_s
-        self.poll_s = poll_s
-        self.clock = clock
-        self.sleep = sleep
         self.source: Source = "file" if file is not None else "panel"
         """Where the run's passport came from: ``panel``, ``copy``, ``file``."""
         self.away: str | None = None
@@ -615,7 +603,7 @@ class FetchPassport(Step):
 
     # --- the Panel ------------------------------------------------------------
 
-    def _ask_panel(self) -> str | _Said:
+    def _ask_panel(self, ctx: StepContext) -> str | _Said:
         """``GET passport``: the ``sops`` document, or what the Panel said."""
         panel = self._panel()
         registration = panel.registration
@@ -637,7 +625,8 @@ class FetchPassport(Step):
             seed, registration.box_id, "GET", urlsplit(url).path, b"", moment
         )
         try:
-            answer = panel.requests.request("GET", url, b"", headers, PANEL_TIMEOUT_S)
+            limit = ctx.limits.http
+            answer = panel.requests.request("GET", url, b"", headers, limit)
         except PanelUnreachable as unreachable:
             return _Said(unreachable.cause, away=True)
         if answer.status >= 500:
@@ -679,7 +668,7 @@ class FetchPassport(Step):
                     str(cipher),
                 ],
                 expect=(0, NOT_RECIPIENT, *DAMAGED),
-                timeout=120,
+                timeout=ctx.limits.command,
                 env=self._sops_env(),
                 on_line=ctx.on_line,
             )
@@ -702,7 +691,7 @@ class FetchPassport(Step):
     def _from_panel(self, ctx: StepContext, temp: Path) -> Data | _Said:
         """The passport's data from the Panel, decrypted; or what was said:
         ``not-recipient`` -- the box's key does not open the document."""
-        said = self._ask_panel()
+        said = self._ask_panel(ctx)
         if isinstance(said, _Said):
             return said
         if self._decrypt(ctx, said, temp) == NOT_RECIPIENT:
@@ -829,51 +818,41 @@ class FetchPassport(Step):
             if self.file is not None:
                 data = _load(self.file)
             else:
-                waited = self._wait(ctx, decrypted)
-                if waited is None:
+                given = self._given(ctx, decrypted)
+                if given is None:
                     return  # on the copy: nothing to write
-                data = waited
+                data = given
             composed, _ = self._compose(data, asking=True)
             with staged_write(self._copy, _yaml(composed), 0o600) as temp:
                 self._accept(_loaded(temp))
         finally:
             decrypted.unlink(missing_ok=True)
 
-    def _wait(self, ctx: StepContext, temp: Path) -> Data | None:
+    def _given(self, ctx: StepContext, temp: Path) -> Data | None:
         """The Panel's passport; ``None`` -- the run goes on the copy. With no
-        copy, a Panel that has none for this box yet is asked again every
-        ``poll_s`` until ``wait_s``; a Panel away is red at once."""
-        deadline = self.clock() + self.wait_s
-        shown: str | None = None
-        while True:
-            found = self._from_panel(ctx, temp)
-            if not isinstance(found, _Said):
-                self.source, self.away = "panel", None
-                return found
-            if self._on_copy(found):
-                return None
-            if found.away:
-                raise StepFailed("panel-unreachable", {"cause": found.cause})
-            if shown is None:
-                shown = public_key(ctx, self._key)
-                if shown is None:
-                    raise StepFailed("key-unreadable", {"path": str(self._key)})
-                ctx.on_line(
-                    Stream.STDOUT,
-                    "the Panel has no passport for this box's age key yet:",
-                    False,
-                )
-                ctx.on_line(Stream.STDOUT, shown, False)
-                ctx.notice(RecipientNeeded(key=shown, wait_s=self.wait_s))
-            if self.clock() >= deadline:
-                if found.cause == "not-recipient":
-                    raise StepFailed(
-                        "not-recipient", {"public_key": shown, "wait_s": self.wait_s}
-                    )
-                raise StepFailed("passport-none", {"wait_s": self.wait_s})
-            ctx.interrupt.check()  # a signal ends the wait (DM-45)
-            (self.sleep or ctx.interrupt.sleep)(self.poll_s)
-            ctx.interrupt.check()
+        copy, a Panel that has none for this box yet is red at once, the box's
+        key shown (DM-309: no wait); a Panel away is red at once."""
+        found = self._from_panel(ctx, temp)
+        if not isinstance(found, _Said):
+            self.source, self.away = "panel", None
+            return found
+        if self._on_copy(found):
+            return None
+        if found.away:
+            raise StepFailed("panel-unreachable", {"cause": found.cause})
+        shown = public_key(ctx, self._key)
+        if shown is None:
+            raise StepFailed("key-unreadable", {"path": str(self._key)})
+        ctx.on_line(
+            Stream.STDOUT,
+            "the Panel has no passport for this box's age key yet:",
+            False,
+        )
+        ctx.on_line(Stream.STDOUT, shown, False)
+        ctx.notice(RecipientNeeded(key=shown))
+        if found.cause == "not-recipient":
+            raise StepFailed("not-recipient", {"public_key": shown})
+        raise StepFailed("passport-none")
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         mode = _mode(self._copy) if self._copy.exists() else "none"
@@ -918,8 +897,6 @@ def passport_steps(
     panel: PanelSource | None = None,
     file: Path | None = None,
     ask: Ask | None = None,
-    wait_s: float = RECIPIENT_WAIT_S,
-    poll_s: float = 10.0,
 ) -> tuple[Fetched, list[Step]]:
     """The passport ladder: the passport, from the Panel or from a file."""
     fetched = Fetched()
@@ -930,7 +907,5 @@ def passport_steps(
         panel=panel,
         file=file,
         ask=ask,
-        wait_s=wait_s,
-        poll_s=poll_s,
     )
     return fetched, [fetch]

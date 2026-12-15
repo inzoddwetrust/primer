@@ -64,7 +64,6 @@ from pridem.steps.base import (
     local_code,
 )
 from pridem.steps.compose import (
-    COMMAND_TIMEOUT_S,
     ComposeStack,
     app_environment,
     current,
@@ -76,7 +75,6 @@ from pridem.steps.packages import KEY_CODES, image_key
 from pridem.steps.passport import NO_PASSPORT, Fetched
 
 ALL_MODES: frozenset[Mode] = frozenset({"install", "deploy", "reinstall"})
-MIGRATE_TIMEOUT_S = 1800
 ALEMBIC = ("python", "-m", "alembic")
 ALEMBIC_ENV = "alembic.env"
 """The app's environment for alembic's throwaway container (DM-124), in the
@@ -102,11 +100,6 @@ def running_head(ctx: StepContext, compose: ComposeStack) -> str | None:
     head = document.get("alembic_head") if isinstance(document, dict) else None
     return head if isinstance(head, str) else None
 
-
-MIGRATE_TRIES = 3
-"""The tries of ``migrate`` on a non-zero exit (protocol 6.5, DM-87)."""
-MIGRATE_PAUSE_S = 10.0
-"""The pause between them; a signal ends it (``ctx.interrupt.sleep``)."""
 
 UNKNOWN_EXIT = 255
 """The exit of ``alembic`` that refused (``FAILED: ...``)."""
@@ -190,7 +183,7 @@ class Migrate(Step):
         self.app = stage.app.service
         self.acted = False
         self.attempts = 0
-        """The tries ``act`` took (DM-87): 1 to ``MIGRATE_TRIES``."""
+        """The tries ``act`` took (DM-87): 1 to ``policies.limits.migrate_tries``."""
         self.checked: CheckResult | None = None
         """The one ``check`` of the run (B14)."""
         """``act`` has started: the point of no return of this entry is
@@ -204,7 +197,7 @@ class Migrate(Step):
     def _heads(self, ctx: StepContext) -> tuple[list[str], int]:
         """Heads of the built image, by ``docker run`` on it; and the line count."""
         with self._alembic(ctx, "heads") as argv:
-            _, lines = out(ctx, argv, timeout=COMMAND_TIMEOUT_S)
+            _, lines = out(ctx, argv, timeout=ctx.limits.command)
         return heads(lines), len(lines)
 
     @contextmanager
@@ -258,7 +251,7 @@ class Migrate(Step):
             "run", "--rm", operands=(self.app, *ALEMBIC, "current", "--verbose")
         )
         code, lines = out(
-            ctx, argv, expect=(0, UNKNOWN_EXIT), timeout=COMMAND_TIMEOUT_S
+            ctx, argv, expect=(0, UNKNOWN_EXIT), timeout=ctx.limits.command
         )
         if code == UNKNOWN_EXIT:
             ahead = [m.group(1) for ln in lines if (m := _UNKNOWN.match(ln.strip()))]
@@ -328,24 +321,27 @@ class Migrate(Step):
         return CheckResult(True, local_code("migrate", params), data)
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:
-        """Up to ``MIGRATE_TRIES`` tries, ``MIGRATE_PAUSE_S`` apart, while the
+        """Up to ``policies.limits.migrate_tries`` tries (one without it,
+        DM-309), ``migrate_pause`` apart (none without it), while the
         command exits non-zero (protocol 6.5: a migration that can run again is
         the project's duty); a timeout or a signal is not tried again. Each
         try is a line of the journal; how many it took is the fact
         ``attempts`` (DM-87)."""
         self.acted = True
         argv = self.compose.argv("run", "--rm", operands=(self.app, *self.command))
-        for attempt in range(1, MIGRATE_TRIES + 1):
+        tries = ctx.limits.migrate_tries or 1
+        for attempt in range(1, tries + 1):
             self.attempts = attempt
-            line = f"pridem: migrate, try {attempt} of {MIGRATE_TRIES}"
+            line = f"pridem: migrate, try {attempt} of {tries}"
             ctx.on_line(Stream.STDOUT, line, False)
             try:
-                out(ctx, argv, timeout=MIGRATE_TIMEOUT_S)
+                out(ctx, argv, timeout=ctx.limits.migrate)
                 return
             except CommandFailed:
-                if attempt == MIGRATE_TRIES:
+                if attempt == tries:
                     raise
-            ctx.interrupt.sleep(MIGRATE_PAUSE_S)
+            if ctx.limits.migrate_pause is not None:
+                ctx.interrupt.sleep(ctx.limits.migrate_pause)
 
     def crossed_data(self) -> bool:
         """An empty database before ``act`` -- no revision of alembic -- had
@@ -374,9 +370,6 @@ class Migrate(Step):
 
 # --- stop_for_migrate ---------------------------------------------------------------
 
-STOP_TIMEOUT_S = COMMAND_TIMEOUT_S + 60
-"""``compose stop`` waits each service's ``stop_grace_period``."""
-
 
 def alive(ctx: StepContext, compose: ComposeStack, services: list[str]) -> list[str]:
     """Those of ``services`` with a container running or restarting, sorted:
@@ -396,7 +389,7 @@ def alive(ctx: StepContext, compose: ComposeStack, services: list[str]) -> list[
                 "-q",
                 operands=(service,),
             ),
-            timeout=COMMAND_TIMEOUT_S,
+            timeout=ctx.limits.command,
         )
         if any(line.strip() for line in lines):
             found.append(service)
@@ -410,7 +403,7 @@ def running(ctx: StepContext, compose: ComposeStack, services: list[str]) -> lis
         _, lines = out(
             ctx,
             compose.argv("ps", "--status", "running", "-q", operands=(service,)),
-            timeout=COMMAND_TIMEOUT_S,
+            timeout=ctx.limits.command,
         )
         if any(line.strip() for line in lines):
             found.append(service)
@@ -472,8 +465,6 @@ class StopForMigrate(Step):
     idle = "stopped"
     order = 11
     modes = ALL_MODES | {"command"}  # db migrate stops too (DM-86)
-    rechecked = False  # ``up`` brings the stopped back: the final check would
-    # read them running and call the step red (DM-22 FIX, tier 3)
     codes: ClassVar[dict[str, str]] = {
         # what the check of the migration it reads may refuse with -- a
         # refusal there is this step's (DM-86, pass 2: the codes were missing)
@@ -509,7 +500,7 @@ class StopForMigrate(Step):
         out(
             ctx,
             self.compose.argv("stop", operands=self.services),
-            timeout=STOP_TIMEOUT_S,
+            timeout=ctx.limits.stop,
         )
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
@@ -574,7 +565,7 @@ class StartStopped(Step):
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:
         for compose, services in self._due():
-            out(ctx, compose.argv("start", operands=services), timeout=STOP_TIMEOUT_S)
+            out(ctx, compose.argv("start", operands=services), timeout=ctx.limits.stop)
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         started: dict[str, Json] = {}

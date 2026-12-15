@@ -29,6 +29,7 @@ also prints its ladder as it runs, to stderr under ``--json``, so stdout is the
 object alone. A busy box is refused before anything runs.
 """
 
+import os
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -67,7 +68,14 @@ from pridem.runner import Holding, Stream
 from pridem.stacks import names as machine
 from pridem.stacks.env import MINTED_FILE, env_file, parse_env, read_minted
 from pridem.stacks.loader import ContractError
-from pridem.stacks.passport import Passport, load_passport, size_bytes
+from pridem.stacks.passport import (
+    NO_LIMITS,
+    Limits,
+    Passport,
+    limits_of,
+    load_passport,
+    size_bytes,
+)
 from pridem.stacks.schema import Derived, load_primer_yaml
 from pridem.state import (
     Box,
@@ -174,6 +182,7 @@ def lock_holder(ctx: Context, box: Box, verb: str) -> tuple[LockHolder, datetime
         "verb": verb,
         "actor": Actor.model_validate(_actor(ctx)),
         "since": started,
+        "pid": os.getpid(),
     }
     if ctx.command is not None:
         held["command"] = ctx.command
@@ -424,10 +433,18 @@ def _verdict(
             console = ConsoleSink(stream, secrets)  # the plan attaches its catalog
             for notice in unread:
                 console.notice(notice)
+
+        def limits() -> Limits:
+            for found in (read, copy):
+                if found is not None and found.passport is not None:
+                    return limits_of(found.passport)
+            return NO_LIMITS
+
         plan = Plan(
             planned.stacks,
             mode=mode,
             role=role,
+            limits=limits,
             runner=ctx.runner,
             sink=_Sinks(journal, console),
             finally_=planned.finally_,

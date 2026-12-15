@@ -19,6 +19,7 @@ from plan_support import ListSink
 from pridem.events import Json, PlanOutcome
 from pridem.plan import Plan, StackSteps
 from pridem.runner import FakeCall, Runner, Stream
+from pridem.stacks.passport import NO_LIMITS, Limits
 from pridem.stacks.schema import PRIMER_YAML, Product
 from pridem.steps.base import Step
 from pridem.steps.compose import RUNNING_HASH_FORMAT, ComposeStack
@@ -436,10 +437,11 @@ def hash_calls(
 
 
 def up_call(cs: ComposeStack, code: int = 0) -> FakeCall:
-    return FakeCall(
-        tuple(cs.argv("up", "-d", "--no-build", "--wait", "--wait-timeout", "300")),
-        code=code,
-    )
+    """``up`` of the stack.
+
+    Changed by DM-309 (the owner's word 14.12): no ``--wait-timeout``
+    without ``policies.limits.up`` -- the number 300 is gone."""
+    return FakeCall(tuple(cs.argv("up", "-d", "--no-build", "--wait")), code=code)
 
 
 def observe_calls(
@@ -526,7 +528,10 @@ def run(
     *,
     mode: str = "install",
     restore: Sequence[Step] = (),
+    limits: Limits = NO_LIMITS,
 ) -> tuple[PlanOutcome, ListSink]:
+    """``steps`` in one stack of the entry; ``limits`` -- the passport's
+    ``policies.limits`` (DM-309: none by default)."""
     ticks = count()
     sink = ListSink()
     outcome = Plan(
@@ -538,6 +543,7 @@ def run(
         clock=lambda: float(next(ticks)),
         now=lambda: datetime(2026, 10, 31, tzinfo=UTC),
         restore=[StackSteps(ENTRY, restore, root=True)] if restore else (),
+        limits=lambda: limits,
     ).run()
     return outcome, sink
 

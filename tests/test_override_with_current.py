@@ -22,7 +22,7 @@ from pridem.state import Box
 from pridem.steps import finalize as finalize_module
 from pridem.steps.base import StepFailed
 from pridem.steps.compose import ComposeStack, override_file
-from pridem.steps.finalize import FinalCheck, Finalize, current_link
+from pridem.steps.finalize import Finalize, current_link
 
 
 def _two_entries(tmp: Path) -> tuple[Box, Finalize]:
@@ -37,9 +37,11 @@ def _two_entries(tmp: Path) -> tuple[Box, Finalize]:
 
 
 def _green(box_: Box, step: Finalize) -> ExitCode:
+    """A green ``up``, then ``step``. Changed by DM-309 (the owner's word
+    14.12): no final check between them."""
     green = ScriptedStep("up", 12, Journal(), fact={"up": "ok"})
     with box_.lock("t"):
-        return plan(tail(green, FinalCheck(), step), "install")[0].run().code
+        return plan(tail(green, step), "install")[0].run().code
 
 
 def test_one_flag_gives_a_deploy_its_two_files(tmp_path: Path) -> None:

@@ -411,9 +411,25 @@ def _report(
             for item in verdict.report.warnings
         ]
         out.append("")
+    out += _outputs(verdict, llm, catalog)
     out += _ladder(verdict, llm, catalog)
     out += _closing(verdict, catalog)
     return "\n".join(out) + "\n"
+
+
+def _outputs(verdict: Verdict, llm: bool, catalog: Catalog) -> list[str]:
+    """The output of every verb of the product the run ran, whole (DM-309,
+    the owner's word 14.12: not "done") -- a block of its lines each."""
+    out: list[str] = []
+    for step in verdict.steps:
+        fact = step.verify or {}
+        lines = fact.get("output")
+        if step.name != "project_verb" or not isinstance(lines, list):
+            continue
+        out += [say(catalog, "@output.heading", verb=str(fact.get("verb"))), ""]
+        out += _block([str(line) for line in lines], llm, catalog)
+        out.append("")
+    return out
 
 
 def render_report(

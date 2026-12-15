@@ -1,13 +1,15 @@
 """The probes of DM-126: a first install that can be repeated and taken off.
 
-1. The tests of every entry of the product run before the first ``migrate``
+1. The build of every entry of the product is before the first ``migrate``
    of any stack (owner's decision of 19.11); a seam is ready with the
-   provider's environment, not its health.
+   provider's environment, not its health. Changed by DM-309 (the owner's
+   word 14.12): the product's tests are in no deploy -- the ``test`` command
+   runs them.
 2. ``destroy`` takes a first install that never reached ``finalize``: with no
    ``state.json`` the entries are those of the releases on the disk.
 3. A job with no record of a good run is run again, alone, though every
    service of its entry is up.
-4. A key no run saw work steadily is fresh in the next run.
+4. (A key no run saw work steadily -- gone with every wait for a key, DM-309.)
 5. ``docker-buildx`` comes with docker; the plugin's answer is in the fact.
 """
 
@@ -58,8 +60,6 @@ from test_steps_destroy import box_with_release, docker, listed, mounts
 from test_steps_destroy import run as run_destroy
 from test_steps_host import BUILDX, BUILDX_SAYS, active, box, call, dpkg
 from test_steps_host import run as run_host
-from test_steps_keys import ADDRESS, PUBLIC, _key_in_place, keygen, lsremote
-from test_steps_keys import run as run_key
 from test_steps_up import app as app  # noqa: F401 -- the fixture
 
 from pridem.events import Code, PlanOutcome
@@ -71,14 +71,12 @@ from pridem.state import Box
 from pridem.steps.base import StepFailed
 from pridem.steps.compose import ComposeStack
 from pridem.steps.destroy import KEPT
-from pridem.steps.git import KEYS, repo
 from pridem.steps.host import HOST_PACKAGES, ProvisionHost
-from pridem.steps.keys import FRESH_SUFFIX, STEADY, DeployKey, FreshKeys, WriteKey
 from pridem.steps.sources import MARKER
 from pridem.steps.up import job_record
 from pridem.verbs.run import Planned
 
-# --- 1. tests before the first migrate -------------------------------------------
+# --- 1. builds before the first migrate ------------------------------------------
 
 
 def _second_entry(data: dict[str, object]) -> None:
@@ -155,19 +153,28 @@ def _run_scripted(stacks: list[Deferred]) -> PlanOutcome:
     ).run()
 
 
-def test_probe_DM_126_tests_of_every_entry_before_the_first_migrate(
+def test_probe_DM_126_builds_of_every_entry_before_the_first_migrate(
     tmp_path: Path,
 ) -> None:
-    """Two services that migrate, a product of two entries that each test and
-    migrate: every ``tests`` stands before every ``migrate`` -- of a service
-    and of the product's other entry -- and before every ``up`` of an
-    application; ``up`` of the product after ``up`` of each service. Red
-    tests of the second entry: no ``migrate``, no ``stop_for_migrate``, no
-    ``up`` begins, and no restore is needed. The pair: green tests -- every
-    ``migrate`` and ``up`` of the ladder runs, the tests before them."""
+    """Two services that migrate, a product of two entries that each build,
+    test and migrate: every ``build`` of the product stands before every
+    ``migrate`` -- of a service and of the product's other entry -- and before
+    every ``up`` of an application; ``up`` of the product after ``up`` of
+    each service. A red build of the second entry: no ``migrate``, no
+    ``stop_for_migrate``, no ``up`` begins, and no restore is needed. The
+    pair: green -- every ``migrate`` and ``up`` of the ladder runs.
+
+    Changed by DM-309 (the owner's word 14.12): no ``tests`` in the ladder of
+    a deploy -- though both entries declare tests; the red step before the
+    point of no return is the second entry's ``build``."""
     made, _ = planned(tmp_path, "full", product_patch=_second_entry)
     order = _order(made)
-    tests = [at for at, (_, name) in enumerate(order) if name == "tests"]
+    assert [entry for entry in order if entry[1] == "tests"] == [], order
+    tests = [
+        at
+        for at, (stack, name) in enumerate(order)
+        if name == "build" and stack in ("aivis", "files")
+    ]
     migrates = [at for at, (_, name) in enumerate(order) if name == "migrate"]
     ups = [at for at, (_, name) in enumerate(order) if name == "up"]
     assert [order[at][0] for at in tests] == ["aivis", "files"], order
@@ -184,11 +191,11 @@ def test_probe_DM_126_tests_of_every_entry_before_the_first_migrate(
     assert len(order) == len(set(order)), order  # one step per (stack, name)
 
     journal = Journal()
-    red = _run_scripted(_as_scripted(made, journal, ("files", "tests")))
+    red = _run_scripted(_as_scripted(made, journal, ("files", "build")))
     assert red.code is ExitCode.FAILED
     assert not red.needs_restore
     acted = [line for line in journal if line.endswith(":act")]
-    assert "files/tests:act" in acted and "aivis/tests:act" in acted
+    assert "files/build:act" in acted and "aivis/build:act" in acted
     assert not [
         line
         for line in journal
@@ -205,7 +212,7 @@ def test_probe_DM_126_tests_of_every_entry_before_the_first_migrate(
         "aivis/migrate:act",
         "files/migrate:act",
     ]
-    assert acted.index("files/tests:act") < acted.index("comms/migrate:act")
+    assert acted.index("files/build:act") < acted.index("comms/migrate:act")
 
 
 def test_red_after_the_first_migrate_still_needs_a_restore(tmp_path: Path) -> None:
@@ -619,106 +626,6 @@ def test_a_job_whose_record_is_not_written_is_red(
     )
 
 
-# --- 4. a key no run saw steady ---------------------------------------------------
-
-
-def _mark(root: Path) -> Path:
-    key = root / KEYS / repo(ADDRESS).alias
-    return key.with_name(key.name + FRESH_SUFFIX)
-
-
-def test_probe_DM_126_a_key_not_steady_is_fresh_in_the_next_run(
-    tmp_path: Path,
-) -> None:
-    """The run that minted the key ended before the key worked (its wait was
-    cut): the mark stays. The next run: one look answers, and it is no
-    answer -- the step waits ``STEADY`` looks, the key is in the run's
-    ``FreshKeys`` with the end of a whole new wait, and the mark goes. The
-    pair: the run after that takes one look and has no fresh key."""
-    clock = iter([0.0, 5.0, 11.0])
-    first = DeployKey(
-        ADDRESS, tmp_path, wait_s=10, clock=lambda: next(clock), sleep=lambda s: None
-    )
-    cut, _ = run_key(
-        tmp_path,
-        first,
-        [keygen(tmp_path), lsremote(tmp_path, 128), lsremote(tmp_path, 128)],
-    )
-    assert cut.code is ExitCode.FAILED
-    assert (
-        _mark(tmp_path).is_file() and (tmp_path / KEYS / repo(ADDRESS).alias).is_file()
-    )
-
-    fresh = FreshKeys(tmp_path, clock=lambda: 100.0, sleep=lambda s: None)
-    step = DeployKey(
-        ADDRESS,
-        tmp_path,
-        wait_s=1800,
-        clock=lambda: 100.0,
-        sleep=lambda s: None,
-        fresh=fresh,
-    )
-    looks = [lsremote(tmp_path, 0)] * (1 + STEADY + 1)  # check, the row, verify
-    outcome, sink = run_key(tmp_path, step, looks)
-    assert outcome.code is ExitCode.OK, outcome.steps
-    assert fresh.deadline(repo(ADDRESS)) == 1900.0
-    assert not _mark(tmp_path).exists()
-    assert PUBLIC in "\n".join(str(event) for event in sink.events)  # shown again
-    # the pair: a key a run saw steady -- one look, and it is not fresh
-    late = FreshKeys(tmp_path, clock=lambda: 200.0, sleep=lambda s: None)
-    step = DeployKey(ADDRESS, tmp_path, fresh=late)
-    outcome, _ = run_key(tmp_path, step, [lsremote(tmp_path, 0), lsremote(tmp_path, 0)])
-    assert outcome.code is ExitCode.OK, outcome.steps
-    assert late.deadline(repo(ADDRESS)) is None
-
-
-def test_doctor_names_a_key_no_run_saw_steady(tmp_path: Path) -> None:
-    """``check`` alone on a key with the mark that answers: ``steady``, and
-    nothing on the disk changes. The pair: without the mark -- nothing."""
-    from test_steps_keys import _doctor
-
-    from pridem.steps.keys import write_ssh_config
-
-    _key_in_place(tmp_path)
-    write_ssh_config(tmp_path, [repo(ADDRESS)])
-    _mark(tmp_path).write_text("pridem\n")
-    found = _doctor(tmp_path, [lsremote(tmp_path, 0)])
-    assert [(d.name, d.reason.code) for d in found.doctor_diff] == [
-        ("deploy_key", "deploy_key:steady")
-    ]
-    assert _mark(tmp_path).is_file()
-    _mark(tmp_path).unlink()
-    assert _doctor(tmp_path, [lsremote(tmp_path, 0)]).doctor_diff == ()
-
-
-def test_a_mark_without_a_key_says_nothing(tmp_path: Path) -> None:
-    """Twin SHORTAGE: a run died between the mark and the pair -- the mark
-    alone. The next run mints, as on a box with nothing, and the key it
-    minted has the mark until it is steady."""
-    _mark(tmp_path).parent.mkdir(parents=True)
-    _mark(tmp_path).write_text("pridem\n")
-    step = DeployKey(
-        ADDRESS, tmp_path, wait_s=100, clock=lambda: 0.0, sleep=lambda s: None
-    )
-    calls = [keygen(tmp_path), *[lsremote(tmp_path, 0)] * (STEADY + 1)]
-    outcome, _ = run_key(tmp_path, step, calls)
-    assert outcome.code is ExitCode.OK, outcome.steps
-    assert not _mark(tmp_path).exists()
-
-
-def test_the_write_key_keeps_no_mark(tmp_path: Path) -> None:
-    """The write key waits only in the run that minted it (DM-63 FIX): it is
-    minted without the mark, and a mark by its name changes nothing."""
-    assert DeployKey.marks_fresh and not WriteKey.marks_fresh
-    step = WriteKey(ADDRESS, tmp_path, git_dir=tmp_path / "git", commit="c" * 40)
-    assert not step._marked()
-    key = step._key
-    key.parent.mkdir(parents=True)
-    key.write_text("k")
-    step._mark.write_text("pridem\n")
-    assert not step._marked()
-
-
 # --- 5. buildx ----------------------------------------------------------------------
 
 
@@ -732,15 +639,16 @@ def test_probe_DM_126_buildx_comes_with_docker(
 
     Changed by DM-190, on the dispatcher's word 25.11: provision_host reads
     ``dpkg --audit`` (E12) -- its call is in the scenario, with an empty
-    answer, in check and in verify; what the probe asserts is as it was."""
-    from test_steps_host import apt_get_env
+    answer, in check and in verify; what the probe asserts is as it was.
 
-    from pridem.steps.host import APT_LOCK_TIMEOUT_S
+    Changed by DM-309 (the owner's word 14.12): with no
+    ``policies.limits.apt_lock`` apt waits for the lock with no end (``-1``)."""
+    from test_steps_host import apt_get_env
 
     assert "docker-buildx" in HOST_PACKAGES and "docker.io" in HOST_PACKAGES
     root = box(tmp_path)
     env = apt_get_env(monkeypatch)
-    timeout = f"DPkg::Lock::Timeout={APT_LOCK_TIMEOUT_S}"
+    timeout = "DPkg::Lock::Timeout=-1"  # no limit in the passport: apt waits
     before = [dpkg(p, p != "docker-buildx") for p in HOST_PACKAGES]
     apt = [
         call("apt-get", "-o", timeout, "update", env=env),

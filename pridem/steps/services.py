@@ -106,7 +106,6 @@ from pridem.steps.sources import package_dir, package_named
 ALL_MODES: frozenset[Mode] = frozenset({"install", "deploy", "reinstall"})
 CONTAINER_DATA = "/primer/data"
 """Where a service finds the data of a kind: ``/primer/data/<kind>``."""
-VALIDATE_TIMEOUT_S = 600
 _TEMP = ".tmp"
 DIGEST_LENGTH = 16
 """Hex digits of the copy's name ``<kind>@<digest>``."""
@@ -497,7 +496,7 @@ class DataCopy(Step):
                         images[0],
                         *command,
                     ],
-                    timeout=VALIDATE_TIMEOUT_S,
+                    timeout=ctx.limits.validate_,
                 )
             except CommandFailed as error:
                 params = {**self._params(item), "exit_code": error.code}

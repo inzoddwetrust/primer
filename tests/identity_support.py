@@ -233,7 +233,7 @@ class AgeRunner(FakeRunner):
         argv: Sequence[str],
         *,
         expect: tuple[int, ...] = (0,),
-        timeout: float,
+        timeout: float | None,
         cwd: Path | None = None,
         env: Mapping[str, str] | None = None,
         on_line: OnLine,

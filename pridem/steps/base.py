@@ -16,6 +16,7 @@ step name, ``<step>:<code>``, and the verdict is not built for a code without
 a text.
 """
 
+import math
 import re
 import time
 from abc import ABC, abstractmethod
@@ -27,6 +28,7 @@ from pridem.events import Code, Fact, Json, Notice
 from pridem.interrupt import Interrupt
 from pridem.report.codes import LOCAL_CODE
 from pridem.runner import OnLine, Runner, RunnerError
+from pridem.stacks.passport import NO_LIMITS, Limits
 
 Mode = Literal["install", "deploy", "reinstall", "destroy", "gc", "renew", "command"]
 """The plans a step can belong to: the three of a deploy, ``destroy``, the
@@ -123,6 +125,23 @@ class StepContext:
     """The plan is ``doctor``: only ``check`` runs, and ``mode`` is the
     ``deploy`` it diagnoses -- a ``check`` that would bring a container up for
     a plan that acts asks this and does not (DM-186, B14)."""
+    limits: Limits = NO_LIMITS
+    """The limits of the run, ``policies.limits`` of its passport (DM-309):
+    every timeout, wait and pause a step passes is one of them; ``None`` --
+    no limit."""
+
+
+class _Command:
+    """``timeout`` not given: the run's ``limits.command`` (DM-309)."""
+
+
+COMMAND = _Command()
+
+
+def limit_of(ctx: "StepContext", timeout: "float | None | _Command") -> float | None:
+    """The timeout a command runs with: as given, or the run's limit of a
+    command of the machine (``policies.limits.command``); ``None`` -- none."""
+    return ctx.limits.command if isinstance(timeout, _Command) else timeout
 
 
 _T = TypeVar("_T")
@@ -155,13 +174,7 @@ class Step(ABC):
     ``order`` is the phase number of the step within its stack (contract 2);
     ``modes`` -- the plans it belongs to, never empty; ``point_of_no_return`` --
     the start of its ``act`` makes the plan irreversible; ``roles`` -- the
-    roles it runs on, ``None`` for all; ``final_check`` -- the plan's final
-    check (TZ 7.3): the plan itself calls ``verify`` of every green step of the
-    run again in its place, and the step's own methods are never called;
-    ``rechecked`` -- the final check calls this step's ``verify`` again: a step
-    whose ``act`` a later step undoes by design (``stop_for_migrate``, whose
-    stopped services ``up`` brings back) is ``False`` -- its fact stays in the
-    verdict as it was read (DM-22 FIX); ``for_the_run`` -- its ``act`` pauses
+    roles it runs on, ``None`` for all; ``for_the_run`` -- its ``act`` pauses
     something of the host for the time of the run and ``finally`` gives it
     back (``wait_host_quiet``: the apt timers): what it would do is no
     difference of the box from its passport, and ``doctor`` names none
@@ -191,8 +204,6 @@ class Step(ABC):
     """The step's own codes -> their catalog templates (English)."""
     point_of_no_return: bool = False
     roles: frozenset[Role] | None = None
-    final_check: bool = False
-    rechecked: bool = True
     for_the_run: bool = False
     quiet: bool = False
 
@@ -217,12 +228,15 @@ class Step(ABC):
         return True
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Waiting:
     """How a step waits for a state it reads back: until ``deadline_s`` after
-    the first look, ``poll_s`` between looks, by ``clock`` and ``sleep``."""
+    the first look, ``poll_s`` between looks, by ``clock`` and ``sleep``.
+    ``deadline_s`` ``None`` -- the run's limit of a service coming up,
+    ``policies.limits.up``, and none without it (DM-309). By keyword alone:
+    the two numbers of a wait are never taken one for the other."""
 
-    deadline_s: float
+    deadline_s: float | None = None
     poll_s: float
     clock: Callable[[], float] = time.monotonic
     sleep: Callable[[float], None] | None = None
@@ -234,7 +248,8 @@ def wait_until(ctx: StepContext, ready: Callable[[], bool], waiting: Waiting) ->
     """Look with ``ready`` until it is true or the deadline passes; whether it
     became true. A signal ends the wait between two looks (DM-45). One helper
     for every ``verify`` that waits for a service to come up (DM-80)."""
-    deadline = waiting.clock() + waiting.deadline_s
+    limit = waiting.deadline_s if waiting.deadline_s is not None else ctx.limits.up
+    deadline = math.inf if limit is None else waiting.clock() + limit
     while not ready():
         if waiting.clock() >= deadline:
             return False

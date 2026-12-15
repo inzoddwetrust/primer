@@ -99,7 +99,7 @@ class Effects(FakeRunner):
         argv: Sequence[str],
         *,
         expect: tuple[int, ...] = (0,),
-        timeout: float,
+        timeout: float | None,
         cwd: Path | None = None,
         env: Mapping[str, str] | None = None,
         on_line: OnLine,
@@ -259,9 +259,12 @@ def step(root: Path, report: TestReport | None = None, **made: object) -> Tests:
 
 
 def run(steps: Sequence[Step], runner: FakeRunner, role: Role = "test") -> PlanOutcome:
+    """``steps`` as the command ``test`` runs them. Changed by DM-309 (the
+    owner's word 14.12): ``tests`` is the step of that command alone, no
+    deploy's -- the mode is ``command``."""
     return Plan(
         [StackSteps(ENTRY, steps, root=True)],
-        mode="install",
+        mode="command",
         role=role,
         runner=runner,
         sink=ListSink(),

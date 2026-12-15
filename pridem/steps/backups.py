@@ -63,7 +63,6 @@ from pridem.steps.identity import (
 INCOMING = Path("backups") / "incoming"
 """Under the box's home: the backups the Panel gave, by their id."""
 MANIFEST_MAX = 4 * 1024 * 1024
-TIMEOUT_S = 600.0
 
 
 def incoming(box_root: Path, backup_id: str) -> Path:
@@ -177,7 +176,7 @@ class FetchBackup(Step):
         url = where + "manifest"
         try:
             answer = self.requests().request(
-                "GET", url, b"", self._signed(registration, url), TIMEOUT_S
+                "GET", url, b"", self._signed(registration, url), ctx.limits.http
             )
         except PanelUnreachable as away:
             raise StepFailed("panel-unreachable", {"cause": away.cause}) from None
@@ -206,7 +205,7 @@ class FetchBackup(Step):
                     url,
                     partial,
                     self._signed(registration, url),
-                    TIMEOUT_S,
+                    ctx.limits.dump,
                     item.bytes,
                 )
             except PanelUnreachable as away:

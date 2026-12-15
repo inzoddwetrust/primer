@@ -74,6 +74,7 @@ exit code; it never hides the refusal it explains.
 """
 
 import json
+import math
 import re
 import socket
 import time
@@ -171,12 +172,6 @@ metadata (``169.254.0.0/16``), the IETF and benchmark blocks, multicast and
 the reserved rest of IPv4, and the IPv6 forms that carry an IPv4 address
 inside (``::ffff:0:0/96`` mapped, ``64:ff9b::/96`` NAT64) or mean this host
 (``::``)."""
-CONNECT_TIMEOUT_S = 10
-"""How long squid waits for a host of ``egress`` to accept."""
-ANSWER_TIMEOUT_S = 20
-"""How long ``verify`` waits for the proxy's answer to one ``CONNECT``."""
-READY_S = 30
-"""How long ``verify`` waits for a recreated proxy to answer at all."""
 REFUSED = 403
 
 Answer = Callable[[str, int, str], int | None]
@@ -261,7 +256,6 @@ def config_text(
         "cache deny all",
         f"logformat pridem {LOG_FORMAT}",
         "access_log stdio:/dev/stdout pridem",
-        f"connect_timeout {CONNECT_TIMEOUT_S} seconds",
         "shutdown_lifetime 1 seconds",
         "pid_filename none",
     ]
@@ -294,14 +288,17 @@ def compose_text(root: Path) -> str:
     return json.dumps(document, indent=2, sort_keys=True) + "\n"
 
 
-def connect_status(address: str, port: int, host: str) -> int | None:
+def connect_status(
+    address: str, port: int, host: str, timeout: float | None = None
+) -> int | None:
     """``CONNECT <host>:443`` to the proxy at ``(address, port)`` -- or to the
     port ``host`` names, ``<host>:<port>`` (DM-228): the status of its answer,
-    ``None`` when it gives none."""
+    ``None`` when it gives none. ``timeout`` -- ``policies.limits.http``;
+    ``None`` -- none (DM-309)."""
     target = host if ":" in host else f"{host}:443"
     request = f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n"
     try:
-        with socket.create_connection((address, port), ANSWER_TIMEOUT_S) as conn:
+        with socket.create_connection((address, port), timeout) as conn:
             conn.sendall(request.encode("ascii"))
             line = conn.makefile("rb").readline(256)
     except OSError:
@@ -344,9 +341,9 @@ class Egress(Step):
         *,
         fetched: Fetched,
         root: Path = Path("/"),
-        answer: Answer = connect_status,
+        answer: Answer | None = None,
         port: int = PROXY_PORT,
-        ready_s: float = READY_S,
+        ready_s: float | None = None,
         poll_s: float = 1.0,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] | None = None,
@@ -360,6 +357,19 @@ class Egress(Step):
         self.poll_s = poll_s
         self.clock = clock
         self.sleep = sleep
+
+    def _ask(self, ctx: StepContext, address: str, host: str) -> int | None:
+        """The proxy's answer for ``host``: the given ``answer``, else
+        ``connect_status`` within ``policies.limits.http`` (DM-309)."""
+        if self.answer is not None:
+            return self.answer(address, self.port, host)
+        return connect_status(address, self.port, host, ctx.limits.http)
+
+    def _deadline(self, ctx: StepContext) -> float:
+        """When the waits for the proxy end: ``ready_s``, else
+        ``policies.limits.egress_ready``; without either -- never (DM-309)."""
+        limit = self.ready_s if self.ready_s is not None else ctx.limits.egress_ready
+        return math.inf if limit is None else self.clock() + limit
 
     @property
     def ports(self) -> dict[str, frozenset[int]]:
@@ -533,7 +543,7 @@ class Egress(Step):
             if 443 not in (opened.get(host) or frozenset({443}))
         ]
         for target in foreign:
-            status = self.answer(address, self.port, target)
+            status = self._ask(ctx, address, target)
             if status != REFUSED:
                 raise StepFailed("proxy-open", {"host": target, "status": status})
         for host in asked:
@@ -577,7 +587,7 @@ class Egress(Step):
         """The access log's line of the refused ``SENTINEL``, from the
         container's stdout, waiting up to ``ready_s`` for squid to write it."""
         wanted = f"{LOG_TAG} host={SENTINEL} port=443 status={REFUSED} "
-        deadline = self.clock() + self.ready_s
+        deadline = self._deadline(ctx)
         while True:
             _, lines = out(ctx, ["docker", "logs", container], passed_on=False)
             found = [line.strip() for line in lines if line.startswith(wanted)]
@@ -625,7 +635,9 @@ class Egress(Step):
             ctx.on_line(stream, line, cut)
 
         state = ["docker", "inspect", "-f", STATE_FORMAT, container]
-        result = ctx.runner.run(state, expect=(0, 1), timeout=60, on_line=keep)
+        result = ctx.runner.run(
+            state, expect=(0, 1), timeout=ctx.limits.command, on_line=keep
+        )
         text = "\n".join(line for stream, line in lines if stream is Stream.STDOUT)
         try:
             found = json.loads(text) if result.code == 0 else None
@@ -634,7 +646,9 @@ class Egress(Step):
         fact["state"] = found if isinstance(found, dict) else {"inspect": result.code}
         lines.clear()
         tail = ["docker", "logs", "--tail", str(LOG_TAIL), container]
-        result = ctx.runner.run(tail, expect=(0, 1), timeout=60, on_line=keep)
+        result = ctx.runner.run(
+            tail, expect=(0, 1), timeout=ctx.limits.command, on_line=keep
+        )
         fact["logs"] = [
             f"{'err' if stream is Stream.STDERR else 'out'}: {line[:LINE_MAX]}"
             for stream, line in lines
@@ -651,8 +665,8 @@ class Egress(Step):
         fresh proxy's first answer comes before its DNS does; a private
         address stays private, and the refusal is red at the deadline, only
         later. Silence is not asked again: that is ``proxy-silent``."""
-        deadline = self.clock() + self.ready_s
-        while (status := self.answer(address, self.port, host)) == REFUSED:
+        deadline = self._deadline(ctx)
+        while (status := self._ask(ctx, address, host)) == REFUSED:
             if self.clock() >= deadline:
                 return status
             ctx.interrupt.check()  # a signal ends the wait (DM-45)
@@ -680,7 +694,9 @@ class Egress(Step):
 
             # getent: 0 found, 2 not found; docker exec: 125-127 no container
             # or no getent in the image -- the code names it, not a crash
-            result = ctx.runner.run(argv, expect=GETENT_CODES, timeout=60, on_line=keep)
+            result = ctx.runner.run(
+                argv, expect=GETENT_CODES, timeout=ctx.limits.command, on_line=keep
+            )
             if result.code not in (0, 2):
                 out_[host] = {"getent": result.code}
                 continue
@@ -691,8 +707,8 @@ class Egress(Step):
     def _first_answer(self, ctx: StepContext, address: str, container: str) -> int:
         """The answer for ``SENTINEL``, waiting up to ``ready_s`` for a
         recreated proxy to answer at all."""
-        deadline = self.clock() + self.ready_s
-        while (status := self.answer(address, self.port, SENTINEL)) is None:
+        deadline = self._deadline(ctx)
+        while (status := self._ask(ctx, address, SENTINEL)) is None:
             if self.clock() >= deadline:
                 raise StepFailed(
                     "proxy-silent",

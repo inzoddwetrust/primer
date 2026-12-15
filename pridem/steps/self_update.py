@@ -93,7 +93,6 @@ FORMS = {
     "WHEEL_URL": re.compile(r"^(https://github\.com/|file:///)\S+\.whl$"),
 }
 """The forms ``install.sh`` holds its pins to (its step 1)."""
-BUILD_TIMEOUT_S = 900.0
 MODES: frozenset[Mode] = frozenset({"command"})
 LOOPBACK = frozenset({"127.0.0.1", "::1", "localhost"})
 SCHEMA = "import pridem.state as s; print(getattr(s, 'STATE_SCHEMA', 1))"
@@ -281,7 +280,7 @@ class Build(Step):
             ctx,
             ["git", "clone", "--quiet", "--depth", "1", "--branch", release.tag,
              pins["REPO"] + ".git", str(clone)],
-            timeout=BUILD_TIMEOUT_S,
+            timeout=ctx.limits.self_update,
         )  # fmt: skip
         _, head = out(
             ctx, ["git", "-C", str(clone), "rev-parse", "HEAD"], passed_on=False
@@ -294,7 +293,7 @@ class Build(Step):
             ctx,
             ["curl", "-fsSL", "--proto", "=https,file,http", "-o", str(wheel),
              pins["WHEEL_URL"]],
-            timeout=BUILD_TIMEOUT_S,
+            timeout=ctx.limits.self_update,
         )  # fmt: skip
         digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
         if digest != pins["WHEEL_SHA256"]:
@@ -302,18 +301,18 @@ class Build(Step):
         release.built = True  # not current: release's check refused that
         shutil.rmtree(self.target, ignore_errors=True)
         venv = self.target / "venv"
-        out(ctx, ["python3", "-m", "venv", str(venv)], timeout=BUILD_TIMEOUT_S)
+        out(ctx, ["python3", "-m", "venv", str(venv)], timeout=ctx.limits.self_update)
         pip = str(venv / "bin" / "pip")
         out(
             ctx,
             [pip, "install", "--no-index", "--find-links", str(clone / "wheels"),
              "--require-hashes", "-r", str(clone / "requirements.lock")],
-            timeout=BUILD_TIMEOUT_S,
+            timeout=ctx.limits.self_update,
         )  # fmt: skip
         out(
             ctx,
             [pip, "install", "--no-index", "--no-deps", str(wheel)],
-            timeout=BUILD_TIMEOUT_S,
+            timeout=ctx.limits.self_update,
         )
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:

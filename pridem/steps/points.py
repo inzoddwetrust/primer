@@ -35,7 +35,7 @@ from pridem.steps.base import (
     Verified,
     local_code,
 )
-from pridem.steps.compose import COMMAND_TIMEOUT_S, out
+from pridem.steps.compose import out
 
 ALL_MODES: frozenset[Mode] = frozenset({"install", "deploy", "reinstall"})
 INSPECT = "{{.Internal}} {{json .Labels}}"
@@ -78,7 +78,7 @@ class PairNetworks(Step):
             ctx,
             ["docker", "network", "inspect", "--format", INSPECT, "--", pair.network],
             expect=(0, 1),
-            timeout=COMMAND_TIMEOUT_S,
+            timeout=ctx.limits.command,
         )
         if code != 0:
             return False
@@ -125,7 +125,7 @@ class PairNetworks(Step):
                     "--",
                     pair.network,
                 ],
-                timeout=COMMAND_TIMEOUT_S,
+                timeout=ctx.limits.command,
             )
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:

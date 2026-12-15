@@ -99,7 +99,6 @@ from pridem.steps.base import (
     local_code,
 )
 from pridem.steps.compose import (
-    COMMAND_TIMEOUT_S,
     ComposeStack,
     config,
     current,
@@ -114,7 +113,6 @@ from pridem.steps.migrate import (
     ALL_MODES,
     IMAGE_CODES,
     MIGRATE_VERB_CODES,
-    STOP_TIMEOUT_S,
     Acting,
     Migrate,
     Stopped,
@@ -129,8 +127,6 @@ RESTORING: frozenset[Mode] = frozenset({"command", "install"})
 """The modes of the steps of a restore: ``db restore`` and ``install
 --restore`` (DM-87)."""
 BACKUPS = "backups"
-DUMP_TIMEOUT_S = 3600
-"""``pg_dump`` and ``pg_restore`` of a stack's database: an hour."""
 
 
 class Wiping(Acting, Protocol):
@@ -217,7 +213,7 @@ def _head(ctx: StepContext, compose: ComposeStack) -> str | None:
             "--rm",
             operands=(compose.app_service, *ALEMBIC, "current", "--verbose"),
         ),
-        timeout=COMMAND_TIMEOUT_S,
+        timeout=ctx.limits.command,
     )
     heads = current(lines)
     if heads is None:
@@ -285,7 +281,7 @@ def _toc(ctx: StepContext, path: Path, image: str) -> int:
             "--list",
             "/primer/db.dump",
         ],
-        timeout=COMMAND_TIMEOUT_S,
+        timeout=ctx.limits.command,
     )
     return sum(1 for line in lines if line.strip() and not line.startswith(";"))
 
@@ -314,7 +310,7 @@ def clean_inside(
     worktree of ``types``, DM-63 FIX)."""
     argv = compose.argv("exec", "-T", operands=(service, "rm", "-f", inside))
     try:
-        code, _ = out(ctx, argv, expect=tuple(range(256)), timeout=COMMAND_TIMEOUT_S)
+        code, _ = out(ctx, argv, expect=tuple(range(256)), timeout=ctx.limits.command)
     except RunnerError as error:
         why = type(error).__name__
     else:
@@ -418,14 +414,14 @@ class DbDump(Step):
                             service, "pg_dump", "-U", user, "-Fc", "-f", inside, live,
                         ),
                     ),
-                    timeout=DUMP_TIMEOUT_S,
+                    timeout=ctx.limits.dump,
                 )  # fmt: skip
                 out(
                     ctx,
                     self.compose.argv(
                         "cp", operands=(f"{service}:{inside}", str(partial))
                     ),
-                    timeout=DUMP_TIMEOUT_S,
+                    timeout=ctx.limits.dump,
                 )
             finally:  # the file in the container goes, the dump red or green
                 clean_inside(ctx, self.compose, service, inside)
@@ -594,7 +590,7 @@ def _volumes(ctx: StepContext, compose: ComposeStack) -> list[str]:
         ctx,
         ["docker", "volume", "ls", "-q", "--filter",
          f"label=com.docker.compose.project={compose.project}"],
-        timeout=COMMAND_TIMEOUT_S,
+        timeout=ctx.limits.command,
     )  # fmt: skip
     return sorted(line.strip() for line in lines if line.strip())
 
@@ -606,7 +602,7 @@ def _has_tar(ctx: StepContext) -> bool:
         ctx,
         [*_THROWAWAY, "--entrypoint", "sh", NGINX_IMAGE, "-c", "command -v tar"],
         expect=(0, 1, 127),
-        timeout=COMMAND_TIMEOUT_S,
+        timeout=ctx.limits.command,
     )
     return code == 0
 
@@ -670,7 +666,7 @@ class VolumeDump(Step):
                  "--entrypoint", "sh", NGINX_IMAGE,
                  "-c", 'tar -cf "/to/$1.tar" -C /from . && '
                  "find /from -type f | wc -l", "sh", volume],
-                timeout=DUMP_TIMEOUT_S,
+                timeout=ctx.limits.dump,
             )  # fmt: skip
             owned = own_copy(archive)  # S5: a regular file only, no link
             if owned is None:
@@ -780,7 +776,7 @@ class VolumeRestore(Step):
         )
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:
-        out(ctx, self.compose.argv("create"), timeout=COMMAND_TIMEOUT_S)
+        out(ctx, self.compose.argv("create"), timeout=ctx.limits.command)
         for manifest in _list(check.data.get("volumes")):
             if not isinstance(manifest, dict):
                 continue
@@ -796,7 +792,7 @@ class VolumeRestore(Step):
                  'tar -xf "/from/$1.tar" -C /to && find /to -type f | wc -l',
                  "sh", volume],
                 expect=(0, 3),
-                timeout=DUMP_TIMEOUT_S,
+                timeout=ctx.limits.dump,
             )  # fmt: skip
             if code == 3:
                 params: dict[str, Json] = {
@@ -853,7 +849,7 @@ class VolumeReplace(Step):
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:
         self.acted = True
-        out(ctx, self.compose.argv("stop"), timeout=COMMAND_TIMEOUT_S)
+        out(ctx, self.compose.argv("stop"), timeout=ctx.limits.command)
         try:
             for manifest in _list(check.data.get("volumes")):
                 if not isinstance(manifest, dict):
@@ -869,11 +865,11 @@ class VolumeReplace(Step):
                      "-c", "find /to -mindepth 1 -delete && "
                      'tar -xf "/from/$1.tar" -C /to && find /to -type f | wc -l',
                      "sh", volume],
-                    timeout=DUMP_TIMEOUT_S,
+                    timeout=ctx.limits.dump,
                 )  # fmt: skip
                 self.found.append({"volume": volume, "files": _count(lines)})
         finally:  # the entry runs again, the volumes put back or not
-            out(ctx, self.compose.argv("start"), timeout=COMMAND_TIMEOUT_S)
+            out(ctx, self.compose.argv("start"), timeout=ctx.limits.command)
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         return _volumes_back(self.compose, self.found, check)
@@ -913,7 +909,7 @@ class DataUp(Step):
     def act(self, ctx: StepContext, check: CheckResult) -> None:
         service = str(check.data["service"])
         argv = self.compose.argv("up", "-d", "--wait", "--no-deps", operands=(service,))
-        out(ctx, argv, timeout=COMMAND_TIMEOUT_S)
+        out(ctx, argv, timeout=ctx.limits.command)
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         if check.data == NO_DATABASE:
@@ -936,9 +932,6 @@ class DbRestore(Step):
     title = "Restore the database beside the live one"
     order = 2
     modes = RESTORING
-    rechecked = False
-    """Its database is renamed by ``db_swap`` right after: the final check
-    reads ``migrate`` (at the head) and ``db_swap`` (FIX 2 of DM-87 B+C)."""
     codes: ClassVar[dict[str, str]] = {
         **{k: v for k, v in DbDump.codes.items() if k != "dump"},
         "restore": "restore {path} into a new database beside the one of {entry}",
@@ -1036,7 +1029,7 @@ class DbRestore(Step):
                     self.compose.argv(
                         "cp", operands=(str(self.path), f"{db.service}:{inside}")
                     ),
-                    timeout=DUMP_TIMEOUT_S,
+                    timeout=ctx.limits.dump,
                 )
                 # one transaction, stopped at the first error, into the new
                 # database: the live one is not touched (DM-93, DM-186)
@@ -1062,7 +1055,7 @@ class DbRestore(Step):
                             inside,
                         ),
                     ),  # fmt: skip
-                    timeout=DUMP_TIMEOUT_S,
+                    timeout=ctx.limits.dump,
                 )
             finally:  # the copy in the container goes, the restore red or green
                 clean_inside(ctx, self.compose, db.service, inside)
@@ -1140,10 +1133,6 @@ class DbSwap(Step):
     order = 3
     modes = RESTORING
     point_of_no_return = True
-    rechecked = False
-    """``migrate`` after it moves the revision of the database beyond the
-    manifest's by design: the final check reads ``migrate`` instead, which
-    says the database is there and at the head (FIX 2 of DM-87 B+C)."""
     codes: ClassVar[dict[str, str]] = {
         "swap": "put the restored database in the place of the one of {entry}",
         "database-busy": "{sessions} sessions hold the database of {stack}; "
@@ -1232,7 +1221,7 @@ class DbSwap(Step):
                 swap,
             ),
         )
-        code, lines = out(ctx, argv, expect=(0, 1), timeout=COMMAND_TIMEOUT_S)
+        code, lines = out(ctx, argv, expect=(0, 1), timeout=ctx.limits.command)
         if code != 0:
             if any(BUSY_LINE in line for line in lines):
                 params: dict[str, Json] = {
@@ -1296,7 +1285,6 @@ class StopForRestore(Step):
     title = "Stop services for the restore"
     order = 1
     modes = COMMAND
-    rechecked = False  # ``start_restored`` brings them back by design
     codes: ClassVar[dict[str, str]] = {
         **{k: v for k, v in DbDump.codes.items() if k != "dump"},
         # what db_restore's and db_reset's checks refuse with, run here first
@@ -1337,7 +1325,7 @@ class StopForRestore(Step):
     def act(self, ctx: StepContext, check: CheckResult) -> None:
         stop = [str(name) for name in _list(check.data.get("stop"))]
         self.stopped.entries.append((self.compose, stop, self.acting))
-        out(ctx, self.compose.argv("stop", operands=stop), timeout=STOP_TIMEOUT_S)
+        out(ctx, self.compose.argv("stop", operands=stop), timeout=ctx.limits.stop)
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         stop = [str(name) for name in _list(check.data.get("stop"))]
@@ -1395,7 +1383,7 @@ class StartRestored(Step):
         out(
             ctx,
             self.compose.argv("start", operands=self._mine()),
-            timeout=STOP_TIMEOUT_S,
+            timeout=ctx.limits.stop,
         )
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
@@ -1540,7 +1528,6 @@ class BackupScope(Step):
 
 # --- pass 2: the image of a one-off container, db reset, db migrate, seeds -----------
 
-SEED_TIMEOUT_S = 1800
 _PG_NAME = re.compile(r"[A-Za-z0-9_]+")
 
 
@@ -1550,7 +1537,7 @@ def release_commit(ctx: StepContext, compose: ComposeStack) -> str:
     _, lines = out(
         ctx,
         ["git", "-C", str(compose.release), "rev-parse", "HEAD"],
-        timeout=COMMAND_TIMEOUT_S,
+        timeout=ctx.limits.command,
         passed_on=False,
     )
     found = [line.strip() for line in lines if line.strip()]
@@ -1601,7 +1588,7 @@ def image_is_current(
     _, lines = out(
         ctx,
         ["docker", "image", "inspect", "-f", label, "--", image],
-        timeout=COMMAND_TIMEOUT_S,
+        timeout=ctx.limits.command,
         passed_on=False,
     )
     seen = next((line.strip() for line in lines if line.strip()), "")
@@ -1624,7 +1611,7 @@ def _heads(ctx: StepContext, compose: ComposeStack) -> list[str]:
     _, lines = out(
         ctx,
         compose.argv("run", "--rm", "--no-deps", operands=(app, *ALEMBIC, "heads")),
-        timeout=COMMAND_TIMEOUT_S,
+        timeout=ctx.limits.command,
     )
     return heads_of(lines)
 
@@ -1648,7 +1635,7 @@ def _psql(
             "-T",
             operands=(db.service, "psql", "-U", db.user, "-d", database, "-tAc", sql),
         ),
-        timeout=COMMAND_TIMEOUT_S,
+        timeout=ctx.limits.command,
     )
     return [line.strip() for line in lines if line.strip()]
 
@@ -1758,7 +1745,7 @@ class DbReset(Step):
         db = self._db(check)
         _psql(ctx, self.compose, db, f'DROP DATABASE "{db.live}" WITH (FORCE)')
         _psql(ctx, self.compose, db, f'CREATE DATABASE "{db.live}" OWNER "{db.user}"')
-        out(ctx, _migrate_argv(self.compose), timeout=DUMP_TIMEOUT_S)
+        out(ctx, _migrate_argv(self.compose), timeout=ctx.limits.dump)
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         db = self._db(check)
@@ -1830,7 +1817,7 @@ class DbMigrate(Step):
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:
         self.acted = True
-        out(ctx, _migrate_argv(self.compose), timeout=DUMP_TIMEOUT_S)
+        out(ctx, _migrate_argv(self.compose), timeout=ctx.limits.dump)
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         head = str(check.data.get("head"))
@@ -1890,7 +1877,7 @@ class Seeds(Step):
         inside, _ = self._split(ctx)
         seeds = dict(self.profiles)
         for name in inside:
-            out(ctx, _seed_argv(self.compose, seeds[name].run), timeout=SEED_TIMEOUT_S)
+            out(ctx, _seed_argv(self.compose, seeds[name].run), timeout=ctx.limits.seed)
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         inside, outside = self._split(ctx)
@@ -1929,7 +1916,7 @@ class SeedRun(Step):
         return CheckResult(True, local_code("seed", params), {})
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:
-        out(ctx, _seed_argv(self.compose, self.run), timeout=SEED_TIMEOUT_S)
+        out(ctx, _seed_argv(self.compose, self.run), timeout=ctx.limits.seed)
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         return Verified({"stack": self.compose.entry, "profile": self.profile})
@@ -1982,7 +1969,7 @@ class SeedReset(Step):
         return CheckResult(True, local_code(self.mode, params), {})
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:
-        out(ctx, _seed_argv(self.compose, self.command), timeout=SEED_TIMEOUT_S)
+        out(ctx, _seed_argv(self.compose, self.command), timeout=ctx.limits.seed)
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         # the command's code 0, read by the runner: the product's command is
@@ -2015,9 +2002,6 @@ class SeedPlan(Step):
 
 # --- pass 3: a verb of the project ------------------------------------------------
 
-VERB_TIMEOUT_S = 3600
-"""A verb of the project: an hour -- the machine does not know what it does."""
-
 
 class ProjectVerb(Step):
     """A verb of ``verbs`` (contract 3 rule 7, protocol 8.2) in its service of
@@ -2027,8 +2011,10 @@ class ProjectVerb(Step):
     --no-deps``, on the ``.env`` and override of the release ``current`` --
     as the job runs on a deploy; a job built from the product's code is
     checked for its image first (``image-not-current``), one from a registry
-    is not -- the machine neither builds nor labels it. Its code 0 is the
-    fact: the machine runs it, knowing nothing of what it does (DM-86)."""
+    is not -- the machine neither builds nor labels it. Its code 0 and its
+    output, whole, stdout and stderr in the order they came, are the fact:
+    the machine runs it, knowing nothing of what it does (DM-86); the report
+    shows the output (DM-309, the owner's word 14.12: not "done")."""
 
     name = "project_verb"
     title = "Run the project's command"
@@ -2056,6 +2042,7 @@ class ProjectVerb(Step):
         self.argv = list(argv)
         self.oneoff = oneoff
         self.own = own
+        self.output: list[str] = []
 
     def check(self, ctx: StepContext) -> CheckResult:
         params: dict[str, Json] = {
@@ -2080,10 +2067,22 @@ class ProjectVerb(Step):
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:
         how = ("run", "--rm", "--no-deps") if self.oneoff else ("exec", "-T")
-        out(
-            ctx,
+        self.output = []
+        joining = False  # the next piece goes on the last line (a long one)
+
+        def keep(stream: Stream, line: str, cut: bool) -> None:
+            nonlocal joining
+            ctx.on_line(stream, line, cut)
+            if joining:
+                self.output[-1] += line
+            else:
+                self.output.append(line)
+            joining = cut
+
+        ctx.runner.run(
             self.compose.argv(*how, operands=(self.service, *self.argv)),
-            timeout=VERB_TIMEOUT_S,
+            timeout=ctx.limits.verb,
+            on_line=keep,
         )
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
@@ -2091,6 +2090,7 @@ class ProjectVerb(Step):
             "verb": self.verb,
             "service": self.service,
             "exit_code": 0,
+            "output": list[Json](self.output),
         }
         if not self.own:
             fact["entry"] = self.compose.entry
@@ -2101,8 +2101,6 @@ class ProjectVerb(Step):
 
 # --- pass 4: start, stop, restart -----------------------------------------------
 
-SERVICE_TIMEOUT_S = STOP_TIMEOUT_S
-
 
 class _ServiceAction(Step):
     """``start``, ``stop`` or ``restart`` of an entry's services -- the same
@@ -2112,7 +2110,6 @@ class _ServiceAction(Step):
 
     order = 1
     modes = COMMAND
-    rechecked = False  # the plan's later entries change what this one did
 
     action: ClassVar[str]
 
@@ -2149,7 +2146,7 @@ class _ServiceAction(Step):
         out(
             ctx,
             self.compose.argv(self.action, operands=services),
-            timeout=SERVICE_TIMEOUT_S,
+            timeout=ctx.limits.stop,
         )
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:

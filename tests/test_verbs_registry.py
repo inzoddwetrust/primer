@@ -60,6 +60,12 @@ MARKS: dict[str, tuple[str, bool, Destructive, Values]] = {
     "start": ("server", True, NEVER, ()),
     "stop": ("server", True, NEVER, ()),
     "restart": ("server", True, NEVER, ()),
+    # DM-309: the Panel's buttons
+    "test": ("project", True, NEVER, ()),
+    "key-check": ("deploy", True, NEVER, ()),
+    "logs-find": ("logs", True, NEVER, ()),
+    "logs-tail": ("logs", True, NEVER, ()),
+    "stop-run": ("server", True, NEVER, ()),
 }
 
 
@@ -71,8 +77,12 @@ def test_the_marks_of_every_verb_literally() -> None:
 
     Changed by DM-163: ``self-update``, of the server, on a box, never
     destructive -- 24 verbs. Changed by DM-228: ``restore``, of the data, on a
-    box, always destructive -- 25."""
-    assert len(MARKS) == 25
+    box, always destructive -- 25.
+
+    Changed by DM-309 (the owner's word 14.12): ``test`` (the project),
+    ``key-check`` (deploy), ``logs-find`` and ``logs-tail`` (logs),
+    ``stop-run`` (server), none destructive -- 30."""
+    assert len(MARKS) == 30
     assert list(VERBS) == list(MARKS)
     for name, verb in VERBS.items():
         found = (verb.group, verb.on_box, verb.destructive, verb.no_verdict)
@@ -80,7 +90,9 @@ def test_the_marks_of_every_verb_literally() -> None:
 
 
 def test_the_groups_are_six_in_their_order_and_none_is_empty() -> None:
-    """Changed by DM-163: ``self-update`` in ``server``, after ``register``."""
+    """Changed by DM-163: ``self-update`` in ``server``, after ``register``.
+    Changed by DM-309 (the owner's word 14.12): the Panel's buttons, each
+    in its group, after the verbs before them."""
     assert GROUPS == ("server", "deploy", "data", "host", "logs", "project")
     assert set(get_args(Group)) == set(GROUPS)
     assert {verb.group for verb in VERBS.values()} == set(GROUPS)
@@ -99,6 +111,7 @@ def test_the_groups_are_six_in_their_order_and_none_is_empty() -> None:
             "start",
             "stop",
             "restart",
+            "stop-run",
         ],
         "deploy": [
             "check",
@@ -108,11 +121,12 @@ def test_the_groups_are_six_in_their_order_and_none_is_empty() -> None:
             "rollback",
             "reinstall",
             "destroy",
+            "key-check",
         ],
         "data": ["db", "backup", "restore", "seed"],
         "host": ["gc", "ssl"],
-        "logs": ["report", "logs"],
-        "project": ["verb"],
+        "logs": ["report", "logs", "logs-find", "logs-tail"],
+        "project": ["verb", "test"],
     }
 
 

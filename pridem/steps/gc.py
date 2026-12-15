@@ -135,7 +135,6 @@ GC_STACK = machine.BOX
 """The stack name a plan builder gives the ``gc`` step in ``finally``."""
 
 GC_MODES: frozenset[Mode] = frozenset({"install", "deploy", "reinstall", "gc"})
-PRUNE_TIMEOUT_S = 1800
 PRUNE_CALLS = 20
 """The most calls of ``builder prune`` in one ``gc`` (REVIEW-0006 B18)."""
 _CATEGORIES = {
@@ -715,7 +714,7 @@ class Gc(Step):
                     "--max-used-space",
                     str(budget),
                 ],
-                timeout=PRUNE_TIMEOUT_S,
+                timeout=ctx.limits.prune,
             )
             self._prune_calls += 1
             now = cache_measure(self.root)

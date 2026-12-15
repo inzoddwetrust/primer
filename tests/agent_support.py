@@ -9,7 +9,8 @@ ten minutes; a command or a run of another box is ``run-foreign`` (403).
 Every request is checked as the Panel checks it: the headers of contract 4,
 the box known, the time in ±300 s, the signature by the box's public half
 over ``signing_string`` (``cryptography``). Giving a command is taking it.
-Lines are kept by ``(run_id, seq)``, a repeat changes nothing, the answer is
+A ``stop-run`` the agent ran is kept by its command (``commands/<id>/stopped``,
+DM-309). Lines are kept by ``(run_id, seq)``, a repeat changes nothing, the answer is
 the last ``seq`` held with no gap. A verdict is kept once by its ``run_id``,
 ``verified`` over its JSON object as the envelope carries it -- the Panel at
 ``29b3e35`` (DM-196); ``history`` keeps each envelope of a batch the same way
@@ -52,6 +53,7 @@ from pridem.protocol import (
 )
 from pridem.protocol import (
     CommandRefusal,
+    CommandStopped,
     EventBatch,
     EventsAccepted,
     HeaderMissing,
@@ -140,6 +142,8 @@ class AgentPanel:
     given: dict[str, dict[str, Json]] = field(default_factory=dict)
     """``command id -> what was given`` (taken)."""
     refusals: dict[str, str] = field(default_factory=dict)
+    stopped: dict[str, str] = field(default_factory=dict)
+    """``command id -> run_id`` a ``stop-run`` signalled (DM-309)."""
     reasons: dict[str, dict[str, Json]] = field(default_factory=dict)
     """The machine's reason of a refusal before a run, by command (DM-241)."""
     beats: list[Heartbeat] = field(default_factory=list)
@@ -179,7 +183,7 @@ class AgentPanel:
         url: str,
         body: bytes,
         headers: Mapping[str, str],
-        timeout: float,
+        timeout: float | None,
     ) -> Answer:
         path = urlsplit(url).path
         with self._lock:
@@ -231,6 +235,12 @@ class AgentPanel:
                 ]
             ):
                 return self._refusal(signed.box, parts[1], body)
+            if (
+                method == "POST"
+                and len(parts) == 3
+                and parts[::2] == ["commands", "stopped"]
+            ):
+                return self._stopped(signed.box, parts[1], body)
             if method == "POST" and len(parts) == 3 and parts[0] == "runs":
                 if parts[2] == "events":
                     return self._events(signed.box, parts[1], body)
@@ -268,6 +278,14 @@ class AgentPanel:
         self.refusals[number] = refusal.code
         if refusal.reason is not None:
             self.reasons[number] = json.loads(refusal.reason.model_dump_json())
+        return Answer(204, b"")
+
+    def _stopped(self, box: str, number: str, body: bytes) -> Answer:
+        """``POST commands/<id>/stopped`` (DM-309)."""
+        stopped = CommandStopped.model_validate_json(body)
+        if self.owners.get(number) != box:
+            return refused("run-foreign")
+        self.stopped[number] = stopped.run_id
         return Answer(204, b"")
 
     def _owned(self, box: str, run_id: str) -> bool:
@@ -356,7 +374,7 @@ class PridemInProcess:
         argv: Sequence[str],
         *,
         expect: tuple[int, ...] = (0,),
-        timeout: float,
+        timeout: float | None,
         cwd: Path | None = None,
         env: Mapping[str, str] | None = None,
         on_line: OnLine,

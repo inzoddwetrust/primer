@@ -94,7 +94,10 @@ def test_a_verb_on_a_job_of_another_entry_from_a_registry_runs_one_off(
     container of that entry's compose, no image check (the image is a
     registry's: the strict script has no ``image inspect``), no
     ``service-down`` (a job does not run between deploys). The fact names the
-    entry and that it was one-off."""
+    entry and that it was one-off.
+
+    Changed by DM-309 (the owner's word 14.12): the fact holds the verb's
+    ``output``, whole -- empty here, the script's command printed nothing."""
     _, files = _two_entry_box(tmp_path)
     calls = [
         config_call(files, FILES_CONFIG),
@@ -108,6 +111,7 @@ def test_a_verb_on_a_job_of_another_entry_from_a_registry_runs_one_off(
         "verb": "files-ls",
         "service": "files-list",
         "exit_code": 0,
+        "output": [],  # DM-309: the verb's output, whole
         "entry": FILES,
         "oneoff": True,
     }
@@ -117,7 +121,10 @@ def test_a_verb_on_a_running_service_of_another_entry_execs_in_it(
     tmp_path: Path,
 ) -> None:
     """``files-ping``: the running service ``files`` of the entry ``files`` --
-    ``exec`` in that entry's compose after ``service-down`` is read."""
+    ``exec`` in that entry's compose after ``service-down`` is read.
+
+    Changed by DM-309 (the owner's word 14.12): the fact holds the verb's
+    ``output``, whole -- empty here, the script's command printed nothing."""
     _, files = _two_entry_box(tmp_path)
     calls = [
         running_call(files, "files", "c-files"),
@@ -142,6 +149,7 @@ def test_a_verb_on_a_running_service_of_another_entry_execs_in_it(
         "verb": "files-ping",
         "service": "files",
         "exit_code": 0,
+        "output": [],  # DM-309: the verb's output, whole
         "entry": FILES,
     }
 
@@ -168,7 +176,10 @@ def test_a_verb_on_a_built_job_checks_its_image_then_runs_one_off(
     """``init-again``: the job ``init`` of the product's own entry, built from
     the product's code -- its image's commit against the release's before the
     one-off container; the fact names no entry (its own) and that it was
-    one-off."""
+    one-off.
+
+    Changed by DM-309 (the owner's word 14.12): the fact holds the verb's
+    ``output``, whole -- empty here, the script's command printed nothing."""
     cs, _ = _two_entry_box(tmp_path)
     calls = [
         config_call(cs, _built()),
@@ -184,6 +195,7 @@ def test_a_verb_on_a_built_job_checks_its_image_then_runs_one_off(
         "verb": "init-again",
         "service": "init",
         "exit_code": 0,
+        "output": [],  # DM-309: the verb's output, whole
         "oneoff": True,
     }
 

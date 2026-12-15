@@ -44,8 +44,6 @@ from pridem.steps.host_policy import (
     DROP_IN,
     DROP_IN_TEXT,
     FSTAB,
-    MIN_MEMORY_GIB,
-    MIN_RAM_GIB,
     SSHD,
     SWAPFILE,
     SWAPON,
@@ -99,8 +97,13 @@ def fstab(root: Path, text: str = FSTAB_TEXT) -> Path:
     return file
 
 
-def swap(root: Path, fetched: Fetched, free: float = 0) -> Swap:
-    return Swap(fetched=fetched, root=root, min_free_gib=free)
+def swap(root: Path, fetched: Fetched) -> Swap:
+    """The step of the passport's ``fetched``.
+
+    Changed by DM-309 (the owner's word 14.12): the room it keeps free is
+    the passport's ``policies.host.disk_min_free``, not an argument of the
+    machine."""
+    return Swap(fetched=fetched, root=root)
 
 
 # --- probes ---------------------------------------------------------------------
@@ -162,36 +165,42 @@ def meminfo(root: Path, ram_gib: float, swap_gib: float) -> None:
 def test_probe_DM_132_memory_with_swap_is_refused_below_the_floor(
     tmp_path: Path,
 ) -> None:
-    """velo-dev's RAM without swap is refused with the numbers; with its swap
-    of 4 GB it passes. Swap does not stand in for RAM: 2 GiB of RAM with any
-    swap is refused."""
+    """A box's RAM and swap below the passport's ``memory_min``: a warning
+    with the numbers, the run green; at the floor -- no warning.
+
+    Changed by DM-309 (the owner's word 14.12): no floor of the machine (6 GiB, 4 GiB of
+    RAM) and never a stop: without ``policies.host.memory_min`` any memory
+    passes; below it, a warning (the probe's pair at 9b771c6: red)."""
+    _, fetched = fetched_with(tmp_path / "p", {"memory_min": "8G"})
     meminfo(tmp_path, 3.8, 0)
     with FakeRunner() as runner:
-        outcome = run([Memory(tmp_path)], runner)
-    assert outcome.steps[0].reason == Code(
-        "memory:memory-low",
-        {
-            "ram_gib": 3.8,
-            "swap_gib": 0.0,
-            "total_gib": 3.8,
-            "min_gib": MIN_MEMORY_GIB,
-            "min_ram_gib": MIN_RAM_GIB,
-        },
-    )
-    meminfo(tmp_path, 3.8, 4)
+        outcome = run([Memory(tmp_path, fetched=fetched)], runner)
+    assert outcome.code is ExitCode.OK, outcome.steps
+    assert [w.reason for w in outcome.warnings] == [
+        Code(
+            "memory:memory-low",
+            {
+                "ram_gib": 3.8,
+                "swap_gib": 0.0,
+                "total_gib": 3.8,
+                "memory_min": "8G",
+            },
+        )
+    ]
+    meminfo(tmp_path, 4, 4)
     with FakeRunner() as runner:
-        outcome = run([Memory(tmp_path)], runner)
-    assert outcome.code is ExitCode.OK
+        outcome = run([Memory(tmp_path, fetched=fetched)], runner)
+    assert outcome.code is ExitCode.OK and outcome.warnings == ()
     assert outcome.steps[0].verify == {
-        "ram_gib": 3.8,
+        "ram_gib": 4.0,
         "swap_gib": 4.0,
-        "total_gib": 7.8,
+        "total_gib": 8.0,
     }
-    meminfo(tmp_path, 2, 8)
+    _, plain = fetched_with(tmp_path / "q", None)  # no memory_min
+    meminfo(tmp_path, 2, 0)
     with FakeRunner() as runner:
-        outcome = run([Memory(tmp_path)], runner)
-    assert outcome.steps[0].reason is not None
-    assert outcome.steps[0].reason.code == "memory:memory-low"
+        outcome = run([Memory(tmp_path, fetched=plain)], runner)
+    assert outcome.code is ExitCode.OK and outcome.warnings == ()
 
 
 # --- password login -------------------------------------------------------------
@@ -461,27 +470,36 @@ def test_the_machine_s_file_off_is_made_again_whole(tmp_path: Path) -> None:
     assert table.read_text().count(mine) == 1
 
 
-def test_no_room_beside_the_swap_is_red_before_the_file(tmp_path: Path) -> None:
-    root, fetched = fetched_with(tmp_path, {"swap": "1M"})
+def test_no_room_beside_the_swap_is_a_warning_and_no_file(tmp_path: Path) -> None:
+    """A swap that does not fit beside ``disk_min_free``: no file, no line of
+    fstab, a warning -- the run goes on.
+
+    Changed by DM-309 (the owner's word 14.12): it was red before the file."""
+    root, fetched = fetched_with(tmp_path, {"swap": "1M", "disk_min_free": "999999G"})
     fstab(root)
-    with FakeRunner(swapon()) as runner:
-        outcome = run([swap(root, fetched, free=10**9)], runner)
-    assert outcome.steps[0].reason is not None
-    assert outcome.steps[0].reason.code == "swap:disk-low"
+    with FakeRunner(swapon(), swapon()) as runner:
+        outcome = run([swap(root, fetched)], runner)
+    assert outcome.code is ExitCode.OK, outcome.steps
+    assert [w.reason.code for w in outcome.warnings] == ["swap:disk-low"]
     assert not (root / SWAPFILE).exists()
     assert (root / FSTAB).read_text() == FSTAB_TEXT
 
 
 def test_the_room_counts_the_swap_itself(tmp_path: Path) -> None:
-    """The floor of the disk alone is there; with the swap beside it, not."""
-    root, fetched = fetched_with(tmp_path, {"swap": "64M"})
-    fstab(root)
+    """The floor of the disk alone is there; with the swap beside it, not.
+
+    Changed by DM-309 (the owner's word 14.12): the floor is the passport's
+    ``disk_min_free``; short of room -- a warning, no file."""
     disk = os.statvfs(tmp_path)
-    free_gib = disk.f_bavail * disk.f_frsize / GIB
-    with FakeRunner(swapon()) as runner:
-        outcome = run([swap(root, fetched, free=free_gib - 0.01)], runner)
-    assert outcome.steps[0].reason is not None
-    assert outcome.steps[0].reason.code == "swap:disk-low"
+    free_m = disk.f_bavail * disk.f_frsize // 2**20
+    root, fetched = fetched_with(
+        tmp_path, {"swap": "64M", "disk_min_free": f"{free_m - 10}M"}
+    )
+    fstab(root)
+    with FakeRunner(swapon(), swapon()) as runner:
+        outcome = run([swap(root, fetched)], runner)
+    assert [w.reason.code for w in outcome.warnings] == ["swap:disk-low"]
+    assert not (root / SWAPFILE).exists()
 
 
 def test_a_swap_not_on_after_swapon_is_red(tmp_path: Path) -> None:
@@ -532,16 +550,11 @@ def test_the_ladder_of_policies_host(tmp_path: Path) -> None:
 
 
 def test_memory_without_meminfo_is_red(tmp_path: Path) -> None:
+    """Changed by DM-309 (the owner's word 14.12): the step reads the passport's
+    ``memory_min``."""
     with FakeRunner() as runner:
-        outcome = run([Memory(tmp_path)], runner)
+        outcome = run([Memory(tmp_path, fetched=Fetched())], runner)
     assert outcome.steps[0].reason == Code("memory:meminfo-unreadable")
-
-
-def test_memory_on_its_floor_passes(tmp_path: Path) -> None:
-    meminfo(tmp_path, MIN_RAM_GIB, MIN_MEMORY_GIB - MIN_RAM_GIB)
-    with FakeRunner() as runner:
-        outcome = run([Memory(tmp_path)], runner)
-    assert outcome.code is ExitCode.OK, outcome.steps
 
 
 # --- nothing to restore past an empty database ----------------------------------

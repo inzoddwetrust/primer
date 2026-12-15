@@ -19,7 +19,7 @@ import base64
 import io
 import os
 import stat
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from itertools import count
 from pathlib import Path
@@ -117,7 +117,7 @@ class Recording:
         argv: Sequence[str],
         *,
         expect: tuple[int, ...] = (0,),
-        timeout: float,
+        timeout: float | None,
         cwd: Path | None = None,
         env: Mapping[str, str] | None = None,
         on_line: OnLine,
@@ -230,7 +230,7 @@ class PassportPanel:
         url: str,
         body: bytes,
         headers: Mapping[str, str],
-        timeout: float,
+        timeout: float | None,
     ) -> Answer:
         self.asked.append((method, url))
         if self.away is not None:
@@ -274,8 +274,6 @@ def panel_steps(
     panel: PassportPanel,
     *,
     server: str = SERVER,
-    wait_s: float = 0,
-    sleep: Callable[[float], None] = lambda s: None,
     secrets: Secrets | None = None,
 ) -> tuple[Fetched, list[Step]]:
     """``fetch_passport`` of a box registered in ``panel`` as ``server``."""
@@ -290,10 +288,6 @@ def panel_steps(
             requests=panel,
             now=lambda: datetime.now(UTC),
         ),
-        wait_s=wait_s,
-        poll_s=1,
-        clock=iter(range(10**6)).__next__,
-        sleep=sleep,
     )
     return fetched, [fetch]
 
@@ -366,8 +360,11 @@ def test_probe_DM_13_passport_not_for_this_key_is_red_with_reason(
     tmp_path: Path,
 ) -> None:
     """Changed by DM-241: the passport comes from the Panel; not encrypted for
-    the box's key, it is waited for and then red -- the box's key named, and
-    shown. The pair: encrypted for the box as well, the same step is green."""
+    the box's key, it is red -- the box's key named, and shown. The pair:
+    encrypted for the box as well, the same step is green.
+
+    Changed by DM-309 (the owner's word 14.12): red at once, no wait --
+    ``wait_s`` is gone from its parameters."""
     root = tmp_path / "box"
     public = box_key(root)
     other = mint(tmp_path / "owner.key")
@@ -379,7 +376,7 @@ def test_probe_DM_13_passport_not_for_this_key_is_red_with_reason(
 
     code, params = failed(outcome)
     assert code == "fetch_passport:not-recipient"
-    assert params == {"public_key": public, "wait_s": 0}
+    assert params == {"public_key": public}
     assert public in printed(sink)  # the box's key is shown
     assert not (root / PASSPORT_COPY).exists()
     # the pair: encrypted for the box as well, the same step is green
@@ -599,39 +596,32 @@ def test_age_key_that_is_not_a_key_is_red(tmp_path: Path) -> None:
 # --- fetching -------------------------------------------------------------------
 
 
-def test_waits_until_the_owner_adds_the_box(tmp_path: Path) -> None:
-    """Changed by DM-241: the Panel adds the box's key (the registration gave
-    it) -- until then the box waits, its key shown; a Panel that holds no
-    passport for it yet is waited for the same way."""
+def test_a_box_the_panel_has_not_added_is_red_at_once(tmp_path: Path) -> None:
+    """The Panel adds the box's key (the registration gave it): until it does,
+    the run is red ``not-recipient`` at once, the box's key shown; the Panel
+    added it -- the next run is green. A Panel with no passport for the box
+    is ``passport-none`` at once.
+
+    Changed by DM-309 (the owner's word 14.12): it was a wait until the
+    Panel added the box (``RECIPIENT_WAIT_S``); no run waits now."""
     root = tmp_path / "box"
     public = box_key(root)
     owner = mint(tmp_path / "owner.key")
     panel = PassportPanel(root)
     panel.put(encrypt(tmp_path, passport(), owner))
-    polls: list[float] = []
-
-    def panel_adds_the_box(seconds: float) -> None:
-        polls.append(seconds)
-        panel.put(encrypt(tmp_path, passport(), owner, public))
-
-    _, steps = panel_steps(root, panel, wait_s=100, sleep=panel_adds_the_box)
+    _, steps = panel_steps(root, panel)
     outcome, sink = run(steps, Recording())
-    assert outcome.code is ExitCode.OK, outcome.steps
-    assert polls == [1]
+    assert failed(outcome) == ("fetch_passport:not-recipient", {"public_key": public})
     assert public in printed(sink)
-    assert len(panel.asked) == 3  # check, act, act again after the pause
-    # no passport at all yet: waited for as well
-    second = tmp_path / "second"
-    public = box_key(second)
-    empty = PassportPanel(second)
-
-    def panel_gets_it(seconds: float) -> None:
-        empty.put(encrypt(tmp_path, passport(), public))
-
-    _, steps = panel_steps(second, empty, wait_s=100, sleep=panel_gets_it)
+    panel.put(encrypt(tmp_path, passport(), owner, public))
+    _, steps = panel_steps(root, panel)
     outcome, _ = run(steps, Recording())
     assert outcome.code is ExitCode.OK, outcome.steps
-    assert fact(outcome, "fetch_passport")["source"] == "panel"
+    second = tmp_path / "second"
+    box_key(second)
+    _, steps = panel_steps(second, PassportPanel(second))
+    outcome, _ = run(steps, Recording())
+    assert failed(outcome)[0] == "fetch_passport:passport-none"
 
 
 def test_no_value_of_the_passport_leaves_the_step(tmp_path: Path) -> None:
@@ -830,6 +820,9 @@ def test_passport_steps_are_the_fetch_only(tmp_path: Path) -> None:
 def test_sops_128_with_a_key_that_does_not_read_is_not_waited_for(
     tmp_path: Path,
 ) -> None:
+    """A key that does not read is ``key-unreadable``, not ``not-recipient``.
+    Changed by DM-309 (the owner's word 14.12): no run waits for a recipient
+    at all -- the step has no wait to give."""
     root = tmp_path / "box"
     owner = mint(tmp_path / "owner.key")
     panel = PassportPanel(root)
@@ -838,7 +831,7 @@ def test_sops_128_with_a_key_that_does_not_read_is_not_waited_for(
     key.parent.mkdir(parents=True)
     key.write_text("not a key\n")
     key.chmod(0o600)
-    _, steps = panel_steps(root, panel, wait_s=100)
+    _, steps = panel_steps(root, panel)
     outcome, _ = run(steps, Recording())
     assert failed(outcome) == ("fetch_passport:key-unreadable", {"path": str(key)})
 
@@ -855,7 +848,7 @@ class _ModeAfterSops(Recording):
         argv: Sequence[str],
         *,
         expect: tuple[int, ...] = (0,),
-        timeout: float,
+        timeout: float | None,
         cwd: Path | None = None,
         env: Mapping[str, str] | None = None,
         on_line: OnLine,

@@ -102,7 +102,6 @@ from pridem.steps.sources import (
 )
 
 ALL_MODES: frozenset[Mode] = frozenset({"install", "deploy", "reinstall"})
-VALIDATE_TIMEOUT_S = 600
 
 
 @dataclass(frozen=True)
@@ -589,7 +588,7 @@ class Packages(Step):
                         image,
                         *command,
                     ],
-                    timeout=VALIDATE_TIMEOUT_S,
+                    timeout=ctx.limits.validate_,
                 )
             except CommandFailed as error:
                 # a package of the passport the product refuses: mounted all

@@ -219,7 +219,7 @@ class Breaking(Container):
         argv: Sequence[str],
         *,
         expect: tuple[int, ...] = (0,),
-        timeout: float,
+        timeout: float | None,
         cwd: Path | None = None,
         env: Mapping[str, str] | None = None,
         on_line: OnLine,
@@ -329,9 +329,12 @@ def test_a_write_key_that_cannot_be_minted_is_left_undone(tmp_path: Path) -> Non
 def test_a_write_key_in_place_without_access_is_not_waited_for(
     tmp_path: Path,
 ) -> None:
-    """The key is there from an earlier run, write access not given: three
-    dry pushes -- check, act, the one look of the wait -- and ``no-access``,
-    the clock never moving: no half an hour under the box's lock."""
+    """The key is there from an earlier run, write access not given: one dry
+    push -- ``check``'s -- and ``no-access``: no half an hour under the box's
+    lock.
+
+    Changed by DM-309 (the owner's word 14.12): no wait for any key -- no look
+    in ``act`` after ``check``'s, no clock to give the step."""
     write = "pridem-github.com-partner-x-velo-look-write"
     key = tmp_path / KEYS / write
     key.parent.mkdir(parents=True)
@@ -354,10 +357,8 @@ def test_a_write_key_in_place_without_access_is_not_waited_for(
         tmp_path,
         git_dir=tmp_path / "box.git",
         commit="c" * 40,
-        clock=lambda: 0.0,
-        sleep=lambda _: None,
     )
-    outcome, _ = run_key(tmp_path, step, [dry] * 3)
+    outcome, _ = run_key(tmp_path, step, [dry])
     assert [i.reason.code for i in outcome.incomplete] == ["write_key:no-access"]
 
 
@@ -486,7 +487,7 @@ class Loud(Container):
         argv: Sequence[str],
         *,
         expect: tuple[int, ...] = (0,),
-        timeout: float,
+        timeout: float | None,
         cwd: Path | None = None,
         env: Mapping[str, str] | None = None,
         on_line: OnLine,

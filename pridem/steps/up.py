@@ -79,7 +79,6 @@ from pridem.steps.base import (
 )
 from pridem.steps.compose import (
     REFUSAL_CODES,
-    UP_WAIT_S,
     ComposeStack,
     config,
     config_hashes,
@@ -93,16 +92,14 @@ from pridem.steps.packages import KEY_CODES, image_key
 from pridem.steps.passport import NO_PASSPORT, Fetched
 
 ALL_MODES: frozenset[Mode] = frozenset({"install", "deploy", "reinstall"})
-READY = Waiting(deadline_s=120, poll_s=2)
-"""How long ``verify`` reads the live checks again after ``up``: past the
-healthcheck ``up --wait`` waited for (``UP_WAIT_S``), what is left is an
-application without one -- a cold start of the server and its first
-connections, well inside two minutes (DM-80)."""
+READY = Waiting(poll_s=2)
+"""How ``verify`` reads the live checks again after ``up``: past the
+healthcheck ``up --wait`` waited for, what is left is an application without
+one -- a cold start of the server and its first connections (DM-80); until
+``policies.limits.up``, without it until they answer (DM-309)."""
 
 
 INSPECT_FORMAT = "{{.Name}} {{len .Containers}}"
-JOB_TIMEOUT_S = UP_WAIT_S + 60
-"""A job's ``run``: as long as ``up`` may wait, and a minute."""
 JOBS_DIR = "jobs"
 """``/opt/<stack>/jobs``: the records of the jobs that ended well."""
 
@@ -172,7 +169,7 @@ def _lines(ctx: StepContext, argv: list[str]) -> list[str]:
         if stream is Stream.STDOUT and line.strip():
             found.append(line.strip())
 
-    ctx.runner.run(argv, timeout=60, on_line=keep)
+    ctx.runner.run(argv, timeout=ctx.limits.command, on_line=keep)
     return found
 
 
@@ -390,10 +387,13 @@ class Up(Step):
         )
 
     def _up(self, ctx: StepContext, *services: str) -> None:
-        argv = ["up", "-d", "--no-build", "--wait", "--wait-timeout", str(UP_WAIT_S)]
+        argv = ["up", "-d", "--no-build", "--wait"]
+        if ctx.limits.up is not None:  # no limit -- compose waits (DM-309)
+            argv += ["--wait-timeout", str(ctx.limits.up)]
         if services:  # an entry with jobs names what comes up (DM-22)
             argv.append("--no-deps")
-        out(ctx, self.compose.argv(*argv, operands=services), timeout=UP_WAIT_S + 60)
+        # compose ends the wait itself, at --wait-timeout
+        out(ctx, self.compose.argv(*argv, operands=services), timeout=None)
 
     def _with_jobs(
         self, ctx: StepContext, jobs: frozenset[str], only: Sequence[str] | None = None
@@ -418,7 +418,7 @@ class Up(Step):
             out(
                 ctx,
                 self.compose.argv("run", "--rm", "--no-deps", operands=(job,)),
-                timeout=JOB_TIMEOUT_S,
+                timeout=ctx.limits.up,
             )
             record.parent.mkdir(parents=True, exist_ok=True)
             atomic_write(record, hashes[job] + "\n", 0o644)

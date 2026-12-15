@@ -48,13 +48,17 @@ MACHINE = "pridem-machine"
 """The machine installing a release of itself (``self-update``, DM-163)."""
 VERDICT = "pridem-verdict"
 """The stack of a journal line about the verdict itself (its build)."""
+KEYS = "pridem-keys"
+"""``key-check``: the keys of the box looked at (DM-309)."""
+LOGS = "pridem-logs"
+"""``logs-find``, ``logs-tail``: the logs of the box read (DM-309)."""
 
 MACHINE_STACKS: frozenset[str] = frozenset(
     {
         HOST, PASSPORT, HOST_POLICY, NETWORK, TIMERS, SOURCES, DEPENDENCIES,
         ROLLBACK, POINTS, SERVICES, PRODUCT, SEAMS, EDGE, FRONTEND, FINALIZE,
         DESTROY, STOPPED, BOX, BACKUP, SEED, IDENTITY, AGENT, MACHINE,
-        VERDICT,
+        VERDICT, KEYS, LOGS,
     }
 )  # fmt: skip
 

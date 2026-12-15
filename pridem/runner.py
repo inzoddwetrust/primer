@@ -4,7 +4,9 @@ Every command goes through a ``Runner``. There is no quiet mode: the caller
 names the exit codes it expects, and any other code raises ``CommandFailed``;
 the caller must pass ``on_line``, which receives every output line as it
 arrives; the caller must pass ``timeout``, after which the whole process group
-is stopped and ``CommandTimedOut`` is raised.
+is stopped and ``CommandTimedOut`` is raised -- or ``None``: no limit, the
+command runs until it ends or a signal stops it (DM-309: a limit of a run is a
+field of the passport, ``policies.limits``, and without it there is none).
 
 ``SubprocessRunner`` runs real processes, each the leader of its own session and
 process group, under ``setpriv --pdeathsig KILL``: when ``pridem`` dies the
@@ -42,6 +44,7 @@ cannot carry the output into a reason, and a reason lives in the verdict.
 
 import codecs
 import errno
+import math
 import os
 import pwd
 import re
@@ -180,7 +183,9 @@ class CommandFailed(RunnerError):
 class CommandTimedOut(RunnerError):
     """The command did not finish in time; its process group was stopped."""
 
-    def __init__(self, argv: tuple[str, ...], timeout: float, tail: Tail) -> None:
+    def __init__(
+        self, argv: tuple[str, ...], timeout: float | None, tail: Tail
+    ) -> None:
         self.argv = argv
         self.timeout = timeout
         self.tail = tail
@@ -203,7 +208,7 @@ class Runner(Protocol):
         argv: Sequence[str],
         *,
         expect: tuple[int, ...] = (0,),
-        timeout: float,
+        timeout: float | None,
         cwd: Path | None = None,
         env: Mapping[str, str] | None = None,
         on_line: OnLine,
@@ -251,7 +256,7 @@ def _program(argv0: str, cwd: Path | None, env: Mapping[str, str] | None) -> str
 
 
 def _validate(
-    argv: Sequence[str], expect: tuple[int, ...], timeout: float
+    argv: Sequence[str], expect: tuple[int, ...], timeout: float | None
 ) -> tuple[str, ...]:
     if isinstance(argv, str):
         raise TypeError("argv must be a sequence of strings, not a string")
@@ -259,7 +264,7 @@ def _validate(
         raise ValueError("argv must not be empty")
     if not expect:
         raise ValueError("expect must name at least one exit code")
-    if timeout <= 0:
+    if timeout is not None and timeout <= 0:
         raise ValueError(f"timeout must be positive, got {timeout}")
     return tuple(argv)
 
@@ -325,14 +330,14 @@ class SubprocessRunner:
         argv: Sequence[str],
         *,
         expect: tuple[int, ...] = (0,),
-        timeout: float,
+        timeout: float | None,
         cwd: Path | None = None,
         env: Mapping[str, str] | None = None,
         on_line: OnLine,
     ) -> Result:
         """Run ``argv``; return its result or raise a ``RunnerError``."""
         command = _validate(argv, expect, timeout)
-        deadline = time.monotonic() + timeout
+        deadline = math.inf if timeout is None else time.monotonic() + timeout
         tail: deque[tuple[Stream, str]] = deque(maxlen=TAIL_LINES)
 
         def emit(stream: Stream, line: str, continued: bool) -> None:
@@ -591,7 +596,7 @@ class FakeRunner:
         argv: Sequence[str],
         *,
         expect: tuple[int, ...] = (0,),
-        timeout: float,
+        timeout: float | None,
         cwd: Path | None = None,
         env: Mapping[str, str] | None = None,
         on_line: OnLine,

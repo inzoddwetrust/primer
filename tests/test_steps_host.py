@@ -24,7 +24,6 @@ from pridem.runner import FakeCall, FakeRunner, Stream
 from pridem.steps.base import Step
 from pridem.steps.compose import EGRESS_NETWORK, NETWORK
 from pridem.steps.host import (
-    APT_LOCK_TIMEOUT_S,
     APT_SERVICES,
     APT_TIMERS,
     ECHO_SERVICES,
@@ -219,9 +218,12 @@ def test_probe_DM_12_second_run_calls_no_act(tmp_path: Path) -> None:
 
     Changed by DM-190, on the dispatcher's word 25.11: provision_host reads
     ``dpkg --audit`` (E12) -- its call is in the scenario, with an empty
-    answer, in check and in verify; what the probe asserts is as it was."""
+    answer, in check and in verify; what the probe asserts is as it was.
+
+    Changed by DM-309 (the owner's word 14.12): no ``min_free_gib`` -- by
+    default a run stops only when no byte is free."""
     root = ready(tmp_path)
-    main, final = host_steps(root, min_free_gib=0)
+    main, final = host_steps(root)
     outcome = run(main, ready_calls(), final)
     assert outcome.code is ExitCode.OK, outcome.steps
     assert [r.status for r in outcome.steps] == ["ok"] * 6
@@ -229,15 +231,17 @@ def test_probe_DM_12_second_run_calls_no_act(tmp_path: Path) -> None:
     missing = ready_calls()
     absent = FakeCall(internal(NETWORK).argv, code=1)
     missing[-4:] = [absent, internal(EGRESS_NETWORK), create(NETWORK), *missing[-2:]]
-    main, final = host_steps(root, min_free_gib=0)
+    main, final = host_steps(root)
     assert run(main, missing, final).code is ExitCode.OK
 
 
 def test_probe_DM_12_dns_mismatch_is_red_before_any_act(tmp_path: Path) -> None:
+    """Changed by DM-309 (the owner's word 14.12): no ``min_free_gib`` -- by default
+    a run stops only when no byte is free."""
     root = box(tmp_path)
     wrong = preflight_calls({"app.example.org": "198.51.100.9"})
     outcome = run(
-        [Preflight(root, domains=["app.example.org"], min_free_gib=0), _NeverActs()],
+        [Preflight(root, domains=["app.example.org"]), _NeverActs()],
         wrong,
     )
     assert outcome.code is ExitCode.FAILED
@@ -250,7 +254,7 @@ def test_probe_DM_12_dns_mismatch_is_red_before_any_act(tmp_path: Path) -> None:
     # the pair: the domain points here -- the plan goes on
     right = preflight_calls({"app.example.org": IP})
     outcome = run(
-        [Preflight(root, domains=["app.example.org"], min_free_gib=0), _NeverActs()],
+        [Preflight(root, domains=["app.example.org"]), _NeverActs()],
         right,
     )
     assert [r.status for r in outcome.steps] == ["ok", "ok"]
@@ -264,7 +268,10 @@ def test_echo_services_that_disagree_leave_the_public_ip_unknown(
 
     Changed by DM-92 (R2-E10, the gate): disagreeing services were red
     (``preflight:public-ip-unknown``); an echo service is no reason to stop an
-    install, the DNS precheck is a precheck."""
+    install, the DNS precheck is a precheck.
+
+    Changed by DM-309 (the owner's word 14.12): no ``min_free_gib`` -- by
+    default a run stops only when no byte is free."""
     root = box(tmp_path)
     calls = preflight_calls()
     calls += [
@@ -279,7 +286,7 @@ def test_echo_services_that_disagree_leave_the_public_ip_unknown(
         ),
         call("getent", "ahostsv4", "a.example.org", lines=(f"{IP}   STREAM a",)),
     ]
-    outcome = run([Preflight(root, domains=["a.example.org"], min_free_gib=0)], calls)
+    outcome = run([Preflight(root, domains=["a.example.org"])], calls)
     [record] = outcome.steps
     assert record.status == "ok"
     assert record.verify["public_ip"] == "unknown"
@@ -292,7 +299,10 @@ def test_echo_services_that_disagree_leave_the_public_ip_unknown(
 def test_an_echo_service_out_of_reach_is_no_answer(tmp_path: Path, code: int) -> None:
     """The first echo service is out of reach (``curl`` 6, 7, 28: no host, no
     connection, timed out): the second's answer is the public IP and the DNS
-    is judged by it. The pair: none answers -- ``unknown``, ``preflight`` green."""
+    is judged by it. The pair: none answers -- ``unknown``, ``preflight`` green.
+
+    Changed by DM-309 (the owner's word 14.12): no ``min_free_gib`` -- by
+    default a run stops only when no byte is free."""
     root = box(tmp_path)
     calls = preflight_calls()
     calls += [
@@ -300,7 +310,7 @@ def test_an_echo_service_out_of_reach_is_no_answer(tmp_path: Path, code: int) ->
         call("curl", "-fsS", "--max-time", "10", ECHO_SERVICES[1], lines=(IP,)),
         call("getent", "ahostsv4", "a.example.org", lines=("198.51.100.9   STREAM a",)),
     ]
-    outcome = run([Preflight(root, domains=["a.example.org"], min_free_gib=0)], calls)
+    outcome = run([Preflight(root, domains=["a.example.org"])], calls)
     reason = outcome.steps[0].reason
     assert reason is not None and reason.code == "preflight:dns-mismatch"
     root = box(tmp_path / "none")
@@ -310,20 +320,25 @@ def test_an_echo_service_out_of_reach_is_no_answer(tmp_path: Path, code: int) ->
         for url in ECHO_SERVICES
     ]
     calls += [call("getent", "ahostsv4", "a.example.org", lines=(f"{IP}   STREAM a",))]
-    outcome = run([Preflight(root, domains=["a.example.org"], min_free_gib=0)], calls)
+    outcome = run([Preflight(root, domains=["a.example.org"])], calls)
     [record] = outcome.steps
     assert (record.status, record.verify["public_ip"]) == ("ok", "unknown")
 
 
 def test_probe_DM_12_disk_below_threshold_is_red(tmp_path: Path) -> None:
+    """A threshold above what is free: red ``disk-low``, in bytes. The pair:
+    the default -- no threshold of the passport -- is green.
+
+    Changed by DM-309 (the owner's word 14.12): the threshold is
+    ``policies.host.disk_min_free`` in bytes; with none the run stops only
+    when nothing is free -- no 5 GiB of the machine."""
     root = box(tmp_path)
-    outcome = run(
-        [Preflight(root, min_free_gib=10**9)], [call("id", "-u", lines=("0",))]
-    )
+    outcome = run([Preflight(root, min_free=2**60)], [call("id", "-u", lines=("0",))])
     reason = outcome.steps[0].reason
     assert reason is not None and reason.code == "preflight:disk-low"
-    # the pair: enough disk is green
-    assert run([Preflight(root, min_free_gib=0)], preflight_calls()).code is ExitCode.OK
+    assert reason.params["needs_bytes"] == 2**60
+    # the pair: no threshold of the passport is green
+    assert run([Preflight(root)], preflight_calls()).code is ExitCode.OK
 
 
 def test_probe_DM_12_apt_always_passes_lock_timeout(
@@ -340,10 +355,14 @@ def test_probe_DM_12_apt_always_passes_lock_timeout(
 
     Changed by DM-190, on the dispatcher's word 25.11: provision_host reads
     ``dpkg --audit`` (E12) -- its call is in the scenario, with an empty
-    answer, in check and in verify; what the probe asserts is as it was."""
+    answer, in check and in verify; what the probe asserts is as it was.
+
+    Changed by DM-309 (the owner's word 14.12): with no
+    ``policies.limits.apt_lock`` apt waits for the lock with no end (``-1``,
+    apt's own word for it) -- the number 600 is gone."""
     root = box(tmp_path)
     env = apt_get_env(monkeypatch)
-    timeout = f"DPkg::Lock::Timeout={APT_LOCK_TIMEOUT_S}"
+    timeout = "DPkg::Lock::Timeout=-1"  # no limit in the passport: apt waits
     before = [dpkg(p, p != "docker.io") for p in HOST_PACKAGES]
     apt = [
         call("apt-get", "-o", timeout, "update", env=env),
@@ -504,10 +523,14 @@ def test_probe_DM_12_package_verify_reads_dpkg_not_exit_code(
 
     Changed by DM-190, on the dispatcher's word 25.11: provision_host reads
     ``dpkg --audit`` (E12) -- its call is in the scenario, with an empty
-    answer, in check and in verify; what the probe asserts is as it was."""
+    answer, in check and in verify; what the probe asserts is as it was.
+
+    Changed by DM-309 (the owner's word 14.12): with no
+    ``policies.limits.apt_lock`` apt waits for the lock with no end (``-1``,
+    apt's own word for it) -- the number 600 is gone."""
     root = box(tmp_path)
     env = apt_get_env(monkeypatch)
-    timeout = f"DPkg::Lock::Timeout={APT_LOCK_TIMEOUT_S}"
+    timeout = "DPkg::Lock::Timeout=-1"  # no limit in the passport: apt waits
     before = [dpkg(p, p != "docker.io") for p in HOST_PACKAGES]
     apt = [
         call("apt-get", "-o", timeout, "update", env=env),
@@ -615,9 +638,12 @@ def test_a_network_not_internal_after_create_is_red_in_verify(
 
 
 def test_report_dns_comes_from_the_dns_key_of_any_step(tmp_path: Path) -> None:
-    """Not the step's name: a step called otherwise with a dns fact fills report.dns."""
+    """Not the step's name: a step called otherwise with a dns fact fills report.dns.
+
+    Changed by DM-309 (the owner's word 14.12): no ``min_free_gib`` -- by
+    default a run stops only when no byte is free."""
     root = box(tmp_path)
-    step = Preflight(root, domains=["app.example.org"], min_free_gib=0)
+    step = Preflight(root, domains=["app.example.org"])
     step.name = "domain_check"
     outcome = run([step], preflight_calls({"app.example.org": IP}))
     verdict = build_verdict(
@@ -675,7 +701,10 @@ class _Fails(_NeverActs):
 
 def test_a_domain_with_an_extra_address_is_a_mismatch(tmp_path: Path) -> None:
     """FIX DM-12: the box's IP among others is not enough -- an extra A record (an
-    old box after a move) sends traffic and the ACME check elsewhere."""
+    old box after a move) sends traffic and the ACME check elsewhere.
+
+    Changed by DM-309 (the owner's word 14.12): no ``min_free_gib`` -- by
+    default a run stops only when no byte is free."""
     root = box(tmp_path)
     calls = preflight_calls()
     calls += [
@@ -691,7 +720,7 @@ def test_a_domain_with_an_extra_address_is_a_mismatch(tmp_path: Path) -> None:
             lines=(f"{IP}   STREAM app.example.org", f"{old}   STREAM app.example.org"),
         )
     )
-    outcome = run([Preflight(root, domains=["app.example.org"], min_free_gib=0)], calls)
+    outcome = run([Preflight(root, domains=["app.example.org"])], calls)
     step = outcome.steps[0]
     assert step.reason is not None and step.reason.code == "preflight:dns-mismatch"
     assert step.verify["dns"] == [
@@ -699,7 +728,7 @@ def test_a_domain_with_an_extra_address_is_a_mismatch(tmp_path: Path) -> None:
     ]
     # the pair: one record, on the box -- green
     one = preflight_calls({"app.example.org": IP})
-    outcome = run([Preflight(root, domains=["app.example.org"], min_free_gib=0)], one)
+    outcome = run([Preflight(root, domains=["app.example.org"])], one)
     assert outcome.code is ExitCode.OK
 
 
@@ -891,7 +920,10 @@ def state(unit: str, printed: str) -> FakeCall:
 )
 def test_a_service_at_work_is_waited_for(tmp_path: Path, printed: str) -> None:
     """``apt-daily.service`` is ``activating`` all the while the oneshot runs:
-    it is waited for like an active one, then the host is quiet."""
+    it is waited for like an active one, then the host is quiet.
+
+    Changed by DM-309 (the owner's word 14.12): no ``timeout_s`` -- the wait has no
+    end of the machine's (``policies.limits.host_quiet``)."""
     root = box(tmp_path)
     quiet_timers = [active(u, False) for u in APT_TIMERS]
     check = [
@@ -907,9 +939,7 @@ def test_a_service_at_work_is_waited_for(tmp_path: Path, printed: str) -> None:
     act += [active(u, False) for u in APT_SERVICES]  # the second look: done
     verify = [active(u, False) for u in APT_SERVICES]
     sleeps: list[float] = []
-    step = WaitHostQuiet(
-        root, timeout_s=100, poll_s=5, clock=lambda: 0.0, sleep=sleeps.append
-    )
+    step = WaitHostQuiet(root, poll_s=5, clock=lambda: 0.0, sleep=sleeps.append)
     outcome = run([step], [*check, *act, *verify])
     assert outcome.code is ExitCode.OK, outcome.steps
     assert sleeps == [5]

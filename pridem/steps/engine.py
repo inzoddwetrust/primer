@@ -19,8 +19,6 @@ from pathlib import Path
 
 SOCKET = Path("var/run/docker.sock")
 """The daemon's socket, under the root of the file system."""
-TIMEOUT_S = 120.0
-"""For the connection and for each read: the daemon walks its disk usage."""
 ANSWER_LIMIT = 64 * 1024**2
 """The most bytes of an answer that are read."""
 _DF = "/system/df"
@@ -42,7 +40,7 @@ class CacheRecord:
 class _UnixConnection(http.client.HTTPConnection):
     """HTTP over a unix socket; the host is a name for the header alone."""
 
-    def __init__(self, path: Path, timeout: float) -> None:
+    def __init__(self, path: Path, timeout: float | None) -> None:
         super().__init__("localhost", timeout=timeout)
         self._path = path
 
@@ -57,7 +55,7 @@ class _UnixConnection(http.client.HTTPConnection):
         self.sock = sock
 
 
-def _get(path: Path, target: str, timeout: float) -> bytes:
+def _get(path: Path, target: str, timeout: float | None) -> bytes:
     connection = _UnixConnection(path, timeout)
     try:
         connection.request("GET", target)
@@ -74,7 +72,7 @@ def _get(path: Path, target: str, timeout: float) -> bytes:
     return body
 
 
-def build_cache(root: Path, *, timeout: float = TIMEOUT_S) -> list[CacheRecord]:
+def build_cache(root: Path, *, timeout: float | None = None) -> list[CacheRecord]:
     """The records of the build cache, by ``GET /system/df`` of the daemon
     whose socket is under ``root``. A daemon nobody can reach is an
     ``OSError``; an answer that is not the records -- another status, not

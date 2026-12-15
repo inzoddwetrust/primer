@@ -39,9 +39,11 @@ application than that (DM-81).
 What is read has a bound (DM-81): a line of a command's output longer than
 the runner's ``LINE_LIMIT`` comes in pieces and is joined back (``continued``),
 up to ``LINE_LIMIT_JOINED`` -- a log line over it is ``log-too-long``, never
-parsed; ``GET`` reads at most ``BODY_LIMIT`` bytes within ``HTTP_DEADLINE_S``
--- a ``/health`` over it is ``health-too-big``, a body still coming at the
-deadline is nothing answered.
+parsed; ``GET`` reads at most ``BODY_LIMIT`` bytes -- a ``/health`` over it
+is ``health-too-big``. How long a ``GET`` or a command may take is the run's
+limit, ``policies.limits.http`` and ``command`` (DM-309, the owner's word
+14.12): a body still coming at that deadline is nothing answered; with no
+limit the read waits for the body.
 
 The step that calls it (``up``, DM-18) turns a non-empty list into its own
 code, ``up:conformance``, with ``problems_param`` as its parameter.
@@ -52,6 +54,7 @@ checks must catch into a conforming observation and exits 1 if one is missed.
 
 import http.client
 import json
+import math
 import re
 import sys
 import time
@@ -81,10 +84,6 @@ HEALTH_OPTIONAL = "details"
 LOG_FIELDS = ("ts", "level", "service", "release", "request_id", "event", "msg")
 LOG_OPTIONAL = "ctx"
 LOG_TAIL = 50
-HTTP_TIMEOUT_S = 5.0
-HTTP_DEADLINE_S = 15.0
-"""The whole of one ``GET``, its body included: a body sent byte by byte
-inside each socket timeout ends here."""
 BODY_LIMIT = 65536
 """The most of ``/health`` and ``/ready`` read: eleven fields and ``details``
 of at most ``FREE_LIMIT`` fit many times over."""
@@ -92,7 +91,6 @@ LINE_LIMIT_JOINED = 1024 * 1024
 """The longest line of a command's output joined back from its pieces."""
 VALUE_LIMIT = 64
 LIST_LIMIT = 8
-COMMAND_TIMEOUT_S = 120
 NETWORK = "pridem"
 _SIZE = re.compile(r"(\d+)([kKmMgG]?)")
 _MULTIPLE = {"": 1, "k": 1024, "m": 1024**2, "g": 1024**3}
@@ -468,7 +466,7 @@ def _read(ctx: StepContext, argv: list[str]) -> tuple[list[str], frozenset[int]]
             lines.append(line)
         joining = cut
 
-    ctx.runner.run(argv, timeout=COMMAND_TIMEOUT_S, on_line=keep)
+    ctx.runner.run(argv, timeout=ctx.limits.command, on_line=keep)
     return lines, frozenset(long)
 
 
@@ -478,14 +476,16 @@ def http_get(
     path: str,
     *,
     limit: int,
-    deadline_s: float = HTTP_DEADLINE_S,
+    deadline_s: float | None = None,
     clock: Callable[[], float] = time.monotonic,
 ) -> tuple[int, bytes] | None:
     """``GET`` of the app at ``address``; ``None`` -- nothing answered, or the
-    body still coming at ``deadline_s``. A body over ``limit`` bytes is
-    ``BodyTooBig``: at most ``limit + 1`` bytes are read."""
-    connection = http.client.HTTPConnection(address, port, timeout=HTTP_TIMEOUT_S)
-    end = clock() + deadline_s
+    body still coming at ``deadline_s`` -- the whole ``GET`` and each wait
+    of its socket, ``policies.limits.http``; ``None`` -- none (DM-309). A
+    body over ``limit`` bytes is ``BodyTooBig``: at most ``limit + 1`` bytes
+    are read."""
+    connection = http.client.HTTPConnection(address, port, timeout=deadline_s)
+    end = math.inf if deadline_s is None else clock() + deadline_s
     try:
         connection.request("GET", path)
         response = connection.getresponse()
@@ -565,12 +565,18 @@ def observe(
     too_big = False
     if address is not None:
         try:
-            got = http_get(address, app.port, app.health, limit=BODY_LIMIT)
+            got = http_get(
+                address, app.port, app.health, limit=BODY_LIMIT,
+                deadline_s=ctx.limits.http,
+            )  # fmt: skip
             health = None if got is None else got[1]
         except BodyTooBig:
             too_big = True
         try:
-            answered = http_get(address, app.port, app.ready, limit=BODY_LIMIT)
+            answered = http_get(
+                address, app.port, app.ready, limit=BODY_LIMIT,
+                deadline_s=ctx.limits.http,
+            )  # fmt: skip
             ready = None if answered is None else answered[0]
         except BodyTooBig as error:
             ready = error.status  # /ready is its status; the body is not read

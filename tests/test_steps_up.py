@@ -94,7 +94,7 @@ class Recording(FakeRunner):
         argv: Sequence[str],
         *,
         expect: tuple[int, ...] = (0,),
-        timeout: float,
+        timeout: float | None,
         cwd: Path | None = None,
         env: Mapping[str, str] | None = None,
         on_line: OnLine,
@@ -160,7 +160,10 @@ def test_probe_DM_18_no_down_in_step(tmp_path: Path, app: LiveApp) -> None:
     as they were.
 
     Changed by DM-182, on the dispatcher's word 24.11: the compose check reads the
-    executable form -- its calls are in the scenario."""
+    executable form -- its calls are in the scenario.
+
+    Changed by DM-309 (the owner's word 14.12): no ``--wait-timeout 300`` after ``up
+    -d`` -- the pair reads ``up -d`` where it stands now."""
     cs = compose(tmp_path, app.port)
     parts = {
         "release": cs.release,
@@ -201,7 +204,7 @@ def test_probe_DM_18_no_down_in_step(tmp_path: Path, app: LiveApp) -> None:
     forbidden = {"down", "rm", "--remove-orphans", "kill", "stop"}
     assert not [argv for argv in runner.argvs if forbidden & set(argv)]
     # the pair: the stack was brought up, by up -d
-    assert any(argv[-6:-4] == ("up", "-d") for argv in runner.argvs)
+    assert any(argv[-4:-2] == ("up", "-d") for argv in runner.argvs)
 
 
 def test_probe_DM_18_every_created_object_has_labels(tmp_path: Path) -> None:
@@ -308,16 +311,18 @@ def test_up_acts_when_a_service_is_not_on_its_configuration(
     configuration ``config --hash`` gives now -- another mount of a package
     (apply: runtime), another environment, or none running: ``up`` acts. The
     pair -- every service on its hash -- is
-    ``test_up_with_the_same_image_and_a_clean_app_needs_no_act``."""
+    ``test_up_with_the_same_image_and_a_clean_app_needs_no_act``.
+
+    Changed by DM-309 (the owner's word 14.12): no ``--wait-timeout``
+    without ``policies.limits.up``."""
     cs = compose(tmp_path, app.port)
     script = [*_same_image_check(cs, running), *first_up(tmp_path, app.port)[2:]]
     runner = Recording(*script)
     with runner:
         outcome, _ = run([up(tmp_path, app.port)], runner)
     assert outcome.code is ExitCode.OK, outcome.steps
-    assert tuple(
-        cs.argv("up", "-d", "--no-build", "--wait", "--wait-timeout", "300")
-    ) in (runner.argvs)
+    # DM-309: no --wait-timeout without policies.limits.up
+    assert tuple(cs.argv("up", "-d", "--no-build", "--wait")) in (runner.argvs)
 
 
 def test_up_verify_is_red_when_a_service_stays_on_an_old_configuration(

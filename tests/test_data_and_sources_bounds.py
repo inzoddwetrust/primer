@@ -50,7 +50,6 @@ from pridem.runner import FakeCall, FakeRunner, Stream, SubprocessRunner
 from pridem.state import Box, BoxState
 from pridem.steps.base import CheckResult, StepContext, StepFailed
 from pridem.steps.compose import ComposeStack, override_text
-from pridem.steps.finalize import FinalCheck
 from pridem.steps.gc import _copies_gone
 from pridem.steps.git import git_env, repo
 from pridem.steps.keys import DeployKey
@@ -340,7 +339,8 @@ def test_a_new_passport_on_the_same_releases_is_written(tmp_path: Path) -> None:
     """The releases are the same, the passport is new: ``finalize`` writes
     ``state.json`` and ``verify`` reads the version back: an older version is
     acted on. Changed by DM-241: the ops commit is gone with the ops
-    repository; the version is the one part."""
+    repository; the version is the one part. Changed by DM-309 (the owner's
+    word 14.12): no final check before ``finalize``."""
     box = Box(tmp_path / "pridem")
     step, _ = finalize(tmp_path, box)
     passport = step.fetched.passport
@@ -348,9 +348,7 @@ def test_a_new_passport_on_the_same_releases_is_written(tmp_path: Path) -> None:
     journal = Journal()
     green = ScriptedStep("up", 12, journal, fact={"up": "ok"})
     with box.lock("t"):
-        assert plan(tail(green, FinalCheck(), step), "install")[0].run().code is (
-            ExitCode.OK
-        )
+        assert plan(tail(green, step), "install")[0].run().code is (ExitCode.OK)
         written = box.read_state()
         assert written is not None
         ctx = context(FakeRunner())
@@ -417,6 +415,9 @@ def body() -> Iterator[tuple[int, list[bytes]]]:
 def test_get_reads_within_its_bound_and_its_deadline(
     body: tuple[int, list[bytes]],
 ) -> None:
+    """Changed by DM-309 (the owner's word 14.12): the deadline is the passport's
+    ``policies.limits.http`` -- given here; with none the read waits for the
+    body."""
     port, sent = body
     sent[0] = b"x" * BODY_LIMIT
     assert http_get("127.0.0.1", port, "/", limit=BODY_LIMIT) == (200, sent[0])
@@ -427,7 +428,12 @@ def test_get_reads_within_its_bound_and_its_deadline(
     # a body still coming at the deadline is nothing answered
     ticks = count(step=100)
     late = http_get(
-        "127.0.0.1", port, "/", limit=BODY_LIMIT, clock=lambda: float(next(ticks))
+        "127.0.0.1",
+        port,
+        "/",
+        limit=BODY_LIMIT,
+        deadline_s=15,
+        clock=lambda: float(next(ticks)),
     )
     assert late is None
     assert check_health(None, migrate=False, stack_name="b", too_big=True) == [
@@ -488,35 +494,27 @@ def _ssh_failed(root: Path, line: str) -> FakeCall:
     )
 
 
-def _key_step(root: Path, *ticks: float) -> DeployKey:
-    clock = iter(ticks)
-    return DeployKey(
-        ADDRESS, root, wait_s=100, clock=lambda: next(clock), sleep=lambda _: None
-    )
-
-
 def test_ssh_that_reaches_nothing_is_unreachable_at_once(tmp_path: Path) -> None:
     """``ls-remote`` is 128 whether the server refused the key or ssh never
     reached it; ssh's own line says which. Not reached -- ``unreachable`` at
-    once, in ``check`` and on any poll of the wait, never 30 minutes and a
-    false ``no-access``. The pair: the server's refusal is waited for."""
+    once, never a false ``no-access``. The pair: the server's refusal is
+    ``no-access``.
+
+    Changed by DM-309 (the owner's word 14.12): no wait for the key -- the
+    refusal is ``no-access`` at once, on the one look of ``check``."""
     _key_in_place(tmp_path)
     lost = "ssh: connect to host github.com port 22: Connection refused"
     refused = _ssh_failed(tmp_path, "git@github.com: Permission denied (publickey).")
     calls = [lsremote(tmp_path, 0), lsremote(tmp_path, 0)]  # act, verify
-    outcome, _ = run_key(tmp_path, _key_step(tmp_path, 0.0, 1.0), calls)
+    outcome, _ = run_key(tmp_path, DeployKey(ADDRESS, tmp_path), calls)
     assert outcome.code is ExitCode.OK  # files drawn, key works
-    for script in (
-        [_ssh_failed(tmp_path, lost)],  # check
-        [refused, refused, _ssh_failed(tmp_path, lost)],  # a poll of the wait
-    ):
-        step = _key_step(tmp_path, 0.0, 1.0, 2.0, 3.0)
-        outcome, _ = run_key(tmp_path, step, script)
-        reason = outcome.steps[0].reason
-        assert reason is not None and reason.code == "deploy_key:unreachable"
-        assert reason.params == {"repo": ADDRESS}
-    step = _key_step(tmp_path, 0.0, 101.0)
-    outcome, _ = run_key(tmp_path, step, [refused, refused, refused])
+    outcome, _ = run_key(
+        tmp_path, DeployKey(ADDRESS, tmp_path), [_ssh_failed(tmp_path, lost)]
+    )
+    reason = outcome.steps[0].reason
+    assert reason is not None and reason.code == "deploy_key:unreachable"
+    assert reason.params == {"repo": ADDRESS}
+    outcome, _ = run_key(tmp_path, DeployKey(ADDRESS, tmp_path), [refused])
     reason = outcome.steps[0].reason
     assert reason is not None and reason.code == "deploy_key:no-access"
 

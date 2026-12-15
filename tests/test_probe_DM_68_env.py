@@ -23,7 +23,7 @@ from pridem.stacks.env import parse_env
 from pridem.state import Box
 from pridem.steps.base import StepFailed
 from pridem.steps.compose import ComposeStack, write_override
-from pridem.steps.finalize import FinalCheck, Finalize, current_link
+from pridem.steps.finalize import Finalize, current_link
 
 COMMIT = "c" * 40
 
@@ -31,7 +31,10 @@ COMMIT = "c" * 40
 def _deploy(tmp: Path, value: str, *, red: bool) -> tuple[ExitCode, ComposeStack]:
     """A deploy of ``aivis`` at ``COMMIT`` with ``PLAIN`` of the passport at
     ``value``; ``red``: the step after ``render_env`` (``tests``, before the
-    point of no return) is red. The running release's compose comes back."""
+    point of no return) is red. The running release's compose comes back.
+
+    Changed by DM-309 (the owner's word 14.12): no final check before
+    ``finalize`` -- nothing reads the steps back after their ``verify``."""
     root, fetched = box(tmp, passport_data(params={"aivis": {"PLAIN": value}}))
     made = product(tmp, {"PLAIN": {"source": "param"}})
     release = root / "opt" / "aivis" / "releases" / COMMIT
@@ -58,7 +61,7 @@ def _deploy(tmp: Path, value: str, *, red: bool) -> tuple[ExitCode, ComposeStack
     )
     stacks = [
         StackSteps("aivis", [render(made, root, fetched), gate]),
-        StackSteps("pridem-finalize", [FinalCheck(), finalize], root=True),
+        StackSteps("pridem-finalize", [finalize], root=True),
     ]
     with pridem.lock("probe"):
         outcome = plan(stacks, "install")[0].run()

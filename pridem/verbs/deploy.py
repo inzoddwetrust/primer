@@ -53,7 +53,7 @@ from pridem.steps.git import repo
 from pridem.steps.history import previous_releases
 from pridem.steps.passport import Ask
 from pridem.steps.rollback import ROLLBACK_CHECK
-from pridem.steps.sources import COMMIT, Hold
+from pridem.steps.sources import Hold
 from pridem.verbs.asker import terminal_asker
 from pridem.verbs.base import Context, Destructive, OptionKind, Refused, Verb
 from pridem.verbs.plans import (
@@ -220,19 +220,18 @@ def _component(
     running = _current(ctx, product)
     if running is None:
         raise Refused("update-not-installed", {"name": name, "product": product})
-    commit = running if COMMIT.fullmatch(running) else None
     if name == "brand":
         if version:
             raise Refused("update-brand-version")
         if not passport.packages:
             raise Refused("update-brand-none")
-        return Hold(commit=commit, services=True), {}
+        return Hold(release=running, services=True), {}
     if passport.server.role != "test":
         raise Refused(
             "update-service-role",
             {"name": name, "role": passport.server.role, "product": product},
         )
-    return Hold(commit=commit, packages=True, services=True), {name: version}
+    return Hold(release=running, packages=True, services=True), {name: version}
 
 
 def _plan_verb(name: str, mode: PlanMode) -> Callable[[Strict, Context], int]:

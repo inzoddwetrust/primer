@@ -56,7 +56,7 @@ mode = sys.argv[2] if len(sys.argv) > 2 else "install"
 stack = repo(address).name  # the stack is the repository's, as the machine names it
 _, steps = source_steps(root, stack=stack, address=address, ref="main", tag=False)
 box, secrets = Box(Path("/opt/pridem")), Secrets(())
-key_step = DeployKey(address, root, wait_s=30)
+key_step = DeployKey(address, root)  # DM-309: no wait -- no-access at once
 with box.lock("tier3-sources"):
     started = datetime.now(UTC).replace(microsecond=0)
     outcome = Plan(
@@ -134,7 +134,10 @@ def test_probe_DM_10_blank_is_fetched_by_ref_over_ssh() -> None:
     """Changed by DM-70 (by the dispatcher's word): the stack is the name of the
     repository, as the machine takes it (``verbs/plans.py``); the blank is
     ``name: primer-blank`` (contract 3 rule 32, DM-70). The probe names no stack
-    by hand any more, so the next rename does not touch it."""
+    by hand any more, so the next rename does not touch it.
+
+    Changed by DM-309 (the owner's word 14.12): the key step waits for nothing --
+    its script gives it no wait."""
     source = Path(os.environ["PRIMER_DEPLOY_KEY_FILE"])
     assert source.stat().st_size > 0, "the CI secret PRIMER_BLANK_DEPLOY_KEY is empty"
     keys = Path("/") / KEYS
@@ -143,8 +146,9 @@ def test_probe_DM_10_blank_is_fetched_by_ref_over_ssh() -> None:
     shutil.copyfile(source, key)
     key.chmod(0o600)
     # FIX DM-10: a key without access made the ceremony wait KEY_WAIT_S (1800 s)
-    # past the probe's timeout and the reason was lost; the probe now waits 30 s
-    # and first proves the secret is a private key ssh can read
+    # past the probe's timeout and the reason was lost; the probe first proves
+    # the secret is a private key ssh can read (DM-309: no wait at all now --
+    # a key without access is no-access at once)
     code, public = _run(["ssh-keygen", "-y", "-f", str(key)], expect=(0, 255))
     assert code == 0, f"the secret is not a private key ssh reads: {public}"
     verdict, lines = _plan()

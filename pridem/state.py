@@ -81,7 +81,6 @@ from pridem.events import (
     Event,
     Incomplete,
     Json,
-    KeyAttempt,
     KeyNeeded,
     LogLine,
     Notice,
@@ -136,13 +135,7 @@ class RunFinished:
 
 
 JournalEvent = (
-    StepStarted
-    | StepFinished
-    | LogLine
-    | KeyNeeded
-    | RecipientNeeded
-    | SecretsUnread
-    | KeyAttempt
+    StepStarted | StepFinished | LogLine | KeyNeeded | RecipientNeeded | SecretsUnread
 )
 
 
@@ -158,6 +151,11 @@ class LockHolder(Strict):
     command: CommandId | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    pid: Annotated[int, Field(ge=1)] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    """The process of the command (DM-309): ``stop-run`` signals it; absent --
+    a machine before it holds the lock."""
 
 
 class BoxBusy(Exception):
@@ -369,7 +367,8 @@ class LogLineLine(Strict):
 
 
 ANSWER_LINES = 5
-"""The most lines of a refusal a ``key_attempt`` keeps: the last ones."""
+"""The most lines of a refusal a look at a key keeps: the last ones."""
+
 ANSWER_LINE = 300
 """The longest line of it, in characters: a longer one is cut."""
 
@@ -381,13 +380,17 @@ class KeyNeededNotice(Strict):
     page: str | None = Field(default=None, exclude_if=_absent)  # not a GitHub address
     write: bool
     why: str | None = Field(default=None, exclude_if=_absent)
-    wait_s: float
-    again: bool
+    wait_s: float | None = Field(default=None, exclude_if=_absent)
+    """How long the run waited for the key: a journal of a machine before
+    DM-309 says it -- this one waits for no key and writes neither."""
+    again: bool | None = Field(default=None, exclude_if=_absent)
 
 
 class KeyAttemptNotice(Strict):
     """One look of a wait for a key (DM-247): what came back, how long to the
-    next look, what is left -- the time is the line's ``at``."""
+    next look, what is left -- the time is the line's ``at``. Read in a
+    journal of a machine before DM-309 (its lines still go to the Panel);
+    this one waits for no key and writes none."""
 
     kind: Literal["key_attempt"]
     repo: Text
@@ -405,7 +408,9 @@ class KeyAttemptNotice(Strict):
 class RecipientNeededNotice(Strict):
     kind: Literal["recipient_needed"]
     key: Text
-    wait_s: float
+    wait_s: float | None = Field(default=None, exclude_if=_absent)
+    """A journal of a machine before DM-309 says it; this one waits for no
+    passport and writes none."""
 
 
 class SecretsUnreadNotice(Strict):
@@ -542,27 +547,8 @@ def _event_line(event: JournalEvent, secrets: Secrets) -> dict[str, Json]:
                         "page": event.page,
                         "write": event.write,
                         "why": event.why,
-                        "wait_s": event.wait_s,
-                        "again": event.again,
                     }
                 )
-            ),
-        }
-    elif isinstance(event, KeyAttempt):
-        raw = {
-            "event": "notice",
-            "notice": secrets.value(
-                {
-                    "kind": "key_attempt",
-                    "repo": event.repo,
-                    "attempt": event.attempt,
-                    "result": event.result,
-                    "answer": list[Json](event.answer),
-                    "row": event.row,
-                    "steady": event.steady,
-                    "next_s": event.next_s,
-                    "left_s": event.left_s,
-                }
             ),
         }
     elif isinstance(event, SecretsUnread):
@@ -582,7 +568,6 @@ def _event_line(event: JournalEvent, secrets: Secrets) -> dict[str, Json]:
                     {
                         "kind": "recipient_needed",
                         "key": event.key,
-                        "wait_s": event.wait_s,
                     }
                 )
             ),
@@ -620,17 +605,6 @@ def _event(
         found = line.notice
         if isinstance(found, SecretsUnreadNotice):
             return SecretsUnread(found.stack, found.why)
-        if isinstance(found, KeyAttemptNotice):
-            return KeyAttempt(
-                found.repo,
-                found.attempt,
-                found.result,
-                tuple(found.answer),
-                found.row,
-                found.steady,
-                found.next_s,
-                found.left_s,
-            )
         if isinstance(found, KeyNeededNotice):
             return KeyNeeded(
                 found.repo,
@@ -638,10 +612,10 @@ def _event(
                 found.page,
                 found.write,
                 found.why,
-                found.wait_s,
-                found.again,
             )
-        return RecipientNeeded(found.key, found.wait_s)
+        if isinstance(found, KeyAttemptNotice):  # read_journal passes them by
+            raise ValueError("a key_attempt is no event of this machine")
+        return RecipientNeeded(found.key)
     if isinstance(line, StepStartedLine):
         return StepStarted(
             line.phase,
@@ -859,6 +833,8 @@ def read_journal(path: Path) -> Journal:
             break
         if isinstance(line, RunFinishedLine):
             finished = RunFinished(ExitCode(line.exit_code), line.result)
+        elif isinstance(line, NoticeLine) and isinstance(line.notice, KeyAttemptNotice):
+            continue  # a look of a wait before DM-309: no event of this machine
         else:
             events.append(_event(line))
     written = datetime.fromtimestamp(path.stat().st_mtime, UTC)

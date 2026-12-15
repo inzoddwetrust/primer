@@ -111,7 +111,10 @@ def test_probe_DM_241_without_the_panel_the_copy_is_said(
 
 def test_a_panel_with_no_passport_for_a_box_with_a_copy_is_said(tmp_path: Path) -> None:
     """The Panel answers ``passport-none`` or a 5xx: the box works on its copy
-    and says which -- never a wait while it has one."""
+    and says which -- never a wait while it has one.
+
+    Changed by DM-309 (the owner's word 14.12): no run waits for the Panel's
+    passport at all -- no wait to give the step."""
     root = tmp_path / "box"
     public = box_key(root)
     panel = PassportPanel(root)
@@ -120,7 +123,7 @@ def test_a_panel_with_no_passport_for_a_box_with_a_copy_is_said(tmp_path: Path) 
     run(steps, Recording())
     panel.passport = None
     panel.asked.clear()
-    _, steps = panel_steps(root, panel, wait_s=100)
+    _, steps = panel_steps(root, panel)
     outcome, _ = run(steps, Recording(), mode="deploy")
     assert fact(outcome, "fetch_passport")["panel"] == "passport-none"
     assert len(panel.asked) == 1  # check, on the copy: no act, no wait

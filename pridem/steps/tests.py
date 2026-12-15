@@ -1,5 +1,6 @@
-"""``tests``: the stack's tests before its migrations, in their own database
-and their own image (TZ 2, 6.2 item 6, 7.3; contract 3 rule 20).
+"""``tests``: the stack's tests, in their own database and their own image
+(TZ 2, 6.2 item 6; contract 3 rule 20) -- the step of the command ``test``
+alone (DM-309, the owner's word 14.12): no deploy runs it, on any role.
 
 The stack is the blank's (TZ 2): the database is Postgres, named in the
 ``DATABASE_URL`` of the ``app`` service -- its host is the compose service of
@@ -34,10 +35,11 @@ container gets the test database's ``DATABASE_URL`` through an env file
 (0600) -- the password is a secret, never in argv -- and writes its junit to
 a directory of the host mounted where ``--junitxml=`` of ``test.run`` points.
 
-Red tests stop the plan before the point of no return (``migrate``): the
-live database and the running containers are untouched. The junit of a
-commit that passed stays on the box: the same commit again needs no ``act``.
-On ``prod`` and ``preview`` the plan skips the step with the code ``role``.
+The command runs the tests of the release ``current`` runs, on its
+configuration (``staged`` off), and runs them again whatever an earlier run of
+the commit said (``again``). The junit of a commit that passed stays on the
+box. On ``prod`` and ``preview`` the command is refused before its run
+(``test-role``); the plan would skip the step with the code ``role``.
 """
 
 import os
@@ -68,7 +70,6 @@ from pridem.steps.base import (
 )
 from pridem.steps.build import build_args, copied_dockerfile
 from pridem.steps.compose import (
-    BUILD_TIMEOUT_S,
     REFUSAL_CODES,
     ComposeStack,
     config,
@@ -78,9 +79,8 @@ from pridem.steps.compose import (
 from pridem.steps.packages import KEY_CODES, context_dir, image_key
 from pridem.steps.passport import NO_PASSPORT, Fetched
 
-ALL_MODES: frozenset[Mode] = frozenset({"install", "deploy", "reinstall"})
+ALL_MODES: frozenset[Mode] = frozenset({"command"})
 TEST_ROLES: frozenset[Role] = frozenset({"test"})
-TESTS_TIMEOUT_S = 3600
 JUNIT_FILE = "junit.xml"
 _NAME = "abcdefghijklmnopqrstuvwxyz0123456789_"
 
@@ -299,10 +299,17 @@ class Tests(Step):
         secrets: Secrets,
         root: Path = Path("/"),
         fetched: Fetched | None = None,
+        staged: bool = True,
+        again: bool = False,
     ) -> None:
+        """``staged`` -- on the configuration of a deploy (``next``); off --
+        on the release ``current`` runs (the command ``test``, DM-309).
+        ``again`` -- the tests run even when the commit passed before: the
+        command runs them on a person's word."""
         self.compose = ComposeStack(
-            stack, entry, release, ref, commit, root, staged=True
+            stack, entry, release, ref, commit, root, staged=staged
         )
+        self.again = again
         self.fetched = fetched
         stage = stack.stacks[entry]
         if stage.test is None or stage.app is None:
@@ -348,7 +355,7 @@ class Tests(Step):
             "test_db": found.test,
         }
         passed = self._home / "passed"
-        if passed.is_file() and (self._home / JUNIT_FILE).is_file():
+        if not self.again and passed.is_file() and (self._home / JUNIT_FILE).is_file():
             self.report.junit = read_junit(self._home / JUNIT_FILE).junit
             return CheckResult(False)
         return CheckResult(True, local_code("run", params))
@@ -427,7 +434,7 @@ class Tests(Step):
                 str(dockerfile),
                 str(context),
             ],
-            timeout=BUILD_TIMEOUT_S,
+            timeout=ctx.limits.build,
         )
         return iidfile.read_text(encoding="ascii").strip()
 
@@ -481,7 +488,7 @@ class Tests(Step):
                     *shlex.split(self.run),
                 ],
                 expect=(0, 1),
-                timeout=TESTS_TIMEOUT_S,
+                timeout=ctx.limits.tests,
             )
         finally:
             env_file.unlink(missing_ok=True)

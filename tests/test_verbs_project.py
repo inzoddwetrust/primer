@@ -90,7 +90,10 @@ SET = ("python", "-m", "app.cli", "set-setting")
 
 def test_probe_DM_22_project_verb_outside_role_is_refused(tmp_path: Path) -> None:
     """``count-settings`` is for ``test``: on ``preview`` -- refused, nothing
-    ran (an empty script); on ``test`` -- it runs in its service."""
+    ran (an empty script); on ``test`` -- it runs in its service.
+
+    Changed by DM-309 (the owner's word 14.12): the fact holds the verb's
+    ``output``, whole -- empty here, the script's command printed nothing."""
     _box(tmp_path, role="preview")
     with FakeRunner() as runner:
         code, out, err = _cli(tmp_path, ["verb", "count-settings"], runner)
@@ -116,6 +119,7 @@ def test_probe_DM_22_project_verb_outside_role_is_refused(tmp_path: Path) -> Non
         "verb": "count-settings",
         "service": "postgres",
         "exit_code": 0,
+        "output": [],  # DM-309: the verb's output, whole
     }
 
 
@@ -186,7 +190,10 @@ def test_probe_DM_22_destructive_verb_asks_the_server_s_name_on_any_role(
     refused, nothing ran; the box's name -- it runs in ``app`` (the default
     service), the values in the order of ``args`` whatever the order given.
     Changed by DM-248: on ``test`` without ``--confirm`` it is not refused
-    any more -- a test box asks no name (``test_probe_DM_248``)."""
+    any more -- a test box asks no name (``test_probe_DM_248``).
+
+    Changed by DM-309 (the owner's word 14.12): the fact holds the verb's
+    ``output``, whole -- empty here, the script's command printed nothing."""
     cs = _box(tmp_path)
     for confirm in (["--confirm", "box-2"],):
         with FakeRunner() as runner:
@@ -212,6 +219,7 @@ def test_probe_DM_22_destructive_verb_asks_the_server_s_name_on_any_role(
         "verb": "set-setting",
         "service": "app",
         "exit_code": 0,
+        "output": [],  # DM-309: the verb's output, whole
     }
 
 

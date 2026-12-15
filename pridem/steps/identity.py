@@ -183,7 +183,7 @@ class Requests(Protocol):
         url: str,
         body: bytes,
         headers: Mapping[str, str],
-        timeout: float,
+        timeout: float | None,
     ) -> Answer:
         """``method`` ``url`` with ``body``; the answer, or
         ``PanelUnreachable``."""
@@ -209,7 +209,7 @@ class HttpTransport:
         url: str,
         body: bytes,
         headers: Mapping[str, str],
-        timeout: float,
+        timeout: float | None,
     ) -> Answer:
         parts = urlsplit(url)
         host = parts.hostname or ""
@@ -241,7 +241,7 @@ class HttpTransport:
             connection.close()
 
     def upload(
-        self, url: str, path: Path, headers: Mapping[str, str], timeout: float
+        self, url: str, path: Path, headers: Mapping[str, str], timeout: float | None
     ) -> Answer:
         """``PUT`` of the file at ``path`` as a stream (DM-228: a file of a
         backup is gigabytes): read from disk a block at a time, never whole
@@ -253,7 +253,7 @@ class HttpTransport:
         url: str,
         path: Path,
         headers: Mapping[str, str],
-        timeout: float,
+        timeout: float | None,
         limit: int,
     ) -> Answer:
         """``GET`` of a file as a stream into ``path`` (0600), a block at a
@@ -300,7 +300,7 @@ class HttpTransport:
             connection.close()
 
     def _stream(
-        self, url: str, path: Path, headers: Mapping[str, str], timeout: float
+        self, url: str, path: Path, headers: Mapping[str, str], timeout: float | None
     ) -> Answer:
         parts = urlsplit(url)
         host = parts.hostname or ""
@@ -339,7 +339,7 @@ class Downloads(Protocol):
         url: str,
         path: Path,
         headers: Mapping[str, str],
-        timeout: float,
+        timeout: float | None,
         limit: int,
     ) -> Answer: ...
 
@@ -348,7 +348,7 @@ class Uploads(Protocol):
     """A file sent as a stream (``HttpTransport.upload``)."""
 
     def upload(
-        self, url: str, path: Path, headers: Mapping[str, str], timeout: float
+        self, url: str, path: Path, headers: Mapping[str, str], timeout: float | None
     ) -> Answer: ...
 
 

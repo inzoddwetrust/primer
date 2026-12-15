@@ -80,7 +80,7 @@ else:
         poll_s=60, panel="https://panel.tier3", registered_at="2026-12-01T00:00:00Z",
     )
     fetched, steps = passport_steps(
-        root, secrets=secrets, wait_s=5, poll_s=2,
+        root, secrets=secrets,  # DM-309: no wait for the Panel's passport
         panel=PanelSource(
             registration, owner=0, requests=Panel(),
             now=lambda: datetime.now(UTC),
@@ -240,13 +240,16 @@ def test_tier3_box_decrypts_its_passport_from_the_panel(tmp_path: Path) -> None:
 
 
 def test_tier3_passport_not_for_this_box_is_red_with_its_key(tmp_path: Path) -> None:
+    """Changed by DM-309 (the owner's word 14.12): red at once, no wait for
+    the Panel to add the box -- the plan is given none."""
     public, _ = _box_public()
     other = _thrown_away_public(tmp_path)
     assert other != public
     document = tmp_path / "passport.sops.yaml"
     document.write_text(_encrypt(tmp_path, _passport("tier3-other", SECRETS[1]), other))
     # DM-241: a box with a copy works on it while the Panel's passport is not
-    # for its key -- this box has none for the run, so it waits and is red
+    # for its key -- this box has none for the run, so it is red at once
+    # (DM-309: no wait)
     copy = Path("/") / PASSPORT_COPY
     kept = copy.with_name("passport.yaml.kept")
     if copy.exists():

@@ -33,6 +33,7 @@ from pridem.events import Code, Secrets, strings
 from pridem.interrupt import Interrupt
 from pridem.report.codes import ExitCode
 from pridem.runner import FakeCall
+from pridem.stacks.passport import Limits
 from pridem.steps import ssl as ssl_steps
 from pridem.steps.base import CheckResult, StepContext, StepFailed
 from pridem.steps.edge import argv, letsencrypt_dir
@@ -72,8 +73,24 @@ def _live(root: Path, cert: str, key: str) -> None:
     (live / "privkey.pem").write_text(key)
 
 
-def _ctx(runner: Mixed) -> StepContext:
-    return StepContext(runner, "install", "test", "x", lambda *_: None, Interrupt())
+LIMITS = Limits(ssl_served=1, http=1)
+"""The passport's limits of a step that reads what nginx serves (DM-309):
+with none it waits until nginx serves the file -- a probe of a pair never
+served gives one."""
+
+
+def _ctx(runner: Mixed, interrupt: Interrupt | None = None) -> StepContext:
+    """Changed by DM-309 (the owner's word 14.12): the context carries the
+    passport's limits (``LIMITS``) -- ``SERVED_WAIT_S`` is gone."""
+    return StepContext(
+        runner,
+        "install",
+        "test",
+        "x",
+        lambda *_: None,
+        interrupt or Interrupt(),
+        limits=LIMITS,
+    )
 
 
 def _pair(tmp: Path, name: str, **days: int) -> tuple[str, str]:
@@ -272,8 +289,10 @@ def test_nginx_serving_another_pair_is_not_served(
     """``verify`` of a step whose nginx keeps another certificate, and of
     ``ssl`` with nginx not answering at all: ``not-served`` with both
     fingerprints, never green. ``tls_files`` with nginx not up yet -- the
-    fact ``served: none``, the step that starts nginx reads the pair."""
-    monkeypatch.setattr(ssl_steps, "SERVED_WAIT_S", 0.5)
+    fact ``served: none``, the step that starts nginx reads the pair.
+
+    Changed by DM-309 (the owner's word 14.12): the limit of the wait is the
+    passport's (``LIMITS``), not ``SERVED_WAIT_S``."""
     root, fetched = passport(tmp_path)
     _placed(root, *_pair(tmp_path, "a"))
     made = product()
@@ -440,7 +459,8 @@ def test_nginx_not_answering_is_no_reason_to_reload(tmp_path: Path) -> None:
 
 class _Clock:
     """The step's clock and its pauses on one counter: the number of
-    handshakes before ``SERVED_WAIT_S`` is exact, not the machine's speed."""
+    handshakes before ``policies.limits.ssl_served`` is exact, not the
+    machine's speed."""
 
     def __init__(self) -> None:
         self.now = 1000.0
@@ -475,11 +495,17 @@ def test_ten_in_a_row_after_the_turns_is_the_file(tmp_path: Path) -> None:
     """The old and the new pair in turn for 15 handshakes after the reload
     (the old first and last), then the new alone: ``served_steady`` gives the
     file only after ten of the new in a row -- 25 handshakes, never fewer;
-    the seven of the new among the turns do not count."""
+    the seven of the new among the turns do not count.
+
+    Changed by DM-309 (the owner's word 14.12): no limit of the passport -- the wait
+    lasts until the row."""
     root, edge, old = _turns(tmp_path, 15)
     with edge, Mixed() as runner:
+        no_limit = StepContext(
+            runner, "install", "test", "x", lambda *_: None, Interrupt()
+        )  # DM-309: no limit -- until ten in a row
         got = ssl_steps.served_steady(
-            _ctx(runner), NAMES[0], edge.port, file_fingerprint(root)
+            no_limit, NAMES[0], edge.port, file_fingerprint(root)
         )
     assert got == file_fingerprint(root) != old
     assert edge.handshakes >= edge.mixed + ssl_steps.SERVED_STEADY, edge.handshakes
@@ -489,18 +515,28 @@ def test_ten_in_a_row_after_the_turns_is_the_file(tmp_path: Path) -> None:
 def test_turns_past_the_limit_are_not_served_whichever_came_last(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: float, last: str
 ) -> None:
-    """The old and the new in turn past ``SERVED_WAIT_S`` -- ``not-served``
-    with the old pair's fingerprint, whether the last handshake gave the old
-    (7 handshakes, a limit of 0.6 s) or the new (8, 0.7 s): measured on the
-    code before the FIX, the limit's parity made the step green. The clock
-    counts the pauses, so the number of handshakes is exact."""
+    """The old and the new in turn past the limit -- ``not-served`` with the
+    old pair's fingerprint, whether the last handshake gave the old (7
+    handshakes, a limit of 6 pauses) or the new (8, 7 pauses): measured on
+    the code before the FIX, the limit's parity made the step green. The
+    clock counts the pauses, so the number of handshakes is exact.
+
+    Changed by DM-309 (the owner's word 14.12): the limit is the passport's
+    ``policies.limits.ssl_served``, whole seconds -- the pause is made a
+    second here, the counts are as they were (0.6 s and 0.7 s of 0.1 s)."""
     clock = _Clock()
     monkeypatch.setattr(ssl_steps, "time", clock)
-    monkeypatch.setattr(ssl_steps, "SERVED_WAIT_S", limit)
+    monkeypatch.setattr(ssl_steps, "SERVED_PAUSE_S", 1.0)
     root, edge, old = _turns(tmp_path, 100_000)
     with edge, Mixed() as runner:
         ctx = StepContext(
-            runner, "install", "test", "x", lambda *_: None, _Pauses(clock)
+            runner,
+            "install",
+            "test",
+            "x",
+            lambda *_: None,
+            _Pauses(clock),
+            limits=Limits(ssl_served=round(limit * 10), http=5),
         )
         with pytest.raises(StepFailed) as failed:
             ssl_steps.served_fact(ctx, root, NAMES[0], edge.port, required=True)
@@ -515,15 +551,16 @@ def test_nothing_answering_up_to_the_limit_is_none(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """nginx answers no handshake up to the limit: ``not-served`` with
-    ``served: none``, as before the FIX."""
+    ``served: none``, as before the FIX.
+
+    Changed by DM-309 (the owner's word 14.12): the limit is the passport's
+    -- given here; with none the step waits until nginx answers."""
     clock = _Clock()
     monkeypatch.setattr(ssl_steps, "time", clock)
     root, _ = passport(tmp_path)
     _placed(root, *_pair(tmp_path, "a"))
     with Edge(root) as edge, Mixed() as runner:  # never up
-        ctx = StepContext(
-            runner, "install", "test", "x", lambda *_: None, _Pauses(clock)
-        )
+        ctx = _ctx(runner, _Pauses(clock))
         with pytest.raises(StepFailed) as failed:
             ssl_steps.served_fact(ctx, root, NAMES[0], edge.port, required=True)
     assert edge.handshakes == 0

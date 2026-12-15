@@ -57,13 +57,8 @@ from pridem.report.codes import ExitCode
 from pridem.runner import FakeCall, FakeRunner
 from pridem.stacks.env import MINT_ALPHABET, env_file, mint
 from pridem.stacks.schema import PRIMER_YAML, Product, rule_problems
-from pridem.steps import migrate as migrate_steps
 from pridem.steps.base import (
-    CheckResult,
     Step,
-    StepContext,
-    StepFailed,
-    Verified,
     Waiting,
 )
 from pridem.steps.compose import ComposeStack, forbidden, stale
@@ -153,7 +148,11 @@ def up_of(stack: Product, root: Path, commit: str = SHA) -> Up:
 
 
 def up_argv(cs: ComposeStack, *services: str) -> tuple[str, ...]:
-    head = ("up", "-d", "--no-build", "--wait", "--wait-timeout", "300")
+    """``up`` of ``services``.
+
+    Changed by DM-309 (the owner's word 14.12): no ``--wait-timeout``
+    without ``policies.limits.up`` -- the number 300 is gone."""
+    head = ("up", "-d", "--no-build", "--wait")
     return tuple(cs.argv(*head, "--no-deps", operands=services))
 
 
@@ -847,9 +846,7 @@ def test_a_service_that_still_runs_after_stop_is_red_before_the_point(
     assert outcome.needs_restore is False
 
 
-def test_a_red_migrate_leaves_the_stopped_stopped(
-    tmp_path: Path, app: LiveApp, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_red_migrate_leaves_the_stopped_stopped(tmp_path: Path, app: LiveApp) -> None:
     """``StartStopped`` (protocol 6.5, 6.8): ``stop`` green, ``migrate`` red
     -- restore needed, and nothing is started (no ``start`` in the strict
     script): the old code on a schema that may be half migrated.
@@ -861,7 +858,11 @@ def test_a_red_migrate_leaves_the_stopped_stopped(
     Changed by DM-186 (B14): ``migrate`` reads its ``check`` once a run --
     ``stop_for_migrate`` asks it while the app still answers; the plan's own
     ``check`` gets that answer, so the script has one check, not two. And
-    (B15) the stop's ``verify`` reads services running or restarting."""
+    (B15) the stop's ``verify`` reads services running or restarting.
+
+    Changed by DM-309 (the owner's word 14.12): with no
+    ``policies.limits.migrate_tries`` ``migrate`` is tried once -- one red ``alembic
+    upgrade`` in the script."""
     app.health = health(alembic_head="0000")
     stack = stopping(app.port, "worker")
     stop, migrate, start, _ = ladder(stack, tmp_path)
@@ -870,11 +871,8 @@ def test_a_red_migrate_leaves_the_stopped_stopped(
         *migrate_check(cs, "0000"),
         stop_call(cs, "worker"),
         alive_call(cs, "worker"),
-        migrate_call(cs, code=1),
-        migrate_call(cs, code=1),
-        migrate_call(cs, code=1),
+        migrate_call(cs, code=1),  # one try: no policies.limits.migrate_tries
     ]
-    monkeypatch.setattr(migrate_steps, "MIGRATE_PAUSE_S", 0.0)
     with FakeRunner(*script) as runner:
         outcome = run_with_finally([stop, migrate], [start], runner)
     assert outcome.steps[1].status == "failed"
@@ -968,7 +966,7 @@ def test_stop_for_migrate_names_a_service_compose_has_and_migrate_does_not_need(
     assert _forbidden(_released(tmp_path, green), document) == []
 
 
-# --- FIX: no service depends on a job, a job does not restart; the final check ----
+# --- FIX: no service depends on a job, a job does not restart -------------------
 
 
 def test_a_service_that_depends_on_a_job_is_named(tmp_path: Path) -> None:
@@ -1012,68 +1010,6 @@ def test_a_job_has_no_restart_but_no(
         job["restart"] = policy
     document: dict[str, Json] = {"services": {"app": healthy, "init": job}}
     assert _forbidden(_released(tmp_path, jobbed()), document) == found
-
-
-class _Undone(Step):
-    """Green the first time ``verify`` is called, red the second: what
-    ``stop_for_migrate`` looks like to the final check once ``up`` brought
-    its services back."""
-
-    name = "stop_for_migrate"
-    order = 11
-    modes = frozenset({"install"})
-
-    def __init__(self, rechecked: bool) -> None:
-        self.rechecked = rechecked
-        self.calls = 0
-
-    def check(self, ctx: StepContext) -> CheckResult:
-        return CheckResult(False, None, {})
-
-    def act(self, ctx: StepContext, check: CheckResult) -> None:
-        raise AssertionError("no act")
-
-    def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
-        self.calls += 1
-        if self.calls > 1:
-            raise StepFailed("stop-failed", {"stack": "blank", "services": ["w"]})
-        return Verified({"stack": "blank", "stopped": ["w"]})
-
-
-def test_the_final_check_leaves_a_step_a_later_step_undoes() -> None:
-    """DM-22 FIX: ``stop_for_migrate`` is not ``rechecked`` -- the final check
-    does not read it again, its fact stays. The pair: the same step
-    ``rechecked`` -- the final check is red by it."""
-    from pridem.steps.finalize import FinalCheck
-
-    assert StopForMigrate.rechecked is False and Migrate.rechecked is True
-    for rechecked in (False, True):
-        step = _Undone(rechecked)
-        built = Plan(
-            [
-                StackSteps("blank", [step], root=False),
-                StackSteps("pridem-finalize", [FinalCheck()], root=True),
-            ],
-            mode="install",
-            role="test",
-            runner=FakeRunner(),
-            sink=ListSink(),
-        )
-        outcome = built.run()
-        if not rechecked:
-            assert outcome.code is ExitCode.OK, outcome.steps
-            assert outcome.steps[0].verify == {"stack": "blank", "stopped": ["w"]}
-            assert outcome.steps[1].verify == {"verified": 0}
-            assert step.calls == 1
-        else:
-            assert outcome.steps[1].reason == Code(
-                "final_check:red",
-                {
-                    "stack": "blank",
-                    "step": "stop_for_migrate",
-                    "reason": "stop_for_migrate:stop-failed",
-                },
-            )
 
 
 # --- FIX 2: what "every deploy" is -------------------------------------------------

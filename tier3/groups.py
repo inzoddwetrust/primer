@@ -112,10 +112,10 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("test_probe_DM_139_register_on_the_runner", "c"),
     ("test_probe_DM_141_agent_on_the_runner", "c"),
     ("test_probe_DM_141_no_verdict_lost_on_the_runner", "c"),
-    # d -- a clean box: a first install red at the product's tests and its
+    # d -- a clean box: a first install stopped by stop-run (DM-309) and its
     # destroy (DM-126), the blank with its service (DM-59), every journal of the
     # group (DM-137), and last the apt timers on (DM-105)
-    ("test_tier3_red_tests_stop_before_any_migrate", "d"),
+    ("test_tier3_a_run_stopped_by_stop_run_runs_its_finally", "d"),
     ("test_tier3_destroy_after_an_interrupted_install", "d"),
     ("test_probe_DM_59_product_gets_the_seams_of_its_service_after_health", "d"),
     ("test_tier3_every_journal_has_its_seq_and_its_end", "d"),
@@ -213,7 +213,7 @@ NEEDS_BOX = frozenset({"c", "e", "f", "g", "h", "i", "j", "n", "p", "q"})
 
 FIRST: tuple[str, ...] = (
     "test_tier3_the_whole_install_of_the_blank",
-    "test_tier3_red_tests_stop_before_any_migrate",
+    "test_tier3_a_run_stopped_by_stop_run_runs_its_finally",
 )
 """The tests that are the first of their group: each installs on a clean box,
 and its group has no install of a fixture."""
@@ -258,7 +258,7 @@ CHAINS: tuple[tuple[str, ...], ...] = (
      "test_probe_DM_141_agent_on_the_runner",
      "test_probe_DM_141_no_verdict_lost_on_the_runner"),
     # each on the box the one before it left
-    ("test_tier3_red_tests_stop_before_any_migrate",
+    ("test_tier3_a_run_stopped_by_stop_run_runs_its_finally",
      "test_tier3_destroy_after_an_interrupted_install",
      "test_probe_DM_59_product_gets_the_seams_of_its_service_after_health",
      "test_tier3_every_journal_has_its_seq_and_its_end",
