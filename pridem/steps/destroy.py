@@ -59,9 +59,9 @@ from pridem.steps.base import (
     Mode,
     Step,
     StepContext,
-    StepFailed,
     Verified,
     local_code,
+    refuse,
 )
 from pridem.steps.compose import anonymous_mounts, drop_dangling, out
 from pridem.steps.edge import STACK_LABEL as EDGE_LABEL
@@ -191,11 +191,13 @@ def read_kept(box: Box) -> dict[str, str]:
     return {str(k): str(v) for k, v in dict(document.get("volumes", {})).items()}
 
 
-def _foreign(root: Path) -> None:
-    """A directory of ``/opt`` whose mark names another stack: refused."""
+def _foreign(ctx: StepContext, root: Path) -> None:
+    """A directory of ``/opt`` whose mark names another stack: refused -- the
+    check ``foreign_dirs``."""
     _, astray = marked(root)
     if astray:
-        raise StepFailed("foreign-marker", {"paths": _j(str(p) for p in astray)})
+        found = {"paths": _j(str(p) for p in astray)}
+        refuse(ctx, "foreign_dirs", "foreign-marker", found)
 
 
 class RemoveObjects(Step):
@@ -206,6 +208,9 @@ class RemoveObjects(Step):
     order = 1
     modes = MODES
     point_of_no_return = True
+    checks: ClassVar[frozenset[str]] = frozenset(
+        {"foreign_dirs", "persistent_volumes", "cleanup"}
+    )
     codes: ClassVar[dict[str, str]] = {
         "remove": (
             "remove {containers} containers, {networks} networks, {volumes} "
@@ -249,7 +254,7 @@ class RemoveObjects(Step):
         """The objects and the volumes kept; ``None`` without docker. Every
         refusal of the ladder that can come before the point of no return
         comes here, in ``check``."""
-        _foreign(self.root)
+        _foreign(ctx, self.root)
         if not _installed(ctx, "docker.io"):
             return None
         seen = _Objects(ctx)
@@ -265,10 +270,12 @@ class RemoveObjects(Step):
         if self.everything:
             self.wiped = sorted(kept)  # named in the fact: what --all took
             return seen, []
-        if unknown:
-            raise StepFailed("persistent-unknown", {"volumes": _j(unknown)})
-        if kept and self.new_secrets:
-            raise StepFailed("new-secrets-kept", {"volumes": _j(kept)})
+        if unknown:  # off: taken with the rest
+            found = {"volumes": _j(unknown)}
+            refuse(ctx, "persistent_volumes", "persistent-unknown", found)
+        if kept and self.new_secrets:  # off: kept with the old secrets
+            found = {"volumes": _j(kept)}
+            refuse(ctx, "persistent_volumes", "new-secrets-kept", found)
         return seen, sorted(kept)
 
     def check(self, ctx: StepContext) -> CheckResult:
@@ -328,11 +335,11 @@ class RemoveObjects(Step):
             _, there = out(ctx, ["docker", "volume", "ls", "-q"], passed_on=False)
             left += [name for name in self.anonymous if name in there]
         if left:
-            raise StepFailed("left", {"objects": _j(left)})
+            refuse(ctx, "cleanup", "left", {"objects": _j(left)})
         fact: dict[str, Json] = {
-            "containers": 0,
-            "networks": 0,
-            "images": 0,
+            "containers": len(seen.containers),
+            "networks": len(seen.networks),
+            "images": len(seen.images),
             "kept_volumes": _j(kept),
         }
         if self.anonymous:
@@ -341,7 +348,8 @@ class RemoveObjects(Step):
             fact["anonymous_held"] = _j(self.held)
         if self.everything:
             if (self.box.root / KEPT).exists():
-                raise StepFailed("left", {"objects": [str(self.box.root / KEPT)]})
+                found: dict[str, Json] = {"objects": [str(self.box.root / KEPT)]}
+                refuse(ctx, "cleanup", "left", found)
             fact["wiped_volumes"] = _j(self.wiped)
         return Verified(fact)
 
@@ -359,6 +367,7 @@ class RemoveFiles(Step):
     title = "Remove the box's files"
     order = 2
     modes = MODES
+    checks: ClassVar[frozenset[str]] = frozenset({"foreign_dirs", "cleanup"})
     codes: ClassVar[dict[str, str]] = {
         "remove": "remove {paths}",
         "left": "still on the box: {paths}",
@@ -396,7 +405,7 @@ class RemoveFiles(Step):
         return doomed
 
     def check(self, ctx: StepContext) -> CheckResult:
-        _foreign(self.root)
+        _foreign(ctx, self.root)
         doomed = self._doomed()
         if not doomed:
             return CheckResult(False)
@@ -416,7 +425,7 @@ class RemoveFiles(Step):
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         left = self._doomed()
         if left:
-            raise StepFailed("left", {"paths": _j(str(path) for path in left)})
+            refuse(ctx, "cleanup", "left", {"paths": _j(str(path) for path in left)})
         kept = [
             str(home / MINTED)
             for home in machine_stacks(self.root)
@@ -438,6 +447,7 @@ class RemoveTimers(Step):
     title = "Remove the timers"
     order = 3
     modes = MODES
+    checks: ClassVar[frozenset[str]] = frozenset({"cleanup"})
     codes: ClassVar[dict[str, str]] = {
         "remove": "remove {units}",
         "left": "still on the box: {units}",
@@ -466,8 +476,8 @@ class RemoveTimers(Step):
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         present = self._present()
         if present:
-            raise StepFailed("left", {"units": _j(present)})
-        return Verified({"units": []})
+            refuse(ctx, "cleanup", "left", {"units": _j(present)})
+        return Verified({"units": _j(present)})
 
 
 class ForgetState(Step):
@@ -477,6 +487,7 @@ class ForgetState(Step):
     title = "Forget the box's state"
     order = 4
     modes = MODES
+    checks: ClassVar[frozenset[str]] = frozenset({"cleanup"})
     codes: ClassVar[dict[str, str]] = {
         "forget": "remove state.json",
         "left": "state.json is still on the box",
@@ -498,7 +509,8 @@ class ForgetState(Step):
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         if self._path().exists():
-            raise StepFailed("left")
+            refuse(ctx, "cleanup", "left")
+            return Verified({"state": "present"})
         return Verified({"state": "absent"})
 
 

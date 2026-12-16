@@ -27,7 +27,8 @@ rule but the values of ``asked`` -- the Panel asks each of its keys -- and
 gives their paths.
 
 ``python -m pridem.stacks.passport --export`` writes the JSON Schema of the
-passport to ``contract/schema/``.
+passport to ``contract/schema/``, and beside it the schema of
+``policies.checks`` with every check the machine knows (FIX2 DM-309).
 """
 
 import argparse
@@ -457,6 +458,74 @@ class Limits(Strict):
 NO_LIMITS = Limits()
 
 
+CHECKS: dict[str, str] = {
+    "dns": "every domain resolves to the box before certbot is asked (ssl)",
+    "os": "the host is Ubuntu 24.04 (preflight)",
+    "disk": "free disk is policies.host.disk_min_free at least (preflight)",
+    "host_quiet": "apt's services and timers are quiet for the run, and their "
+    "timers run again after it (wait_host_quiet, restore_timers)",
+    "host_packages": "the packages apt installed are there and dpkg is "
+    "configured (provision_host)",
+    "log_driver": "docker logs with the local driver (daemon_json)",
+    "network": "the machine's networks and the networks of the seams exist, "
+    "internal, with their labels; none of them left after up",
+    "locale": "the host's locale is UTF-8 (locale)",
+    "swap": "the swap file made is on and in fstab (swap)",
+    "ssh_password": "ssh password login is closed when the passport asks so",
+    "units": "the machine's systemd units are as written, loaded, enabled and "
+    "active (timers, the agent)",
+    "backup_integrity": "a backup, a dump and an archive are what their "
+    "manifest says, before and after they are written or read",
+    "volume_empty": "a volume a restore fills is empty before it",
+    "services_up": "the services stopped and started by the machine are as asked",
+    "database": "the database after a migrate, a reset, a restore, a swap: at "
+    "the head, swapped, reset",
+    "database_busy": "no session holds the database a restore swaps",
+    "db_ahead": "the database is at no head the release does not know",
+    "image_current": "the image a verb runs in is of the release in place",
+    "cleanup": "what the machine removed is gone (destroy, gc, the proxy, "
+    "backups pruned, the old machine)",
+    "foreign_dirs": "a directory of /opt the machine writes or removes is its own",
+    "persistent_volumes": "destroy takes no persistent volume it does not know, "
+    "and none of a stack whose secrets are new",
+    "egress": "the proxy of the box runs its config, refuses every host not "
+    "listed and lets the listed ones through",
+    "finalize": "the release switched is read back: links, env, overrides, "
+    "secret files, state.json",
+    "frontend": "the front answers 200 on its domain",
+    "volumes_kept": "gc took no volume",
+    "registration": "a box registered is not registered again, a box with a "
+    "product is not reconnected, a registration has its key",
+    "ssh_config": "the ssh config of a deploy key is as written",
+    "nginx": "nginx runs the config written, in its image and networks",
+    "file_modes": "a key and the passport's copy are 0600",
+    "server_name": "the passport is of this server",
+    "passport_version": "the Panel's passport is not older than the copy",
+    "rollback_db": "rollback finds the database at the head of the release it "
+    "goes back to",
+    "self_update": "the machine's release in place is what it says, its state "
+    "schema is the release's, the switch is read back",
+    "data_copy": "a copy of a product's or a service's data is what its source holds",
+    "release_tree": "a release directory is its commit",
+    "cert_served": "nginx serves the certificate on disk",
+    "cert_pair": "the certificate and the key are one pair; a provided pair is "
+    "the passport's",
+    "cert_expiry": "the certificate has not expired and is not in its last week",
+    "tests": "the product's tests ran, some, and passed",
+    "types": "the types in a release are not stale off a test box",
+    "up": "every service runs the release's image and config, its jobs done, "
+    "and says the release",
+    "env_file": "the env file written holds the schema's keys, no placeholder",
+}
+"""Every check of the machine a run may stop on, by its name in
+``policies.checks``, and what it holds (FIX2 DM-309, the owner's word 16.12:
+the admin is the master -- each one is on unless the passport turns it off).
+Exported beside the passport's schema (``passport-checks.v1.json``): the
+Panel shows each as a switch."""
+
+Switch = Literal["on", "off"]
+
+
 class Policies(Strict):
     ssl: Literal["letsencrypt", "self-signed", "defer", "provided"]
     tls: Tls | None = None
@@ -465,6 +534,18 @@ class Policies(Strict):
     timers: Timers
     host: HostPolicy | None = None
     limits: Limits | None = None
+    checks: dict[str, Switch] | None = None
+    """``{<check>: off}`` -- a check of ``CHECKS`` the run does not stop on;
+    absent or ``on`` -- the check as it is. A name the machine does not know
+    is a warning of ``fetch_passport``, never a refusal (FIX2 DM-309)."""
+
+
+def off_of(passport: "Passport | None") -> frozenset[str]:
+    """The checks a run on this passport does not stop on (FIX2 DM-309)."""
+    if passport is None or passport.policies.checks is None:
+        return frozenset()
+    found = passport.policies.checks.items()
+    return frozenset(name for name, switch in found if switch == "off")
 
 
 def limits_of(passport: "Passport | None") -> Limits:
@@ -747,8 +828,28 @@ def rendered_schema() -> str:
     )
 
 
+CHECKS_SCHEMA = "passport-checks.v1.json"
+
+
+def rendered_checks() -> str:
+    """The JSON Schema text of ``policies.checks``: a property for each check
+    of ``CHECKS`` with what it holds -- the list the Panel shows as switches;
+    any other name is a switch too, said by the run as unknown."""
+    switch: dict[str, object] = {"enum": ["on", "off"], "type": "string"}
+    properties: dict[str, object] = {
+        name: {**switch, "description": holds} for name, holds in CHECKS.items()
+    }
+    schema: dict[str, object] = {
+        "type": "object",
+        "properties": properties,
+        "additionalProperties": switch,
+    }
+    return schema_text(schema, "passport checks v1")
+
+
 def main(argv: Sequence[str]) -> int:
-    """``--export`` writes the passport schema to ``contract/schema/``."""
+    """``--export`` writes the passport schema to ``contract/schema/``, and the
+    schema of its checks beside it."""
     parser = argparse.ArgumentParser(prog="python -m pridem.stacks.passport")
     parser.add_argument("--export", action="store_true", required=True)
     parser.parse_args(argv)
@@ -756,6 +857,9 @@ def main(argv: Sequence[str]) -> int:
     target = SCHEMA_DIR / PASSPORT_SCHEMA
     target.write_text(rendered_schema(), encoding="utf-8")
     print(f"wrote {target}")
+    checks = SCHEMA_DIR / CHECKS_SCHEMA
+    checks.write_text(rendered_checks(), encoding="utf-8")
+    print(f"wrote {checks}")
     return 0
 
 

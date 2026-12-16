@@ -75,6 +75,7 @@ from pridem.steps.base import (
     Verified,
     Waiting,
     local_code,
+    refuse,
     wait_until,
 )
 from pridem.steps.compose import (
@@ -195,6 +196,7 @@ class Up(Step):
     said = "health {health}"
     order = 15  # after egress (14): the application starts with its proxy ready
     modes = ALL_MODES
+    checks: ClassVar[frozenset[str]] = frozenset({"up", "network"})
     codes: ClassVar[dict[str, str]] = {
         **REFUSAL_CODES,
         **NO_PASSPORT,
@@ -319,8 +321,9 @@ class Up(Step):
             return {}
         left = self._gone_pairs(ctx)
         if left:
-            raise StepFailed("pair-networks-left", {"networks": list[Json](left)})
-        return {"pair_networks_removed": len(gone)}
+            found: dict[str, Json] = {"networks": list[Json](left)}
+            refuse(ctx, "network", "pair-networks-left", found)
+        return {"pair_networks_removed": len(gone) - len(left)}
 
     def _undone(self, ctx: StepContext) -> list[str]:
         """The jobs of the entry with no record of a good run on their
@@ -452,10 +455,11 @@ class Up(Step):
             fact["jobs"] = list[Json](self._ran)
         undone = self._undone(ctx)  # read back: every job has its record
         if undone:
-            raise StepFailed(
-                "jobs-undone",
-                {"entry": self.compose.entry, "jobs": list[Json](undone)},
-            )
+            params: dict[str, Json] = {
+                "entry": self.compose.entry,
+                "jobs": list[Json](undone),
+            }
+            refuse(ctx, "up", "jobs-undone", params)
         app = self.compose.app_service
         built: dict[str, Json] = {}
         for service in self._watched(ctx):
@@ -466,14 +470,12 @@ class Up(Step):
                 )
             running = running_image(ctx, self.compose, service)
             if running != expected:
-                raise StepFailed(
-                    "old-image",
-                    {
-                        "service": service,
-                        "expected": expected,
-                        "running": running or "none",
-                    },
-                )
+                old: dict[str, Json] = {
+                    "service": service,
+                    "expected": expected,
+                    "running": running or "none",
+                }
+                refuse(ctx, "up", "old-image", old)
             if service == app:
                 fact["image"] = expected
             else:
@@ -484,10 +486,12 @@ class Up(Step):
         if behind:
             service = min(behind)
             expected, running = behind[service]
-            raise StepFailed(
-                "old-config",
-                {"service": service, "expected": expected, "running": running},
-            )
+            config: dict[str, Json] = {
+                "service": service,
+                "expected": expected,
+                "running": running,
+            }
+            refuse(ctx, "up", "old-config", config)
         # ``up --wait`` waited for a healthcheck the compose file declares; an
         # application without one may still be starting: its live checks are
         # read again until they pass or READY_WAIT_S ends (DM-80)
@@ -505,23 +509,18 @@ class Up(Step):
                 "conformance",
                 {"stack": self.compose.entry, "problems": list[Json](problems)},
             )
+        said = {"release": self.compose.ref, "commit": self.compose.commit}
         if not self._same_release(document):
-            raise StepFailed(
-                "release-mismatch",
-                {
-                    "release": str(document.get("release")),
-                    "commit": str(document.get("commit")),
-                    "expected_release": self.compose.ref,
-                    "expected_commit": self.compose.commit,
-                },
-            )
+            said = {
+                "release": str(document.get("release")),
+                "commit": str(document.get("commit")),
+            }
+            mismatch: dict[str, Json] = {
+                **said,
+                "expected_release": self.compose.ref,
+                "expected_commit": self.compose.commit,
+            }
+            refuse(ctx, "up", "release-mismatch", mismatch)
         if app is not None:
-            fact.update(
-                {
-                    "release": self.compose.ref,
-                    "commit": self.compose.commit,
-                    "health": "ok",
-                    "ready": 200,
-                }
-            )
+            fact.update({**said, "health": "ok", "ready": 200})
         return Verified(fact)

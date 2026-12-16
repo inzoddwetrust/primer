@@ -94,7 +94,13 @@ from pridem.identity import (
 from pridem.protocol import PassportDelivery, Refusal
 from pridem.runner import OnLine, Stream
 from pridem.stacks.loader import ContractError, load_yaml_mapping, render_path
-from pridem.stacks.passport import PASSPORT, PLACEHOLDER, Passport, load_passport
+from pridem.stacks.passport import (
+    CHECKS,
+    PASSPORT,
+    PLACEHOLDER,
+    Passport,
+    load_passport,
+)
 from pridem.state import BoxState
 from pridem.steps.base import (
     CheckResult,
@@ -104,6 +110,7 @@ from pridem.steps.base import (
     StepFailed,
     Verified,
     local_code,
+    refuse,
 )
 from pridem.steps.git import KEYS
 from pridem.steps.identity import PanelUnreachable, Requests
@@ -231,6 +238,7 @@ class AgeKey(Step):
     said = "public key {public_key}"
     order = 2
     modes: frozenset[Mode] = frozenset({"command"})
+    checks: ClassVar[frozenset[str]] = frozenset({"file_modes"})
     codes: ClassVar[dict[str, str]] = {
         "mint": "mint the box's age key",
         "key-mode": "the age key {path} is {mode}, not 0o600; it is left as it is",
@@ -248,7 +256,8 @@ class AgeKey(Step):
         """The public part of a key in place: 0600 and a key, or red."""
         mode = _mode(self._key)
         if mode != oct(0o600):
-            raise StepFailed("key-mode", {"path": str(self._key), "mode": mode})
+            params: dict[str, Json] = {"path": str(self._key), "mode": mode}
+            refuse(ctx, "file_modes", "key-mode", params)
         public = public_key(ctx, self._key)
         if public is None:
             raise StepFailed("key-unreadable", {"path": str(self._key)})
@@ -281,7 +290,7 @@ class AgeKey(Step):
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         public = self.public(ctx)
         return Verified(
-            {"key": str(self._key), "key_mode": oct(0o600), "public_key": public}
+            {"key": str(self._key), "key_mode": _mode(self._key), "public_key": public}
         )
 
 
@@ -512,7 +521,12 @@ class FetchPassport(Step):
     said = "passport v{version}"
     order = 3
     modes = ALL_MODES
+    checks: ClassVar[frozenset[str]] = frozenset(
+        {"file_modes", "server_name", "passport_version"}
+    )
     codes: ClassVar[dict[str, str]] = {
+        "checks-unknown": "policies.checks names checks the machine does not "
+        "know: {names} -- they switch nothing",
         "fetch": "fetch the passport from the Panel {panel}",
         "copy": "copy the passport from {file}",
         "panel-unreachable": (
@@ -739,13 +753,12 @@ class FetchPassport(Step):
             _put(data, leaf, _answer(answer, schema))
         return data, False
 
-    def _accept(self, passport: Passport) -> Passport:
+    def _accept(self, ctx: StepContext, passport: Passport) -> Passport:
         """``passport`` for this server, not older than the copy."""
         server = self._server
         if server is not None and passport.server.name != server:
-            raise StepFailed(
-                "name-mismatch", {"expected": server, "found": passport.server.name}
-            )
+            found = {"expected": server, "found": passport.server.name}
+            refuse(ctx, "server_name", "name-mismatch", found)
         copy = _copy_data(self._copy)
         version = None if copy is None else copy.get("version")
         if (
@@ -753,9 +766,8 @@ class FetchPassport(Step):
             and isinstance(version, int)
             and passport.version < version
         ):
-            raise StepFailed(
-                "version-back", {"found": passport.version, "copy": version}
-            )
+            back = {"found": passport.version, "copy": version}
+            refuse(ctx, "passport_version", "version-back", back)
         return passport
 
     def _on_copy(self, said: _Said) -> bool:
@@ -799,7 +811,7 @@ class FetchPassport(Step):
             if not short:
                 # what install would apply: the steps after this one see it in
                 # doctor, where no verify fills Fetched (DM-50)
-                self._take(self._accept(_write_checked(scratch, composed)))
+                self._take(self._accept(ctx, _write_checked(scratch, composed)))
         finally:
             scratch.unlink(missing_ok=True)
         if previous is None or short or composed != previous:
@@ -824,7 +836,7 @@ class FetchPassport(Step):
                 data = given
             composed, _ = self._compose(data, asking=True)
             with staged_write(self._copy, _yaml(composed), 0o600) as temp:
-                self._accept(_loaded(temp))
+                self._accept(ctx, _loaded(temp))
         finally:
             decrypted.unlink(missing_ok=True)
 
@@ -857,16 +869,16 @@ class FetchPassport(Step):
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         mode = _mode(self._copy) if self._copy.exists() else "none"
         if mode != oct(0o600):
-            raise StepFailed("copy-mode", {"path": str(self._copy), "mode": mode})
+            params: dict[str, Json] = {"path": str(self._copy), "mode": mode}
+            refuse(ctx, "file_modes", "copy-mode", params)
         try:
             passport = load_passport(self._copy)
         except ContractError as error:
             raise StepFailed("invalid", {"problems": _problems(error)}) from None
         server = self._server
         if server is not None and passport.server.name != server:
-            raise StepFailed(
-                "name-mismatch", {"expected": server, "found": passport.server.name}
-            )
+            found = {"expected": server, "found": passport.server.name}
+            refuse(ctx, "server_name", "name-mismatch", found)
         fact: Fact = {
             "source": self.source,
             "server": passport.server.name,
@@ -887,6 +899,10 @@ class FetchPassport(Step):
             fact = {**fact, "previous_instance": before}
         # before the fact leaves the step: from here on the run cleans them
         self._take(passport)
+        names = sorted(set(passport.policies.checks or {}) - set(CHECKS))
+        if names:  # a switch of nothing: said, never refused (FIX2 DM-309)
+            unknown = local_code("checks-unknown", {"names": list[Json](names)})
+            return Verified(fact, warnings=(unknown,))
         return Verified(fact)
 
 

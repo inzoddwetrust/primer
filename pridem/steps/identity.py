@@ -100,6 +100,7 @@ from pridem.steps.base import (
     StepFailed,
     Verified,
     local_code,
+    refuse,
 )
 
 MODES: frozenset[Mode] = frozenset({"command"})
@@ -360,6 +361,7 @@ class BoxKey(Step):
     said = "key {public}"
     order = 1
     modes = MODES
+    checks: ClassVar[frozenset[str]] = frozenset({"registration"})
     codes: ClassVar[dict[str, str]] = {
         "mint": "mint the box's key",
         "damaged": (
@@ -383,8 +385,8 @@ class BoxKey(Step):
             raise StepFailed("damaged", {"cause": damaged.cause}) from None
         if seed is not None:
             return CheckResult(False)
-        if present(registration_path(self.root)):
-            raise StepFailed("missing-registered")
+        if present(registration_path(self.root)):  # off: a key the Panel lacks
+            refuse(ctx, "registration", "missing-registered")
         return CheckResult(True, local_code("mint"))
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:
@@ -445,6 +447,7 @@ class Register(Step):
     said = "box {box_id} as {server_name}"
     order = 3
     modes = MODES
+    checks: ClassVar[frozenset[str]] = frozenset({"registration"})
     codes: ClassVar[dict[str, str]] = {
         "register": "register the box in the Panel {panel}",
         "already": (
@@ -500,8 +503,9 @@ class Register(Step):
         if self.reconnect is not None and present(registration_path(self.root)):
             # any form, the one of a machine before DM-241 included: forgotten
             found = self.reconnect.product()
-            if found:
-                raise StepFailed("product-on-box", {"found": list[Json](found)})
+            if found:  # off: reconnected under the product
+                on_box: dict[str, Json] = {"found": list[Json](found)}
+                refuse(ctx, "registration", "product-on-box", on_box)
             return CheckResult(
                 True, local_code("reconnect", {"panel": self.panel}), {"again": True}
             )
@@ -509,8 +513,9 @@ class Register(Step):
             registration = read_registration(self.root)
         except RegistrationDamaged:
             raise StepFailed("registration-damaged") from None
-        if registration is not None:
-            raise StepFailed("already", {"box_id": registration.box_id})
+        if registration is not None:  # off: registered again
+            box: dict[str, Json] = {"box_id": registration.box_id}
+            refuse(ctx, "registration", "already", box)
         return CheckResult(True, local_code("register", {"panel": self.panel}))
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:

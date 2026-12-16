@@ -11,10 +11,19 @@ nginx always reads ``/opt/pridem/edge/certs/{fullchain,privkey}.pem`` (the key
 - ``defer`` -- the same self-signed pair, and the step ``ssl`` stays undone:
   ``incomplete {what: ssl, code: ssl:deferred}``, exit code 2; ``ssl issue``
   later;
-- ``letsencrypt`` -- a self-signed pair first (nginx cannot start without
-  one), then ``ssl`` runs certbot by HTTP-01 through the shared webroot, only
-  when every domain resolves to the box (contract 1 rule 6), and copies what
-  certbot made into the certs directory; ``nginx -t`` and reload follow.
+- ``letsencrypt`` -- a self-signed pair first when the box has none (nginx
+  cannot start without one), then ``ssl`` runs certbot by HTTP-01 through the
+  shared webroot, and copies what certbot made into the certs directory;
+  ``nginx -t`` and reload follow. Before certbot DNS is read, by the run's
+  passport -- the check ``dns``: on, a domain that resolves elsewhere is
+  ``dns-not-ready``; off (``policies.checks.dns: off``), DNS is not looked
+  at and certbot runs (FIX2 DM-309). certbot issuing nothing stops nothing:
+  behind Cloudflare's proxy (on every domain, always) HTTP-01 reaches the
+  box on 80, and its SSL mode is not seen -- so the pair in place stays (a
+  CA's is never replaced, even when it lacks a new name: in Cloudflare's
+  strict mode a self-signed pair puts the site down with 526), the step
+  says certbot's words as a warning (``certbot-refused``) and the next
+  deploy asks again (the owner's word 16.12).
 
 ``tls_files`` (order 1, before ``nginx``) places the pair; ``ssl`` (order 3,
 after ``nginx``) issues and reports ``cert_expires``. A key found with another
@@ -88,6 +97,7 @@ from pydantic import SecretStr
 
 from pridem.events import Code, Json, Secrets, strings
 from pridem.files import commit_set, private_dir, temp_of, write_set
+from pridem.runner import CommandTimedOut, Stream
 from pridem.stacks.passport import Passport
 from pridem.stacks.routes import domains
 from pridem.stacks.schema import Product
@@ -99,6 +109,7 @@ from pridem.steps.base import (
     StepFailed,
     Verified,
     local_code,
+    refuse,
 )
 from pridem.steps.compose import out
 from pridem.steps.edge import (
@@ -144,10 +155,12 @@ def _passport(fetched: Fetched) -> Passport:
     return fetched.passport
 
 
-def key_mode(root: Path, code: str = "key-mode") -> None:
+def key_mode(ctx: StepContext, root: Path) -> None:
+    """The TLS key is 0600 -- the check ``file_modes``; never re-moded."""
     key = key_path(root)
     if key.exists() and mode_of(key) != oct(0o600):
-        raise StepFailed(code, {"path": str(key), "mode": mode_of(key)})
+        found: dict[str, Json] = {"path": str(key), "mode": mode_of(key)}
+        refuse(ctx, "file_modes", "key-mode", found)
 
 
 def cert_facts(ctx: StepContext, root: Path) -> dict[str, Json]:
@@ -304,7 +317,9 @@ def served_fact(
         return "none"
     seen = served_steady(ctx, name, port, file)
     if seen != file:
-        raise StepFailed("not-served", {"served": seen or "none", "file": file})
+        params: dict[str, Json] = {"served": seen or "none", "file": file}
+        refuse(ctx, "cert_served", "not-served", params)
+        return seen or "none"
     return file
 
 
@@ -334,16 +349,17 @@ def one_key(cert: bytes, key: bytes) -> bool:
     return public.public_bytes(*form) == private.public_key().public_bytes(*form)
 
 
-def provided_pair(passport: Passport) -> tuple[bytes, bytes]:
+def provided_pair(ctx: StepContext, passport: Passport) -> tuple[bytes, bytes]:
     """The passport's pair (``ssl: provided``), checked before anything is
-    written: not of one key -- ``provided-pair-mismatch``, nothing placed."""
+    written: not of one key -- ``provided-pair-mismatch``, nothing placed (the
+    check ``cert_pair``; off -- placed as it is)."""
     tls = passport.policies.tls
     if tls is None:
         raise RuntimeError("ssl: provided comes with policies.tls (rule 5)")
     cert = tls.cert.get_secret_value().encode("ascii")
     key = tls.key.get_secret_value().encode("ascii")
     if not one_key(cert, key):
-        raise StepFailed("provided-pair-mismatch")
+        refuse(ctx, "cert_pair", "provided-pair-mismatch")
     return cert, key
 
 
@@ -359,17 +375,19 @@ def _ends(facts: dict[str, Json]) -> datetime:
     )
 
 
-def expiry(facts: dict[str, Json], now: datetime) -> dict[str, Json]:
-    """The certificate's end judged: ``expired``, ``expiring`` or the facts
-    ``days_left`` and ``renew_due``."""
+def expiry(ctx: StepContext, facts: dict[str, Json], now: datetime) -> dict[str, Json]:
+    """The certificate's end judged -- the check ``cert_expiry``: ``expired``,
+    ``expiring``; and the facts ``days_left`` and ``renew_due``."""
     left = _ends(facts) - now
-    if left <= timedelta(0):
-        raise StepFailed("expired", {"cert_expires": facts["cert_expires"]})
     days = left.days
-    if left < EXPIRING_BEFORE:
-        raise StepFailed(
-            "expiring", {"cert_expires": facts["cert_expires"], "days_left": days}
-        )
+    if left <= timedelta(0):
+        refuse(ctx, "cert_expiry", "expired", {"cert_expires": facts["cert_expires"]})
+    elif left < EXPIRING_BEFORE:
+        params: dict[str, Json] = {
+            "cert_expires": facts["cert_expires"],
+            "days_left": days,
+        }
+        refuse(ctx, "cert_expiry", "expiring", params)
     return {"days_left": days, "renew_due": left < RENEW_BEFORE}
 
 
@@ -466,32 +484,64 @@ def _copy_issued(root: Path, secrets: Secrets) -> bool:
     return True
 
 
-def issue(ctx: StepContext, root: Path, names: list[str], secrets: Secrets) -> None:
-    """certbot HTTP-01 through the shared webroot; the pair copied; reload."""
-    out(
-        ctx,
-        argv(
-            root,
-            "run",
-            "--rm",
-            "certbot",
-            "certonly",
-            "--webroot",
-            "-w",
-            "/var/www/acme",
-            "--cert-name",
-            CERT_NAME,
-            "--non-interactive",
-            "--agree-tos",
-            "--register-unsafely-without-email",
-            "--keep-until-expiring",
-            "--expand",
-            *[word for name in names for word in ("-d", name)],
-        ),
-        timeout=ctx.limits.certbot,
+CERTBOT_ANY = tuple(range(256))
+"""Any exit of certbot: a refusal is said and the run goes on (16.12)."""
+
+
+def issue(
+    ctx: StepContext, root: Path, names: list[str], secrets: Secrets
+) -> list[str] | None:
+    """certbot HTTP-01 through the shared webroot; the pair copied; reload.
+    ``None`` -- issued; else certbot's words, whole: it issued nothing, for
+    whatever reason (a domain elsewhere, Let's Encrypt refusing, its limit
+    of time), and the pair in place stays -- a CA's pair is never replaced,
+    the self-signed one is there only when the box had none (the owner's
+    word 16.12: Cloudflare's SSL mode is not seen, and in its strict mode a
+    self-signed pair puts the whole site down with 526)."""
+    said: list[str] = []
+    joining = False  # the pieces of a line longer than the runner's limit
+
+    def keep(stream: Stream, line: str, cut: bool) -> None:
+        nonlocal joining
+        ctx.on_line(stream, line, cut)
+        if joining and said:
+            said[-1] += line
+        else:
+            said.append(line)
+        joining = cut
+
+    command = argv(
+        root,
+        "run",
+        "--rm",
+        "certbot",
+        "certonly",
+        "--webroot",
+        "-w",
+        "/var/www/acme",
+        "--cert-name",
+        CERT_NAME,
+        "--non-interactive",
+        "--agree-tos",
+        "--register-unsafely-without-email",
+        "--keep-until-expiring",
+        "--expand",
+        *[word for name in names for word in ("-d", name)],
     )
+    try:
+        result = ctx.runner.run(
+            command,
+            expect=CERTBOT_ANY,
+            timeout=ctx.limits.certbot,
+            on_line=keep,
+        )
+    except CommandTimedOut:
+        return [*said, f"certbot did not end within {ctx.limits.certbot} s"]
+    if result.code != 0:
+        return [*said, f"certbot exited {result.code}"]
     _copy_issued(root, secrets)
     reload_nginx(ctx, root)
+    return None
 
 
 def renew(ctx: StepContext, root: Path, secrets: Secrets) -> bool:
@@ -510,7 +560,7 @@ def renew(ctx: StepContext, root: Path, secrets: Secrets) -> bool:
 
 def status(ctx: StepContext, root: Path) -> dict[str, Json]:
     """``ssl status``: what nginx serves -- expiry, issuer, domains, key mode."""
-    key_mode(root)
+    key_mode(ctx, root)
     return {**cert_facts(ctx, root), "key_mode": mode_of(key_path(root))}
 
 
@@ -532,6 +582,9 @@ class TlsFiles(Step):
     title = "Place the certificate files"
     order = 1
     modes = ALL_MODES
+    checks: ClassVar[frozenset[str]] = frozenset(
+        {"file_modes", "cert_pair", "cert_expiry", "cert_served"}
+    )
     codes: ClassVar[dict[str, str]] = {
         **NO_PASSPORT,
         **SERVE_CODES,
@@ -567,13 +620,15 @@ class TlsFiles(Step):
         return self.now if self.now is not None else datetime.now(UTC)
 
     def check(self, ctx: StepContext) -> CheckResult:
-        key_mode(self.root)
+        key_mode(ctx, self.root)
         names = self._names()
         if not names:
             return CheckResult(False)
         mode = _passport(self.fetched).policies.ssl
         # the passport's pair is one key's before anything is placed (B29)
-        given = provided_pair(_passport(self.fetched)) if mode == "provided" else None
+        given = (
+            provided_pair(ctx, _passport(self.fetched)) if mode == "provided" else None
+        )
         params: dict[str, Json] = {"mode": mode, "domains": list[Json](names)}
         needed = CheckResult(True, local_code("place", params), {"act": "place"})
         if not cert_path(self.root).exists() or not key_path(self.root).exists():
@@ -594,7 +649,7 @@ class TlsFiles(Step):
         passport = _passport(self.fetched)
         if check.data.get("act") != "serve":
             if passport.policies.ssl == "provided":
-                place_pair(self.root, *provided_pair(passport))
+                place_pair(self.root, *provided_pair(ctx, passport))
             else:
                 self_sign(ctx, self.root, self._names())
         if served_once(self._names()[0], self.port, ctx.limits.http) is not None:
@@ -605,12 +660,12 @@ class TlsFiles(Step):
         mode = _passport(self.fetched).policies.ssl
         if not names:
             return Verified({"mode": mode, "domains": []})
-        key_mode(self.root)
+        key_mode(ctx, self.root)
         if mode == "provided":
-            if _placed(self.root) != provided_pair(_passport(self.fetched)):
-                raise StepFailed("provided-differs")
+            if _placed(self.root) != provided_pair(ctx, _passport(self.fetched)):
+                refuse(ctx, "cert_pair", "provided-differs")
         if not pair_matches(ctx, self.root):
-            raise StepFailed("pair-mismatch")
+            refuse(ctx, "cert_pair", "pair-mismatch")
         facts = cert_facts(ctx, self.root)
         now = self._now()
         fact: dict[str, Json] = {"mode": mode, **facts}
@@ -620,7 +675,7 @@ class TlsFiles(Step):
         elif mode == "provided":
             left = _ends(facts) - now
             if left <= timedelta(0):
-                expiry(facts, now)  # expired: red
+                expiry(ctx, facts, now)  # expired: red
             fact.update(remaining(facts, now))
             if left < EXPIRING_BEFORE:  # the passport renews it: undone, not red
                 undone = Code(
@@ -628,8 +683,8 @@ class TlsFiles(Step):
                     {"cert_expires": facts["cert_expires"], "days_left": left.days},
                 )
         else:
-            fact.update(expiry(facts, now))
-        fact["key_mode"] = oct(0o600)
+            fact.update(expiry(ctx, facts, now))
+        fact["key_mode"] = mode_of(key_path(self.root))
         fact["served"] = served_fact(
             ctx, self.root, names[0], self.port, required=False
         )
@@ -645,13 +700,19 @@ class Ssl(Step):
     said = "{mode}, {days_left} days left"
     order = 3
     modes = ALL_MODES
+    checks: ClassVar[frozenset[str]] = frozenset(
+        {"dns", "file_modes", "cert_pair", "cert_expiry", "cert_served"}
+    )
     codes: ClassVar[dict[str, str]] = {
         **NO_PASSPORT,
         **SERVE_CODES,
         "issue": "issue a Let's Encrypt certificate for {domains}",
         "deferred": "the certificate is self-signed until ssl issue",
+        "not-issued": "the certificate is still self-signed after certbot: the "
+        "next deploy asks Let's Encrypt again",
+        "certbot-refused": "certbot issued no certificate for {domains}; the "
+        "pair in place stays, the next deploy asks again. certbot said: {said}",
         "dns-not-ready": "domains do not resolve to this box: {domains}",
-        "not-issued": "the certificate is still self-signed after certbot",
         "expired": "the certificate expired at {cert_expires}",
         "expiring": "the certificate ends at {cert_expires}, in {days_left} days",
         "pair-mismatch": "the TLS certificate is not of the TLS key beside it",
@@ -678,7 +739,15 @@ class Ssl(Step):
         self.port = port
         self.precheck: str | None = None
         """``ok`` -- DNS was checked before issuing; ``skipped`` -- no public IP
-        known to check it by (DM-92); ``None`` -- nothing was issued."""
+        known to check it by (DM-92); ``off`` -- the check ``dns`` is off in
+        the run's passport, DNS not looked at (FIX2 DM-309); ``None`` --
+        nothing was issued."""
+        self.dns: list[Json] | None = None
+        """The table ``{domain, resolves_to, expected}`` of the check ``dns``:
+        the ``dns`` key of the fact, ``report.dns``."""
+        self.refused: Code | None = None
+        """certbot issued nothing: ``certbot-refused`` with its words, a
+        warning of ``verify`` (16.12)."""
 
     def _names(self) -> list[str]:
         return domains(self.product, _passport(self.fetched))
@@ -695,36 +764,51 @@ class Ssl(Step):
         facts = cert_facts(ctx, self.root)
         if not facts["self_signed"] and _fresh(facts, names, self._now()):
             return CheckResult(False)
-        ip, _, wrong = dns_table(ctx, names)
-        if wrong:
-            raise StepFailed("dns-not-ready", {"domains": list[Json](wrong)})
-        # no public IP known: no precheck -- Let's Encrypt checks it (DM-92)
-        self.precheck = "ok" if ip is not None else "skipped"
+        if "dns" in ctx.off:  # no look at DNS at all: certbot is asked
+            self.precheck = "off"
+        else:
+            ip, self.dns, wrong = dns_table(ctx, names)
+            # no public IP known: no precheck -- Let's Encrypt checks it (DM-92)
+            self.precheck = "skipped" if ip is None else "ok"
+            if wrong:
+                refuse(ctx, "dns", "dns-not-ready", {"domains": list[Json](wrong)})
         return CheckResult(True, local_code("issue", {"domains": list[Json](names)}))
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:
-        issue(ctx, self.root, self._names(), self.secrets)
+        names = self._names()
+        said = issue(ctx, self.root, names, self.secrets)
+        if said is not None:  # the pair in place stays: a word, not a stop
+            params: dict[str, Json] = {
+                "domains": list[Json](names),
+                "said": "\n".join(said),
+            }
+            self.refused = local_code("certbot-refused", params)
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         mode = _passport(self.fetched).policies.ssl
         names = self._names()
         if not names:
             return Verified({"mode": mode, "domains": []})
-        key_mode(self.root)
+        key_mode(ctx, self.root)
         if not pair_matches(ctx, self.root):
-            raise StepFailed("pair-mismatch")
+            refuse(ctx, "cert_pair", "pair-mismatch")
         facts = cert_facts(ctx, self.root)
-        judged = expiry(facts, self._now())
-        if mode == "letsencrypt" and facts["self_signed"]:
-            raise StepFailed("not-issued")
+        judged = expiry(ctx, facts, self._now())
+        warnings: tuple[Code, ...] = ()
+        if self.refused is not None:
+            warnings = (self.refused,)
+        elif mode == "letsencrypt" and facts["self_signed"]:
+            warnings = (local_code("not-issued"),)  # a word, not a stop (16.12)
         fact: dict[str, Json] = {"mode": mode, **facts, **judged}
         if self.precheck is not None:
             fact["precheck"] = self.precheck
+        if self.dns is not None:
+            fact["dns"] = self.dns
         # nginx is up after its step: it serves the file, steadily
         fact["served"] = served_fact(ctx, self.root, names[0], self.port, required=True)
         if mode == "defer":
-            return Verified(fact, incomplete=Code("deferred"))
-        return Verified(fact)
+            return Verified(fact, incomplete=Code("deferred"), warnings=warnings)
+        return Verified(fact, warnings=warnings)
 
 
 class SslRenew(Step):
@@ -738,6 +822,9 @@ class SslRenew(Step):
     title = "Renew the certificate"
     order = 1
     modes = RENEW_MODES
+    checks: ClassVar[frozenset[str]] = frozenset(
+        {"file_modes", "cert_pair", "cert_expiry", "cert_served"}
+    )
     codes: ClassVar[dict[str, str]] = {
         **NO_PASSPORT,
         **SERVE_CODES,
@@ -751,7 +838,7 @@ class SslRenew(Step):
         "pair-mismatch": "the TLS certificate is not of the TLS key beside it",
         "expired": "the certificate expired at {cert_expires}",
         "expiring": "the certificate ends at {cert_expires}, in {days_left} days",
-        "not-issued": "no Let's Encrypt certificate yet: ssl issue when DNS is ready",
+        "not-issued": "no Let's Encrypt certificate yet: the next deploy asks for it",
         "no-lineage": "a CA's certificate with no certbot lineage, ending at "
         "{cert_expires}: ssl issue renews it",
     }
@@ -780,14 +867,14 @@ class SslRenew(Step):
         return cert_path(self.root).exists() or key_path(self.root).exists()
 
     def check(self, ctx: StepContext) -> CheckResult:
-        key_mode(self.root)
+        key_mode(ctx, self.root)
         if not self._placed():
             return CheckResult(False)  # nothing placed: nothing to renew (B30)
         mode = _passport(self.fetched).policies.ssl
         if mode == "letsencrypt" and issued(self.root):
             return CheckResult(True, local_code("renew"), {"act": "renew"})
         if mode == "provided":
-            given = provided_pair(_passport(self.fetched))  # before writing (B29)
+            given = provided_pair(ctx, _passport(self.fetched))  # before writing (B29)
             if _placed(self.root) != given:
                 return CheckResult(True, local_code("place"), {"act": "place"})
             return self._serving(ctx)
@@ -827,7 +914,7 @@ class SslRenew(Step):
                 reload_nginx(ctx, self.root)
             return
         if what == "place":
-            place_pair(self.root, *provided_pair(_passport(self.fetched)))
+            place_pair(self.root, *provided_pair(ctx, _passport(self.fetched)))
         elif what == "sign":
             self_sign(ctx, self.root, strings(check.data.get("domains")))
         reload_nginx(ctx, self.root)
@@ -836,11 +923,11 @@ class SslRenew(Step):
         mode = _passport(self.fetched).policies.ssl
         if not self._placed():
             return Verified({"mode": mode, "placed": False})
-        key_mode(self.root)
+        key_mode(ctx, self.root)
         if not pair_matches(ctx, self.root):
-            raise StepFailed("pair-mismatch")
+            refuse(ctx, "cert_pair", "pair-mismatch")
         found = status(ctx, self.root)
-        judged = expiry(found, self._now())
+        judged = expiry(ctx, found, self._now())
         fact: dict[str, Json] = {"mode": mode, **found, **judged}
         if self.renewed is not None:
             # DM-231: certbot renewed the pair, or said it is not due yet --

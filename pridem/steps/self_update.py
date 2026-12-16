@@ -74,6 +74,7 @@ from pridem.steps.base import (
     StepFailed,
     Verified,
     local_code,
+    refuse,
 )
 from pridem.steps.compose import out
 from pridem.steps.timers import UNIT_DIR
@@ -151,6 +152,7 @@ class ReleaseOf(Step):
     said = "{tag} at {commit}"
     order = 1
     modes = MODES
+    checks: ClassVar[frozenset[str]] = frozenset({"self_update"})
     codes: ClassVar[dict[str, str]] = {
         "fetch": "read the pins of {tag} from {source}",
         "not-a-release": "{tag} is not a release of the machine: {why}",
@@ -173,7 +175,8 @@ class ReleaseOf(Step):
         if _current(self.root) == target.resolve():
             said = _says(ctx, target / "venv" / "bin" / "pridem")
             if said != f"pridem {self.release.version}":  # never the machine in use
-                raise StepFailed("current-differs", {"path": str(target), "tag": tag})
+                found = {"path": str(target), "tag": tag}
+                refuse(ctx, "self_update", "current-differs", found)
             self.release.nothing = True
             return CheckResult(False)
         return CheckResult(
@@ -331,6 +334,7 @@ class Schema(Step):
     said = "{release}"
     order = 3
     modes = MODES
+    checks: ClassVar[frozenset[str]] = frozenset({"self_update"})
     codes: ClassVar[dict[str, str]] = {
         "schema-differs": (
             "state.json of the box is of schema {box}, the release writes "
@@ -359,7 +363,8 @@ class Schema(Step):
             return CheckResult(False)
         box, release = self._box(), self._release(ctx)
         if box is not None and box != release:
-            raise StepFailed("schema-differs", {"box": box, "release": release})
+            found = {"box": box, "release": release}
+            refuse(ctx, "self_update", "schema-differs", found)
         return CheckResult(False)
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:
@@ -379,6 +384,7 @@ class Switch(Step):
     said = "current -> {path}"
     order = 4
     modes = MODES
+    checks: ClassVar[frozenset[str]] = frozenset({"self_update"})
     codes: ClassVar[dict[str, str]] = {
         "switch": "turn current to {path}",
         "not-switched": "current is {found}, not {path}",
@@ -405,9 +411,8 @@ class Switch(Step):
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         found = _current(self.root)
         if found != self.target.resolve():
-            raise StepFailed(
-                "not-switched", {"path": str(self.target), "found": str(found)}
-            )
+            seen = {"path": str(self.target), "found": str(found)}
+            refuse(ctx, "self_update", "not-switched", seen)
         said = _says(ctx, self.root / "current" / "venv" / "bin" / "pridem")
         return Verified({"path": str(self.target), "version": said})
 
@@ -421,6 +426,7 @@ class AgentRestart(Step):
     said = "{agent}"
     order = 5
     modes = MODES
+    checks: ClassVar[frozenset[str]] = frozenset({"units"})
     codes: ClassVar[dict[str, str]] = {
         "restart": "restart {unit}",
         "not-active": "{unit} is {state} after its restart",
@@ -457,7 +463,8 @@ class AgentRestart(Step):
             return Verified({"agent": why})
         state = self._active(ctx)
         if state != "active":
-            raise StepFailed("not-active", {"unit": UNIT, "state": state})
+            refuse(ctx, "units", "not-active", {"unit": UNIT, "state": state})
+            return Verified({"agent": f"{UNIT} {state or 'in no state'}"})
         return Verified({"agent": f"{UNIT} restarted"})
 
 
@@ -470,6 +477,7 @@ class Leftover(Step):
     said = "{removed}"
     order = 1
     modes = MODES
+    checks: ClassVar[frozenset[str]] = frozenset({"cleanup"})
     codes: ClassVar[dict[str, str]] = {
         "remove": "remove {path}",
         "not-removed": "{path} is still there after its removal",
@@ -496,5 +504,5 @@ class Leftover(Step):
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         removed = str(self.target) if check.needed else "nothing"
         if check.needed and self.target.exists():
-            raise StepFailed("not-removed", {"path": str(self.target)})
+            refuse(ctx, "cleanup", "not-removed", {"path": str(self.target)})
         return Verified({"removed": removed})

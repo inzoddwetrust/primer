@@ -7,12 +7,11 @@ always runs with ``DPkg::Lock::Timeout``, no lock is removed and no process
 killed. Every step reads its fact back: a package is installed when
 ``dpkg-query`` says so, not when ``apt`` exited 0.
 
-- ``preflight`` -- Ubuntu 24.04, root, free disk, a living docker if docker is
-  installed, and DNS: each domain resolves to the box's public IP (two echo
-  services must agree) and nowhere else -- an extra A record, say an old box's,
-  is a mismatch. It has no ``act``; it fails before any step acts.
-  The table ``{domain, resolves_to, expected}`` is the ``dns`` key of its
-  fact, which the verdict builder copies to ``report.dns``.
+- ``preflight`` -- Ubuntu 24.04 (the check ``os``), root, free disk (the
+  check ``disk``), a living docker if docker is installed. It has no ``act``;
+  it fails before any step acts. DNS is not its: ``ssl`` reads it before
+  certbot, by the run's passport (FIX2 DM-309) -- ``dns_table`` is here, the
+  host's.
 - ``wait_host_quiet`` -- ``cloud-init status --wait`` when cloud-init is
   installed (0 and 2, a recoverable error, go on; 1 is red), the
   ``apt-daily*`` timers stopped for the run, the ``apt-daily*`` services waited
@@ -33,8 +32,10 @@ killed. Every step reads its fact back: a package is installed when
   that is not internal is red, never recreated -- it is not this machine's.
 - ``locale`` -- a UTF-8 locale: the console writes ``→ — ✓ ✗``.
 
-Steps get their inputs from whoever builds the plan (domains, limits) and read
-host files under ``root``; the machine's limits are constants.
+Steps get their inputs from whoever builds the plan (limits) and read host
+files under ``root``; the machine's limits are constants. The checks of these
+steps (``refuse``) stand before ``fetch_passport``: their switches are the
+box's copy of the passport, as the limits are (FIX2 DM-309).
 """
 
 import fcntl
@@ -61,6 +62,7 @@ from pridem.steps.base import (
     _Command,
     limit_of,
     local_code,
+    refuse,
 )
 from pridem.steps.base import Step as _Step
 from pridem.steps.compose import EGRESS_NETWORK, NETWORK
@@ -267,8 +269,9 @@ def dns_table(
 ) -> tuple[str | None, list[Json], list[str]]:
     """The box's public IP, ``domain -> resolves_to -> expected`` for each
     domain, and the domains that do not resolve to the box (contract 1 rule
-    6). ``preflight`` and ``ssl`` (DM-17) read DNS by this one function. With
-    no public IP known no domain is judged: ``expected`` is ``unknown``."""
+    6). ``ssl`` reads DNS by this function, before certbot (DM-17; FIX2
+    DM-309: ``preflight`` no longer). With no public IP known no domain is
+    judged: ``expected`` is ``unknown``."""
     ip = public_ip(ctx)
     table: list[Json] = []
     wrong: list[str] = []
@@ -289,26 +292,19 @@ class Preflight(_HostStep):
     title = "Check the server"
     said = "{os}, {free_gib} GB free, docker {docker}"
     order = 1
+    checks: ClassVar[frozenset[str]] = frozenset({"os", "disk"})
     codes: ClassVar[dict[str, str]] = {
         "not-ubuntu": "needs Ubuntu 24.04, found {found}",
         "not-root": "needs root, runs as uid {uid}",
         "disk-low": "{free_bytes} bytes free on {path}, needs {needs_bytes}",
         "docker-dead": "docker is installed and does not answer",
-        "dns-mismatch": "domains do not resolve to this box: {domains}",
     }
 
-    def __init__(
-        self,
-        root: Path = Path("/"),
-        *,
-        domains: Sequence[str] = (),
-        min_free: int = 0,
-    ) -> None:
+    def __init__(self, root: Path = Path("/"), *, min_free: int = 0) -> None:
         """``min_free`` -- bytes, ``policies.host.disk_min_free``; 0 -- the
         default: the run stops only when nothing is free (DM-309, the owner's
         word 14.12)."""
         super().__init__(root)
-        self.domains = tuple(domains)
         self.min_free = min_free
 
     def check(self, ctx: StepContext) -> CheckResult:
@@ -327,7 +323,7 @@ class Preflight(_HostStep):
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         found = self._os()
         if found != "ubuntu 24.04":
-            raise StepFailed("not-ubuntu", {"found": found or "none"})
+            refuse(ctx, "os", "not-ubuntu", {"found": found or "none"})
         _, uid = _out(ctx, ["id", "-u"])
         if uid != ["0"]:
             raise StepFailed("not-root", {"uid": uid[0] if uid else "?"})
@@ -336,11 +332,17 @@ class Preflight(_HostStep):
         free_gib = round(free / 2**30, 1)  # said, never compared (DM-309)
         needs = max(self.min_free, 1)
         if free < needs:
-            raise StepFailed(
-                "disk-low",
-                {"free_bytes": free, "path": str(self.root), "needs_bytes": needs},
-            )
-        fact: dict[str, Json] = {"os": found, "root": True, "free_gib": free_gib}
+            params: dict[str, Json] = {
+                "free_bytes": free,
+                "path": str(self.root),
+                "needs_bytes": needs,
+            }
+            refuse(ctx, "disk", "disk-low", params)
+        fact: dict[str, Json] = {
+            "os": found or "none",
+            "root": True,
+            "free_gib": free_gib,
+        }
         if _installed(ctx, "docker.io"):
             code, version = _out(
                 ctx,
@@ -350,12 +352,6 @@ class Preflight(_HostStep):
             if code != 0:
                 raise StepFailed("docker-dead")
             fact["docker"] = version[0] if version else ""
-        if self.domains:
-            ip, table, wrong = dns_table(ctx, self.domains)
-            fact["public_ip"] = ip if ip is not None else UNKNOWN
-            fact["dns"] = table
-            if wrong:
-                raise StepFailed("dns-mismatch", {"domains": _j(wrong)}, fact)
         return Verified(fact)
 
 
@@ -367,6 +363,7 @@ class WaitHostQuiet(_HostStep):
     title = "Wait for apt to finish"
     order = 2
     for_the_run = True
+    checks: ClassVar[frozenset[str]] = frozenset({"host_quiet"})
     codes: ClassVar[dict[str, str]] = {
         "pause": "stop {timers} and wait for {services}",
         "host-busy": "{services} still running",
@@ -419,8 +416,9 @@ class WaitHostQuiet(_HostStep):
         limit = ctx.limits.host_quiet
         deadline = math.inf if limit is None else self.clock() + limit
         while busy := [service for service in APT_SERVICES if _busy(ctx, service)]:
-            if self.clock() >= deadline:
-                raise StepFailed("host-busy", {"services": _j(busy)})
+            if self.clock() >= deadline:  # off: the run goes on past the limit
+                refuse(ctx, "host_quiet", "host-busy", {"services": _j(busy)})
+                break
             ctx.interrupt.check()  # a signal ends the wait (DM-45)
             (self.sleep or ctx.interrupt.sleep)(self.poll_s)
             ctx.interrupt.check()
@@ -429,11 +427,11 @@ class WaitHostQuiet(_HostStep):
         paused = _paused(self.root)
         running = [timer for timer in paused if _active(ctx, timer)]
         if running:
-            raise StepFailed("timers-running", {"timers": _j(running)})
+            refuse(ctx, "host_quiet", "timers-running", {"timers": _j(running)})
         busy = [service for service in APT_SERVICES if _busy(ctx, service)]
         if busy:
-            raise StepFailed("host-busy", {"services": _j(busy)})
-        return Verified({"paused": _j(paused), "busy": []})
+            refuse(ctx, "host_quiet", "host-busy", {"services": _j(busy)})
+        return Verified({"paused": _j(paused), "busy": _j(busy)})
 
 
 def _paused(root: Path) -> list[str]:
@@ -487,6 +485,7 @@ class RestoreTimers(_HostStep):
     title = "Start the apt timers again"
     idle = "restored"
     order = 1
+    checks: ClassVar[frozenset[str]] = frozenset({"host_quiet"})
     codes: ClassVar[dict[str, str]] = {
         "restore": "start {timers}",
         "timers-stopped": "{timers} did not start again",
@@ -510,7 +509,7 @@ class RestoreTimers(_HostStep):
         timers = strings(check.data.get("timers"))
         stopped = [timer for timer in timers if not _active(ctx, timer)]
         if stopped:
-            raise StepFailed("timers-stopped", {"timers": _j(stopped)})
+            refuse(ctx, "host_quiet", "timers-stopped", {"timers": _j(stopped)})
         return Verified(
             {"restored": _j(timers), "record": (self.root / PAUSED).exists()}
         )
@@ -520,6 +519,7 @@ class ProvisionHost(_HostStep):
     name = "provision_host"
     title = "Install host packages"
     order = 3
+    checks: ClassVar[frozenset[str]] = frozenset({"host_packages"})
     codes: ClassVar[dict[str, str]] = {
         "install": "install {packages}",
         "configure": "configure what dpkg left half done",
@@ -570,9 +570,9 @@ class ProvisionHost(_HostStep):
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         missing = [package for package in self.packages if not _installed(ctx, package)]
         if missing:
-            raise StepFailed("package-missing", {"packages": _j(missing)})
+            refuse(ctx, "host_packages", "package-missing", {"packages": _j(missing)})
         if _audit(ctx):
-            raise StepFailed("dpkg-unconfigured")
+            refuse(ctx, "host_packages", "dpkg-unconfigured")
         if not _active(ctx, "docker"):
             raise StepFailed("docker-dead")
         _, version = _out(ctx, ["docker", "version", "--format", "{{.Server.Version}}"])
@@ -608,6 +608,7 @@ class DaemonJson(_HostStep):
     name = "daemon_json"
     title = "Configure docker"
     order = 4
+    checks: ClassVar[frozenset[str]] = frozenset({"log_driver"})
     codes: ClassVar[dict[str, str]] = {
         "log-driver": "set docker's log driver to local",
         "restart": "set docker's log driver to local and restart docker",
@@ -663,13 +664,16 @@ class DaemonJson(_HostStep):
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         written = self._config().get("log-driver")
         if written != "local":
-            raise StepFailed("log-driver-wrong", {"found": str(written or "none")})
+            refuse(
+                ctx, "log_driver", "log-driver-wrong", {"found": str(written or "none")}
+            )
         found = self._running(ctx)
         fact: dict[str, Json] = {"log_driver": found or "none", "daemon_json": "local"}
         if found == "local":
             return Verified(fact)
         if ctx.mode == "install":
-            raise StepFailed("log-driver-wrong", {"found": found or "none"})
+            refuse(ctx, "log_driver", "log-driver-wrong", {"found": found or "none"})
+            return Verified(fact)
         return Verified(
             fact, incomplete=local_code("restart-needed", {"found": found or "none"})
         )
@@ -679,6 +683,7 @@ class EnsureNetwork(_HostStep):
     name = "ensure_network"
     title = "Create the networks"
     order = 5
+    checks: ClassVar[frozenset[str]] = frozenset({"network"})
     codes: ClassVar[dict[str, str]] = {
         "create": "create the internal docker networks {networks}",
         "missing": "the docker network {network} is missing",
@@ -702,8 +707,8 @@ class EnsureNetwork(_HostStep):
             internal = self._internal(ctx, network)
             if internal is None:
                 missing.append(network)
-            elif not internal:
-                raise StepFailed("not-internal", {"network": network})
+            elif not internal:  # not this machine's: never recreated
+                refuse(ctx, "network", "not-internal", {"network": network})
         if not missing:
             return CheckResult(False)
         return CheckResult(
@@ -728,19 +733,22 @@ class EnsureNetwork(_HostStep):
             )
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
+        every = True
         for network in NETWORKS:
             internal = self._internal(ctx, network)
             if internal is None:
-                raise StepFailed("missing", {"network": network})
-            if not internal:
-                raise StepFailed("not-internal", {"network": network})
-        return Verified({"networks": _j(NETWORKS), "internal": True})
+                refuse(ctx, "network", "missing", {"network": network})
+            elif not internal:
+                refuse(ctx, "network", "not-internal", {"network": network})
+            every = every and internal is True
+        return Verified({"networks": _j(NETWORKS), "internal": every})
 
 
 class Locale(_HostStep):
     name = "locale"
     title = "Set the locale"
     order = 6
+    checks: ClassVar[frozenset[str]] = frozenset({"locale"})
     codes: ClassVar[dict[str, str]] = {
         "set": "set LANG={lang}",
         "not-utf8": "LANG is {found}, not UTF-8",
@@ -765,14 +773,13 @@ class Locale(_HostStep):
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         lang = self._lang()
         if lang not in UTF8_LOCALES:
-            raise StepFailed("not-utf8", {"found": lang or "none"})
-        return Verified({"lang": lang})
+            refuse(ctx, "locale", "not-utf8", {"found": lang or "none"})
+        return Verified({"lang": lang or "none"})
 
 
 def host_steps(
     root: Path = Path("/"),
     *,
-    domains: Sequence[str] = (),
     min_free: int = 0,
     network: bool = True,
 ) -> tuple[list[_Step], list[_Step]]:
@@ -783,7 +790,7 @@ def host_steps(
     the machine's networks, and in ``reinstall`` it runs after the host's
     ladder in one plan (DM-86 FIX: the stack after it could not come up)."""
     main: list[_Step] = [
-        Preflight(root, domains=domains, min_free=min_free),
+        Preflight(root, min_free=min_free),
         WaitHostQuiet(root),
         ProvisionHost(root),
         DaemonJson(root),

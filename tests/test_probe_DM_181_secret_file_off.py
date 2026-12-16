@@ -25,6 +25,7 @@ from pridem.stacks.env import DERIVED_PLACEHOLDER, resolve
 from pridem.stacks.options import LITERAL
 from pridem.stacks.schema import Product
 from pridem.stacks.seams import SeamMemory
+from pridem.steps.base import StepContext
 
 PATH = "/run/primer/probe.key"
 VALUE = "pridem-planted-option-file-181\nits second line\n"
@@ -92,7 +93,11 @@ def test_derive_env_reads_the_file_back_green(tmp_path: Path) -> None:
     """``derive_env``'s ``verify`` begins with ``read_back`` and nothing
     waiting -- the whole env file after ``derive``; called here as it calls
     it, before its compose check (DM-182), which runs compose: a stack with a
-    ``derived`` key beside the option's file."""
+    ``derived`` key beside the option's file.
+
+    Changed by FIX2 DM-309: ``read_back`` takes the step's context -- its
+    checks (``env_file``) refuse through it, and the passport may turn them
+    off."""
     env = {**BOTH, "BOT_URL": {"source": "derived", "run": "x"}}
     stack = _stack(tmp_path / "s", env)
     root, fetched = box(tmp_path, passport_data())
@@ -105,7 +110,8 @@ def test_derive_env_reads_the_file_back_green(tmp_path: Path) -> None:
     )
     assert derived != on_disk
     file.write_text(derived)
-    verified = step.read_back(waiting=())
+    ctx = StepContext(FakeRunner(), "deploy", "test", "aivis", lambda *_: None)
+    verified = step.read_back(ctx, waiting=())
     assert verified.fact["keys"] == 2, verified.fact  # PROBE_URL, BOT_URL
     assert step.rendered["PROBE_URL"] == LITERAL and "AGE_KEY" not in step.rendered
 

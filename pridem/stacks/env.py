@@ -139,11 +139,14 @@ def private_mode(path: Path, code: str) -> None:
         raise StepFailed(code, {"path": str(path), "mode": mode})
 
 
-def read_minted(path: Path) -> dict[str, str]:
-    """The minted secrets of a stack; ``{}`` when it has none yet."""
+def read_minted(path: Path, *, checked: bool = True) -> dict[str, str]:
+    """The minted secrets of a stack; ``{}`` when it has none yet.
+    ``checked=False`` -- its mode was judged by the caller (the check
+    ``file_modes`` of ``render_env``, FIX2 DM-309)."""
     if not path.exists():
         return {}
-    private_mode(path, "minted-mode")
+    if checked:
+        private_mode(path, "minted-mode")
     try:
         data = load_yaml_mapping(path)
     except ContractError:

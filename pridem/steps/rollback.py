@@ -16,7 +16,14 @@ from collections.abc import Sequence
 from typing import ClassVar
 
 from pridem.events import Json
-from pridem.steps.base import CheckResult, Mode, Step, StepContext, StepFailed, Verified
+from pridem.steps.base import (
+    CheckResult,
+    Mode,
+    Step,
+    StepContext,
+    Verified,
+    refuse,
+)
 from pridem.steps.migrate import Migrate, running_head
 
 DEPLOY: frozenset[Mode] = frozenset({"deploy"})
@@ -32,6 +39,7 @@ class RollbackCheck(Step):
     title = "Check the roll-back"
     order = 1
     modes = DEPLOY
+    checks: ClassVar[frozenset[str]] = frozenset({"rollback_db"})
     codes: ClassVar[dict[str, str]] = {
         **{
             key: text
@@ -58,12 +66,12 @@ class RollbackCheck(Step):
             head = migrate.target_head(ctx)
             live = running_head(ctx, migrate.compose)
             if live is None:
-                raise StepFailed("head-unread", {"entry": entry})
-            if live != head:
+                refuse(ctx, "rollback_db", "head-unread", {"entry": entry})
+            elif live != head:
                 moved.append(entry)
             heads[entry] = head
         if moved:
-            raise StepFailed("migrated", {"entries": moved})
+            refuse(ctx, "rollback_db", "migrated", {"entries": moved})
         return CheckResult(False, data={"heads": heads})
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:

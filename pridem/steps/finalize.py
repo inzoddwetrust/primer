@@ -39,6 +39,7 @@ from pridem.steps.base import (
     StepFailed,
     Verified,
     local_code,
+    refuse,
 )
 from pridem.steps.compose import override_file
 from pridem.steps.passport import NO_PASSPORT, Fetched
@@ -58,6 +59,7 @@ class Finalize(Step):
     title = "Switch to the new release"
     order = 2
     modes = ALL_MODES
+    checks: ClassVar[frozenset[str]] = frozenset({"finalize"})
     codes: ClassVar[dict[str, str]] = {
         **NO_PASSPORT,
         "switch": "switch current of {stacks}",
@@ -212,31 +214,35 @@ class Finalize(Step):
             link = current_link(self.root, stack)
             found = os.readlink(link) if link.is_symlink() else "none"
             if Path(found) != release:
-                raise StepFailed(
-                    "not-switched",
-                    {"stack": stack, "found": found, "release": str(release)},
-                )
+                params: dict[str, Json] = {
+                    "stack": stack,
+                    "found": found,
+                    "release": str(release),
+                }
+                refuse(ctx, "finalize", "not-switched", params)
         env = self._env_behind()
         if env:
-            raise StepFailed("env", {"stack": env[0]})
+            refuse(ctx, "finalize", "env", {"stack": env[0]})
         overrides = self._overrides_behind()
         if overrides:
             stack, entry = overrides[0]
-            raise StepFailed("override", {"stack": stack, "entry": entry})
+            refuse(ctx, "finalize", "override", {"stack": stack, "entry": entry})
         for stack in sorted(self.releases):
             left = secret_files.unnamed(self.root, stack)
             if left:
-                raise StepFailed("secret-files", {"stack": stack, "count": len(left)})
+                counted: dict[str, Json] = {"stack": stack, "count": len(left)}
+                refuse(ctx, "finalize", "secret-files", counted)
         state = self.box.read_state()
         wanted = self._wanted()
         for stack, name in wanted.items():
             if state is None or state.current.get(stack) != name:
-                raise StepFailed("state", {"stack": stack, "release": name})
+                refuse(ctx, "finalize", "state", {"stack": stack, "release": name})
         passport = self.fetched.passport
         if passport is None:
             raise StepFailed("no-passport")
         if state is None or state.passport_version != passport.version:
-            raise StepFailed("state-passport", {"passport_version": passport.version})
+            version = {"passport_version": passport.version}
+            refuse(ctx, "finalize", "state-passport", version)
         current: dict[str, Json] = dict[str, Json](wanted)
         return Verified(
             {

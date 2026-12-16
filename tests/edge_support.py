@@ -17,6 +17,7 @@ from plan_support import ListSink
 from pridem.events import PlanOutcome
 from pridem.plan import Plan, StackSteps
 from pridem.runner import FakeCall, FakeRunner, OnLine, Result, Stream, SubprocessRunner
+from pridem.stacks.passport import NO_LIMITS, Limits
 from pridem.stacks.schema import PRIMER_YAML, Product
 from pridem.steps.base import Step
 from pridem.steps.edge import NGINX_IMAGE, argv
@@ -373,8 +374,16 @@ def exec_call(root: Path, *command: str, code: int = 0) -> FakeCall:
 
 
 def run(
-    steps: Sequence[Step], runner: FakeRunner, *, mode: str = "install"
+    steps: Sequence[Step],
+    runner: FakeRunner,
+    *,
+    mode: str = "install",
+    limits: Limits = NO_LIMITS,
+    off: frozenset[str] = frozenset(),
 ) -> tuple[PlanOutcome, ListSink]:
+    """``steps`` in the edge's stack; ``limits`` -- the passport's
+    ``policies.limits`` (FIX DM-309: certbot's limit, for its probe); ``off``
+    -- the checks its ``policies.checks`` turns off (FIX2 DM-309)."""
     ticks = count()
     sink = ListSink()
     outcome = Plan(
@@ -385,5 +394,7 @@ def run(
         sink=sink,
         clock=lambda: float(next(ticks)),
         now=lambda: NOW,
+        limits=lambda: limits,
+        checks=lambda: off,
     ).run()
     return outcome, sink

@@ -96,6 +96,7 @@ from pridem.steps.base import (
     StepFailed,
     Verified,
     local_code,
+    refuse,
 )
 from pridem.steps.compose import (
     EGRESS_NETWORK,
@@ -317,6 +318,7 @@ class Egress(Step):
     idle = "hosts"
     order = 14  # after migrate (13; 13 before DM-87)
     modes = ALL_MODES
+    checks: ClassVar[frozenset[str]] = frozenset({"egress"})
     codes: ClassVar[dict[str, str]] = {
         **NO_PASSPORT,
         "render": "run the proxy for {hosts}",
@@ -494,22 +496,24 @@ class Egress(Step):
             found = self._containers(ctx, running=False)
             files = [str(path) for path in self._files()]
             if found or files:
-                raise StepFailed("proxy-left", {"found": list[Json]([*found, *files])})
+                left: dict[str, Json] = {"found": list[Json]([*found, *files])}
+                refuse(ctx, "egress", "proxy-left", left)
+                return Verified({"hosts": [], "proxy": "left", **left})
             return Verified({"hosts": [], "proxy": "absent"})
         drift = self._drift()
         if drift:
-            raise StepFailed("drift", {"files": list[Json](drift)})
+            refuse(ctx, "egress", "drift", {"files": list[Json](drift)})
         running = self._containers(ctx, running=True)
         if len(running) != 1:
             every = self._containers(ctx, running=False)
             fact = self.diagnosis(ctx, every[0]) if every else {"proxy": "none"}
-            raise StepFailed("not-running", {"count": len(running)}, fact)
+            refuse(ctx, "egress", "not-running", {"count": len(running)}, fact)
+            return Verified({"hosts": list[Json](self.hosts), **fact})  # off
         container = running[0]
         image, expected = self._image(ctx, container)
         if not image or image != expected:
-            raise StepFailed(
-                "image-wrong", {"running": image or "none", "expected": SQUID_IMAGE}
-            )
+            params = {"running": image or "none", "expected": SQUID_IMAGE}
+            refuse(ctx, "egress", "image-wrong", params)
         try:
             _, seen = out(
                 ctx,
@@ -518,34 +522,39 @@ class Egress(Step):
             )
         except CommandFailed as error:  # a container that restarts runs nothing
             fact = {**self.diagnosis(ctx, container), "exec_exit_code": error.code}
-            raise StepFailed("not-running", {"count": 0}, fact) from None
+            refuse(ctx, "egress", "not-running", {"count": 0}, fact)
+            return Verified({"hosts": list[Json](self.hosts), **fact})  # off
         if "\n".join(seen) + "\n" != config_text(self.hosts, self.ports):
-            raise StepFailed("config-not-seen")
+            refuse(ctx, "egress", "config-not-seen")
         address = self._address(ctx, container)
         refused = self._first_answer(ctx, address, container)
-        if refused != REFUSED:
-            raise StepFailed("proxy-open", {"host": SENTINEL, "status": refused})
+        if refused is not None and refused != REFUSED:
+            opened: dict[str, Json] = {"host": SENTINEL, "status": refused}
+            refuse(ctx, "egress", "proxy-open", opened)
         allowed: dict[str, Json] = {}
         denied: list[str] = []
         silent: list[str] = []
-        opened = self.ports
+        answered: dict[str, Json] = {SENTINEL: refused}
+        ports = self.ports
         # each host on its ports: 443 as before, another as <host>:<port>
         asked = [
             host if port == 443 else f"{host}:{port}"
             for host in self.hosts
-            for port in sorted(opened.get(host) or (443,))
+            for port in sorted(ports.get(host) or (443,))
         ]
         # a host of another port is no host of 443 (DM-228): the port is the
         # acl's to hold, not the host's to answer
         foreign = [
             f"{host}:443"
             for host in self.hosts
-            if 443 not in (opened.get(host) or frozenset({443}))
+            if 443 not in (ports.get(host) or frozenset({443}))
         ]
         for target in foreign:
             status = self._ask(ctx, address, target)
+            answered[target] = status
             if status != REFUSED:
-                raise StepFailed("proxy-open", {"host": target, "status": status})
+                through: dict[str, Json] = {"host": target, "status": status}
+                refuse(ctx, "egress", "proxy-open", through)
         for host in asked:
             status = self._allowed_answer(ctx, address, host)
             if status is None:
@@ -564,15 +573,12 @@ class Egress(Step):
                 **self.diagnosis(ctx, container),
                 "resolved": self._resolved(ctx, container, denied),
             }
-            raise StepFailed("host-refused", {"hosts": list[Json](denied)}, fact)
+            refuse(ctx, "egress", "host-refused", {"hosts": list[Json](denied)}, fact)
         return Verified(
             {
                 "hosts": list[Json](self.hosts),
-                "image": SQUID_IMAGE,
-                "refused": {
-                    SENTINEL: REFUSED,
-                    **dict.fromkeys(foreign, REFUSED),
-                },
+                "image": SQUID_IMAGE if image == expected else (image or "none"),
+                "refused": answered,
                 "allowed": allowed,
                 "log": self._logged(ctx, container),
             },
@@ -594,9 +600,9 @@ class Egress(Step):
             if found:
                 return found[-1]
             if self.clock() >= deadline:
-                raise StepFailed(
-                    "log-missing", {"host": SENTINEL}, self.diagnosis(ctx, container)
-                )
+                seen = self.diagnosis(ctx, container)
+                refuse(ctx, "egress", "log-missing", {"host": SENTINEL}, seen)
+                return "missing"
             ctx.interrupt.check()
             (self.sleep or ctx.interrupt.sleep)(self.poll_s)
             ctx.interrupt.check()
@@ -704,17 +710,19 @@ class Egress(Step):
             out_[host] = list[Json](found) if found else "none"
         return out_
 
-    def _first_answer(self, ctx: StepContext, address: str, container: str) -> int:
+    def _first_answer(
+        self, ctx: StepContext, address: str, container: str
+    ) -> int | None:
         """The answer for ``SENTINEL``, waiting up to ``ready_s`` for a
-        recreated proxy to answer at all."""
+        recreated proxy to answer at all; ``None`` -- silent, the check
+        ``egress`` off."""
         deadline = self._deadline(ctx)
         while (status := self._ask(ctx, address, SENTINEL)) is None:
             if self.clock() >= deadline:
-                raise StepFailed(
-                    "proxy-silent",
-                    {"address": address, "host": SENTINEL},
-                    self.diagnosis(ctx, container),
-                )
+                params: dict[str, Json] = {"address": address, "host": SENTINEL}
+                seen = self.diagnosis(ctx, container)
+                refuse(ctx, "egress", "proxy-silent", params, seen)
+                return None
             ctx.interrupt.check()  # a signal ends the wait (DM-45)
             (self.sleep or ctx.interrupt.sleep)(self.poll_s)
             ctx.interrupt.check()

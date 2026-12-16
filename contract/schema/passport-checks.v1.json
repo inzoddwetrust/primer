@@ -1,0 +1,350 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": {
+    "enum": [
+      "on",
+      "off"
+    ],
+    "type": "string"
+  },
+  "properties": {
+    "backup_integrity": {
+      "description": "a backup, a dump and an archive are what their manifest says, before and after they are written or read",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "cert_expiry": {
+      "description": "the certificate has not expired and is not in its last week",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "cert_pair": {
+      "description": "the certificate and the key are one pair; a provided pair is the passport's",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "cert_served": {
+      "description": "nginx serves the certificate on disk",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "cleanup": {
+      "description": "what the machine removed is gone (destroy, gc, the proxy, backups pruned, the old machine)",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "data_copy": {
+      "description": "a copy of a product's or a service's data is what its source holds",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "database": {
+      "description": "the database after a migrate, a reset, a restore, a swap: at the head, swapped, reset",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "database_busy": {
+      "description": "no session holds the database a restore swaps",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "db_ahead": {
+      "description": "the database is at no head the release does not know",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "disk": {
+      "description": "free disk is policies.host.disk_min_free at least (preflight)",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "dns": {
+      "description": "every domain resolves to the box before certbot is asked (ssl)",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "egress": {
+      "description": "the proxy of the box runs its config, refuses every host not listed and lets the listed ones through",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "env_file": {
+      "description": "the env file written holds the schema's keys, no placeholder",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "file_modes": {
+      "description": "a key and the passport's copy are 0600",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "finalize": {
+      "description": "the release switched is read back: links, env, overrides, secret files, state.json",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "foreign_dirs": {
+      "description": "a directory of /opt the machine writes or removes is its own",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "frontend": {
+      "description": "the front answers 200 on its domain",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "host_packages": {
+      "description": "the packages apt installed are there and dpkg is configured (provision_host)",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "host_quiet": {
+      "description": "apt's services and timers are quiet for the run, and their timers run again after it (wait_host_quiet, restore_timers)",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "image_current": {
+      "description": "the image a verb runs in is of the release in place",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "locale": {
+      "description": "the host's locale is UTF-8 (locale)",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "log_driver": {
+      "description": "docker logs with the local driver (daemon_json)",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "network": {
+      "description": "the machine's networks and the networks of the seams exist, internal, with their labels; none of them left after up",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "nginx": {
+      "description": "nginx runs the config written, in its image and networks",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "os": {
+      "description": "the host is Ubuntu 24.04 (preflight)",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "passport_version": {
+      "description": "the Panel's passport is not older than the copy",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "persistent_volumes": {
+      "description": "destroy takes no persistent volume it does not know, and none of a stack whose secrets are new",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "registration": {
+      "description": "a box registered is not registered again, a box with a product is not reconnected, a registration has its key",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "release_tree": {
+      "description": "a release directory is its commit",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "rollback_db": {
+      "description": "rollback finds the database at the head of the release it goes back to",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "self_update": {
+      "description": "the machine's release in place is what it says, its state schema is the release's, the switch is read back",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "server_name": {
+      "description": "the passport is of this server",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "services_up": {
+      "description": "the services stopped and started by the machine are as asked",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "ssh_config": {
+      "description": "the ssh config of a deploy key is as written",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "ssh_password": {
+      "description": "ssh password login is closed when the passport asks so",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "swap": {
+      "description": "the swap file made is on and in fstab (swap)",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "tests": {
+      "description": "the product's tests ran, some, and passed",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "types": {
+      "description": "the types in a release are not stale off a test box",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "units": {
+      "description": "the machine's systemd units are as written, loaded, enabled and active (timers, the agent)",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "up": {
+      "description": "every service runs the release's image and config, its jobs done, and says the release",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "volume_empty": {
+      "description": "a volume a restore fills is empty before it",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
+    "volumes_kept": {
+      "description": "gc took no volume",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    }
+  },
+  "title": "passport checks v1",
+  "type": "object"
+}

@@ -74,6 +74,7 @@ from pridem.stacks.passport import (
     Passport,
     limits_of,
     load_passport,
+    off_of,
     size_bytes,
 )
 from pridem.stacks.schema import Derived, load_primer_yaml
@@ -193,6 +194,17 @@ def refuse_busy(ctx: Context, busy: BoxBusy) -> Refused:
     """The refusal of a busy box: its object (``Busy``) is what ``--json``
     prints for the agent (DM-138); the line on stderr in every case."""
     return Refused("box-busy", {"busy": str(busy)}, busy=busy_refusal(busy))
+
+
+def run_passport(read: Fetched | None, copy: Fetched | None) -> Passport | None:
+    """The passport a run goes by at this moment (FIX2 DM-309: the switches
+    of its checks, read at each step): ``fetch_passport``'s once it has it,
+    the box's copy before -- a step before ``fetch_passport`` reads the
+    copy."""
+    for found in (read, copy):
+        if found is not None and found.passport is not None:
+            return found.passport
+    return None
 
 
 def read_copy(ctx: Context, *, replaced: bool = False) -> Fetched:
@@ -440,11 +452,15 @@ def _verdict(
                     return limits_of(found.passport)
             return NO_LIMITS
 
+        def checks() -> frozenset[str]:
+            return off_of(run_passport(read, copy))
+
         plan = Plan(
             planned.stacks,
             mode=mode,
             role=role,
             limits=limits,
+            checks=checks,
             runner=ctx.runner,
             sink=_Sinks(journal, console),
             finally_=planned.finally_,

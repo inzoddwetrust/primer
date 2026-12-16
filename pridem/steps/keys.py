@@ -56,6 +56,7 @@ from pridem.steps.base import (
     StepFailed,
     Verified,
     local_code,
+    refuse,
 )
 from pridem.steps.git import KEYS, Repo, collisions, repo, run_git
 
@@ -284,6 +285,7 @@ class DeployKey(Step):
     title = "Repository key"
     order = 1
     modes = ALL_MODES
+    checks: ClassVar[frozenset[str]] = frozenset({"ssh_config"})
     codes: ClassVar[dict[str, str]] = {
         "mint": "mint a deploy key for {repo} and show it",
         "show": "show the key of {repo}: it has no access",
@@ -406,7 +408,7 @@ class DeployKey(Step):
         if self.repo.local:
             return Verified({"repo": self.repo.address, "key": "none: file://"})
         for path in ssh_config_differs(self.root, [self.repo]):
-            raise StepFailed("ssh-config-differs", {"path": str(path)})
+            refuse(ctx, "ssh_config", "ssh-config-differs", {"path": str(path)})
         if not self._access(ctx):
             raise StepFailed(
                 "no-access",

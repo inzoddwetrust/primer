@@ -97,6 +97,7 @@ from pridem.steps.base import (
     StepFailed,
     Verified,
     local_code,
+    refuse,
 )
 from pridem.steps.compose import (
     ComposeStack,
@@ -340,6 +341,7 @@ class DbDump(Step):
     title = "Dump the database"
     order = 1
     modes = COMMAND
+    checks: ClassVar[frozenset[str]] = frozenset({"backup_integrity"})
     codes: ClassVar[dict[str, str]] = {
         "dump": "dump the database of {entry}",
         "no-app": "{stack} has no app to take the database from",
@@ -470,7 +472,8 @@ class DbDump(Step):
             raise StepFailed("dump-drift", {"stack": self.compose.entry, "path": path})
         size, digest = self.path.stat().st_size, sha256_of(self.path)
         if item.sha256 != digest:  # the same digest, the same size
-            raise StepFailed("dump-drift", {"stack": self.compose.entry, "path": path})
+            drift: dict[str, Json] = {"stack": self.compose.entry, "path": path}
+            refuse(ctx, "backup_integrity", "dump-drift", drift)
         fact: dict[str, Json] = {
             "stack": self.compose.entry,
             "path": path,
@@ -626,6 +629,7 @@ class VolumeDump(Step):
     title = "Archive the persistent volumes"
     order = 2
     modes = COMMAND
+    checks: ClassVar[frozenset[str]] = frozenset({"backup_integrity"})
     codes: ClassVar[dict[str, str]] = {
         "archive": "archive the volumes {volumes} of {entry}",
         "no-tar": "the machine's image has no tar to archive the volumes of {stack}",
@@ -695,13 +699,29 @@ class VolumeDump(Step):
                     "stack": self.compose.entry,
                     "path": str(archive),
                 }
-                raise StepFailed("container-file", path)
+                refuse(ctx, "backup_integrity", "container-file", path)
         said = [item.model_dump(mode="json") for item in self.archived]
         return Verified({"stack": self.compose.entry, "volumes": list[Json](said)})
 
 
+def _archives_sound(ctx: StepContext, directory: Path, manifests: list[Json]) -> None:
+    """Each archive of the manifest is there -- or nothing to put back -- and
+    is its digest, the check ``backup_integrity``."""
+    for manifest in manifests:
+        if not isinstance(manifest, dict):
+            continue
+        archive = directory / str(manifest["file"])
+        if not archive.is_file():
+            raise StepFailed("archive-drift", {"path": str(archive)})
+        if sha256_of(archive) != manifest.get("sha256"):
+            refuse(ctx, "backup_integrity", "archive-drift", {"path": str(archive)})
+
+
 def _volumes_back(
-    compose: ComposeStack, found: list[dict[str, Json]], check: CheckResult
+    ctx: StepContext,
+    compose: ComposeStack,
+    found: list[dict[str, Json]],
+    check: CheckResult,
 ) -> Verified:
     """The files counted in each volume put back, against the manifest."""
     wanted = {
@@ -717,7 +737,7 @@ def _volumes_back(
                 "found": seen["files"],
                 "files": wanted.get(str(seen["volume"])),
             }
-            raise StepFailed("restored-differs", params)
+            refuse(ctx, "backup_integrity", "restored-differs", params)
     return Verified({"stack": compose.entry, "volumes": list[Json](found)})
 
 
@@ -734,6 +754,7 @@ class VolumeRestore(Step):
     title = "Restore the persistent volumes"
     order = 7
     modes: frozenset[Mode] = frozenset({"install"})
+    checks: ClassVar[frozenset[str]] = frozenset({"backup_integrity", "volume_empty"})
     codes: ClassVar[dict[str, str]] = {
         "unpack": "unpack the archives of {entry} into its volumes",
         "no-tar": VolumeDump.codes["no-tar"],
@@ -764,10 +785,7 @@ class VolumeRestore(Step):
         manifests = self._manifests()
         if not manifests:
             return CheckResult(False, None, {"volumes": []})
-        for manifest in manifests:
-            archive = self.directory / str(manifest["file"])
-            if not archive.is_file() or sha256_of(archive) != manifest.get("sha256"):
-                raise StepFailed("archive-drift", {"path": str(archive)})
+        _archives_sound(ctx, self.directory, list[Json](manifests))
         if not _has_tar(ctx):
             raise StepFailed("no-tar", {"stack": self.compose.entry})
         data: dict[str, Json] = {"volumes": list[Json](manifests)}
@@ -777,6 +795,8 @@ class VolumeRestore(Step):
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:
         out(ctx, self.compose.argv("create"), timeout=ctx.limits.command)
+        # the check volume_empty off: unpacked over what is there (FIX2 DM-309)
+        guard = "" if "volume_empty" in ctx.off else '[ -z "$(ls -A /to)" ] || exit 3; '
         for manifest in _list(check.data.get("volumes")):
             if not isinstance(manifest, dict):
                 continue
@@ -788,7 +808,7 @@ class VolumeRestore(Step):
                  "--mount", f"type=bind,source={self.directory / VOLUMES},"
                  "target=/from,readonly",
                  "--entrypoint", "sh", NGINX_IMAGE,
-                 "-c", '[ -z "$(ls -A /to)" ] || exit 3; '
+                 "-c", guard +
                  'tar -xf "/from/$1.tar" -C /to && find /to -type f | wc -l',
                  "sh", volume],
                 expect=(0, 3),
@@ -799,11 +819,11 @@ class VolumeRestore(Step):
                     "stack": self.compose.entry,
                     "volume": volume,
                 }
-                raise StepFailed("volume-not-empty", params)
+                refuse(ctx, "volume_empty", "volume-not-empty", params)
             self.found.append({"volume": volume, "files": _count(lines)})
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
-        return _volumes_back(self.compose, self.found, check)
+        return _volumes_back(ctx, self.compose, self.found, check)
 
 
 class VolumeReplace(Step):
@@ -819,6 +839,7 @@ class VolumeReplace(Step):
     order = 6
     modes = COMMAND
     point_of_no_return = True
+    checks: ClassVar[frozenset[str]] = frozenset({"backup_integrity"})
     codes: ClassVar[dict[str, str]] = {
         "replace": "put the archives of {entry} in place of its volumes",
         "no-tar": VolumeDump.codes["no-tar"],
@@ -836,10 +857,7 @@ class VolumeReplace(Step):
         manifests = VolumeRestore(self.compose, directory=self.directory)._manifests()
         if not manifests:
             return CheckResult(False, None, {"volumes": []})
-        for manifest in manifests:
-            archive = self.directory / str(manifest["file"])
-            if not archive.is_file() or sha256_of(archive) != manifest.get("sha256"):
-                raise StepFailed("archive-drift", {"path": str(archive)})
+        _archives_sound(ctx, self.directory, list[Json](manifests))
         if not _has_tar(ctx):
             raise StepFailed("no-tar", {"stack": self.compose.entry})
         data: dict[str, Json] = {"volumes": list[Json](manifests)}
@@ -872,7 +890,7 @@ class VolumeReplace(Step):
             out(ctx, self.compose.argv("start"), timeout=ctx.limits.command)
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
-        return _volumes_back(self.compose, self.found, check)
+        return _volumes_back(ctx, self.compose, self.found, check)
 
 
 class DataUp(Step):
@@ -886,6 +904,7 @@ class DataUp(Step):
     title = "Start the database alone"
     order = 8
     modes: frozenset[Mode] = frozenset({"install"})
+    checks: ClassVar[frozenset[str]] = frozenset({"services_up"})
     codes: ClassVar[dict[str, str]] = {
         **{k: v for k, v in DbDump.codes.items() if k != "dump"},
         "up": "start {service} of {entry} alone, to restore its dump",
@@ -917,7 +936,7 @@ class DataUp(Step):
         service = str(check.data["service"])
         if not running(ctx, self.compose, [service]):
             params: dict[str, Json] = {"stack": self.compose.entry, "service": service}
-            raise StepFailed("not-up", params)
+            refuse(ctx, "services_up", "not-up", params)
         return Verified({"stack": self.compose.entry, "service": service})
 
 
@@ -932,6 +951,7 @@ class DbRestore(Step):
     title = "Restore the database beside the live one"
     order = 2
     modes = RESTORING
+    checks: ClassVar[frozenset[str]] = frozenset({"backup_integrity", "database"})
     codes: ClassVar[dict[str, str]] = {
         **{k: v for k, v in DbDump.codes.items() if k != "dump"},
         "restore": "restore {path} into a new database beside the one of {entry}",
@@ -973,7 +993,7 @@ class DbRestore(Step):
         """The file is what its manifest says -- a dump with no manifest, a
         dump ``pg_restore`` of the database's image reads -- before anything
         is written."""
-        drift = {"stack": self.compose.entry, "path": str(self.path)}
+        drift: dict[str, Json] = {"stack": self.compose.entry, "path": str(self.path)}
         known = _database_of(ctx, self.compose) if ctx.mode == "install" else None
         if ctx.mode == "install" and known is None:  # no DATABASE_URL: no dump
             return CheckResult(False, None, NO_DATABASE)
@@ -986,7 +1006,7 @@ class DbRestore(Step):
         if not self.path.is_file():
             raise StepFailed("dump-drift", drift)
         if self.manifest.get("sha256") != sha256_of(self.path):
-            raise StepFailed("dump-drift", drift)
+            refuse(ctx, "backup_integrity", "dump-drift", drift)
         found, _, _ = known if known is not None else _found(ctx, self.compose)
         _safe(self.compose, found)
         if not running(ctx, self.compose, [found.service]):  # R2-E13
@@ -1089,14 +1109,17 @@ class DbRestore(Step):
         if isinstance(head, str):
             now = _revision(ctx, self.compose, db, RESTORE_NEW)
             if now != head:
-                self._drop_new(ctx, db)  # nothing put in the live one's place
                 params: dict[str, Json] = {
                     "stack": self.compose.entry,
                     "head": head,
                     "current": now,
                 }
-                raise StepFailed("head-mismatch", params)
-            fact["alembic_head"] = head
+                try:  # off: the restored one stays, at its own head
+                    refuse(ctx, "database", "head-mismatch", params)
+                except StepFailed:
+                    self._drop_new(ctx, db)  # nothing put in the live one's place
+                    raise
+            fact["alembic_head"] = now
         return Verified(fact)
 
 
@@ -1133,6 +1156,7 @@ class DbSwap(Step):
     order = 3
     modes = RESTORING
     point_of_no_return = True
+    checks: ClassVar[frozenset[str]] = frozenset({"database_busy", "database"})
     codes: ClassVar[dict[str, str]] = {
         "swap": "put the restored database in the place of the one of {entry}",
         "database-busy": "{sessions} sessions hold the database of {stack}; "
@@ -1191,7 +1215,7 @@ class DbSwap(Step):
                 "stack": self.compose.entry,
                 "sessions": sessions,
             }
-            raise StepFailed("database-busy", params)
+            refuse(ctx, "database_busy", "database-busy", params)
         data: dict[str, Json] = {
             "service": found.service,
             "user": found.user,
@@ -1250,7 +1274,7 @@ class DbSwap(Step):
         db = self.restore._db(check)
         names = _names(ctx, self.compose, db)
         if db.live not in names or RESTORE_NEW in names:
-            raise StepFailed("not-swapped", {"stack": self.compose.entry})
+            refuse(ctx, "database", "not-swapped", {"stack": self.compose.entry})
         fact: dict[str, Json] = {"stack": self.compose.entry, "database": db.live}
         head = self.restore.manifest.get("alembic_head")
         if isinstance(head, str):
@@ -1261,8 +1285,8 @@ class DbSwap(Step):
                     "head": head,
                     "current": now,
                 }
-                raise StepFailed("head-mismatch", params)
-            fact["alembic_head"] = head
+                refuse(ctx, "database", "head-mismatch", params)
+            fact["alembic_head"] = now
         if RESTORE_OLD in names:
             left: dict[str, Json] = {
                 "stack": self.compose.entry,
@@ -1285,6 +1309,7 @@ class StopForRestore(Step):
     title = "Stop services for the restore"
     order = 1
     modes = COMMAND
+    checks: ClassVar[frozenset[str]] = frozenset({"services_up"})
     codes: ClassVar[dict[str, str]] = {
         **{k: v for k, v in DbDump.codes.items() if k != "dump"},
         # what db_restore's and db_reset's checks refuse with, run here first
@@ -1335,7 +1360,7 @@ class StopForRestore(Step):
                 "stack": self.compose.entry,
                 "services": list[Json](still),
             }
-            raise StepFailed("stop-failed", params)
+            refuse(ctx, "services_up", "stop-failed", params)
         return Verified({"stack": self.compose.entry, "stopped": list[Json](stop)})
 
 
@@ -1349,6 +1374,7 @@ class StartRestored(Step):
     title = "Start services after the restore"
     order = 3
     modes = COMMAND
+    checks: ClassVar[frozenset[str]] = frozenset({"services_up"})
     codes: ClassVar[dict[str, str]] = {
         "start": "start {services} of {entry} again on its database",
         "start-failed": "{services} of {stack} do not run after start",
@@ -1394,7 +1420,7 @@ class StartRestored(Step):
                 "stack": self.compose.entry,
                 "services": list[Json](down),
             }
-            raise StepFailed("start-failed", params)
+            refuse(ctx, "services_up", "start-failed", params)
         return Verified({"stack": self.compose.entry, "started": list[Json](mine)})
 
 
@@ -1412,6 +1438,7 @@ class BackupSeal(Step):
     title = "Seal the backup"
     order = 2
     modes = COMMAND
+    checks: ClassVar[frozenset[str]] = frozenset({"backup_integrity"})
     codes: ClassVar[dict[str, str]] = {
         "seal": "write the manifest of the backup {directory}",
         "backup-drift": "the backup {directory} is not what its manifest says: "
@@ -1435,10 +1462,11 @@ class BackupSeal(Step):
         manifest = read_backup(self.directory)
         found = backup_problems(self.directory, manifest)
         if found:
-            raise StepFailed(
-                "backup-drift",
-                {"directory": str(self.directory), "problems": list[Json](found)},
-            )
+            params: dict[str, Json] = {
+                "directory": str(self.directory),
+                "problems": list[Json](found),
+            }
+            refuse(ctx, "backup_integrity", "backup-drift", params)
         size = sum(d.bytes for d in manifest.databases) + sum(
             v.bytes for v in manifest.volumes
         )
@@ -1465,6 +1493,7 @@ class BackupPrune(Step):
     order = 3
     modes = COMMAND
     quiet = True  # nothing that runs, nothing a person deployed
+    checks: ClassVar[frozenset[str]] = frozenset({"cleanup"})
     codes: ClassVar[dict[str, str]] = {
         "prune": "remove the backups given to the Panel: {runs}",
         "prune-left": "the backups {runs} are still on the box",
@@ -1499,8 +1528,8 @@ class BackupPrune(Step):
         runs = [str(r) for r in _list(check.data.get("runs"))]
         left = [r for r in runs if (self.box_root / BACKUPS / r).exists()]
         if left:
-            raise StepFailed("prune-left", {"runs": list[Json](left)})
-        return Verified({"removed": list[Json](runs)})
+            refuse(ctx, "cleanup", "prune-left", {"runs": list[Json](left)})
+        return Verified({"removed": list[Json](sorted(set(runs) - set(left)))})
 
 
 class BackupScope(Step):
@@ -1601,7 +1630,7 @@ def image_is_current(
             "image_commit": seen,
             "release_commit": commit,
         }
-        raise StepFailed("image-not-current", params)
+        refuse(ctx, "image_current", "image-not-current", params)
     return commit
 
 
@@ -1699,6 +1728,7 @@ class DbReset(Step):
     order = 2
     modes = COMMAND
     point_of_no_return = True
+    checks: ClassVar[frozenset[str]] = frozenset({"image_current", "database"})
     codes: ClassVar[dict[str, str]] = {
         **{k: v for k, v in DbDump.codes.items() if k != "dump"},
         **IMAGE_CODES,
@@ -1751,7 +1781,7 @@ class DbReset(Step):
         db = self._db(check)
         before, now = str(check.data.get("oid") or ""), _oid(ctx, self.compose, db)
         if not now or now == before:
-            raise StepFailed("not-reset", {"stack": self.compose.entry})
+            refuse(ctx, "database", "not-reset", {"stack": self.compose.entry})
         head = check.data.get("head")
         current = _head(ctx, self.compose)
         if isinstance(head, str) and current != head:
@@ -1760,7 +1790,7 @@ class DbReset(Step):
                 "head": head,
                 "current": current or "none",
             }
-            raise StepFailed("head-mismatch", params)
+            refuse(ctx, "database", "head-mismatch", params)
         fact: dict[str, Json] = {
             "stack": self.compose.entry,
             "oid_before": before,
@@ -1781,6 +1811,9 @@ class DbMigrate(Step):
     order = 12
     modes = COMMAND
     point_of_no_return = True
+    checks: ClassVar[frozenset[str]] = frozenset(
+        {"image_current", "db_ahead", "database"}
+    )
     codes: ClassVar[dict[str, str]] = {**IMAGE_CODES, **MIGRATE_VERB_CODES}
 
     def __init__(self, compose: ComposeStack) -> None:
@@ -1807,7 +1840,8 @@ class DbMigrate(Step):
             "run", "--rm", "--no-deps", operands=(app, *ALEMBIC, "show")
         )
         if now is not None and unknown_head(ctx, [*show, now], now):
-            raise StepFailed("db-ahead", {"entry": self.compose.entry, "head": now})
+            ahead = {"entry": self.compose.entry, "head": now}
+            refuse(ctx, "db_ahead", "db-ahead", ahead)
         params = {
             "entry": self.compose.entry,
             "current": now or "none",
@@ -1828,8 +1862,8 @@ class DbMigrate(Step):
                 "head": head,
                 "current": now or "none",
             }
-            raise StepFailed("not-at-head", params)
-        return Verified({"stack": self.compose.entry, "alembic_head": head})
+            refuse(ctx, "database", "not-at-head", params)
+        return Verified({"stack": self.compose.entry, "alembic_head": now or "none"})
 
 
 def _seed_argv(compose: ComposeStack, run: str) -> list[str]:
@@ -1899,6 +1933,7 @@ class SeedRun(Step):
     title = "Seed the database"
     order = 4
     modes = COMMAND
+    checks: ClassVar[frozenset[str]] = frozenset({"image_current"})
     codes: ClassVar[dict[str, str]] = {
         **IMAGE_CODES,
         "no-app": "{stack} has no app to seed in",
@@ -1938,6 +1973,7 @@ class SeedReset(Step):
     order = 4
     modes = COMMAND
     point_of_no_return = True
+    checks: ClassVar[frozenset[str]] = frozenset({"image_current"})
     codes: ClassVar[dict[str, str]] = {
         **IMAGE_CODES,
         "no-app": "{stack} has no app to reset seeds in",
@@ -2020,6 +2056,7 @@ class ProjectVerb(Step):
     title = "Run the project's command"
     order = 1
     modes = COMMAND
+    checks: ClassVar[frozenset[str]] = frozenset({"image_current"})
     codes: ClassVar[dict[str, str]] = {
         **IMAGE_CODES,
         "verb": "run the verb {verb} in {service} of {entry}",
@@ -2110,6 +2147,7 @@ class _ServiceAction(Step):
 
     order = 1
     modes = COMMAND
+    checks: ClassVar[frozenset[str]] = frozenset({"services_up"})
 
     action: ClassVar[str]
 
@@ -2160,7 +2198,7 @@ class _ServiceAction(Step):
                 "services": list[Json](wrong),
                 "state": state,
             }
-            raise StepFailed("failed", params)
+            refuse(ctx, "services_up", "failed", params)
         return Verified(
             {
                 "stack": self.compose.entry,

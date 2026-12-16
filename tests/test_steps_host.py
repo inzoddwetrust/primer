@@ -30,6 +30,7 @@ from pridem.steps.host import (
     HOST_PACKAGES,
     NETWORKS,
     PAUSED,
+    UNKNOWN,
     DaemonJson,
     EnsureNetwork,
     Locale,
@@ -37,6 +38,7 @@ from pridem.steps.host import (
     ProvisionHost,
     RestoreTimers,
     WaitHostQuiet,
+    dns_table,
     host_steps,
 )
 
@@ -112,9 +114,7 @@ def run(
         return plan.run()
 
 
-def preflight_calls(
-    domains: dict[str, str] | None = None, docker: bool = True
-) -> list[FakeCall]:
+def preflight_calls(docker: bool = True) -> list[FakeCall]:
     calls = [call("id", "-u", lines=("0",)), dpkg("docker.io", docker)]
     if docker:
         calls.append(
@@ -126,16 +126,51 @@ def preflight_calls(
                 lines=("27.5.1",),
             )
         )
-    if domains is not None:
-        calls += [
-            call("curl", "-fsS", "--max-time", "10", url, lines=(IP,))
-            for url in ECHO_SERVICES
-        ]
-        calls += [
-            call("getent", "ahostsv4", name, lines=(f"{ip}   STREAM {name}",))
-            for name, ip in domains.items()
-        ]
     return calls
+
+
+def dns_calls(domains: dict[str, str]) -> list[FakeCall]:
+    """``dns_table`` asked: both echo services say ``IP``, each domain its
+    address."""
+    calls = [
+        call("curl", "-fsS", "--max-time", "10", url, lines=(IP,))
+        for url in ECHO_SERVICES
+    ]
+    calls += [
+        call("getent", "ahostsv4", name, lines=(f"{ip}   STREAM {name}",))
+        for name, ip in domains.items()
+    ]
+    return calls
+
+
+class _Dns(Step):
+    """A step that reads DNS by ``dns_table`` -- as ``ssl`` does before
+    certbot (FIX2 DM-309) -- and says what it found: ``wrong`` -- the domains
+    that do not resolve to the box."""
+
+    name = "dns_look"
+    order = 1
+    modes = frozenset({"install", "deploy", "reinstall"})
+    codes = {"look": "look"}
+
+    def __init__(self, domains: list[str]) -> None:
+        self.domains = domains
+
+    def check(self, ctx):  # type: ignore[no-untyped-def]
+        from pridem.steps.base import CheckResult
+
+        return CheckResult(False)
+
+    def act(self, ctx, check):  # type: ignore[no-untyped-def]
+        raise AssertionError("no act")
+
+    def verify(self, ctx, check):  # type: ignore[no-untyped-def]
+        from pridem.steps.base import Verified
+
+        ip, table, wrong = dns_table(ctx, self.domains)
+        return Verified(
+            {"public_ip": ip or UNKNOWN, "dns": table, "wrong": list(wrong)}
+        )
 
 
 BUILDX_SAYS = "github.com/docker/buildx 0.30.1 0.30.1-0ubuntu1~24.04.1"
@@ -235,29 +270,37 @@ def test_probe_DM_12_second_run_calls_no_act(tmp_path: Path) -> None:
     assert run(main, missing, final).code is ExitCode.OK
 
 
-def test_probe_DM_12_dns_mismatch_is_red_before_any_act(tmp_path: Path) -> None:
-    """Changed by DM-309 (the owner's word 14.12): no ``min_free_gib`` -- by default
-    a run stops only when no byte is free."""
+def test_probe_DM_12_preflight_reads_no_dns_and_the_plan_goes_on(
+    tmp_path: Path,
+) -> None:
+    """``preflight`` asks no echo service and resolves no domain: the strict
+    scenario holds none of those commands, and the step after it acts. The
+    pair: ``dns_table`` -- what ``ssl`` reads before certbot -- finds a domain
+    elsewhere.
+
+    Changed by DM-309 (the owner's word 14.12): no ``min_free_gib`` -- by default
+    a run stops only when no byte is free.
+
+    Changed by FIX2 DM-309 (the owner's word 16.12; was
+    ``test_probe_DM_12_dns_mismatch_is_red_before_any_act``): a domain behind
+    Cloudflare's proxy never resolves to the box, and ``preflight`` stopped
+    the run on it; DNS is ``ssl``'s now, before certbot, by the run's
+    passport, a check the passport may turn off (``dns``)."""
     root = box(tmp_path)
-    wrong = preflight_calls({"app.example.org": "198.51.100.9"})
-    outcome = run(
-        [Preflight(root, domains=["app.example.org"]), _NeverActs()],
-        wrong,
-    )
-    assert outcome.code is ExitCode.FAILED
+    outcome = run([Preflight(root), _NeverActs()], preflight_calls())
+    assert outcome.code is ExitCode.OK, outcome.steps
     first, after = outcome.steps
-    assert first.reason is not None and first.reason.code == "preflight:dns-mismatch"
-    assert first.verify["dns"] == [
+    assert "dns" not in first.verify and "public_ip" not in first.verify
+    assert (first.status, after.status) == ("ok", "ok")
+    # the pair: the same domain read by dns_table -- elsewhere
+    outcome = run(
+        [_Dns(["app.example.org"])], dns_calls({"app.example.org": "198.51.100.9"})
+    )
+    found = outcome.steps[0].verify
+    assert found["wrong"] == ["app.example.org"]
+    assert found["dns"] == [
         {"domain": "app.example.org", "resolves_to": ["198.51.100.9"], "expected": IP}
     ]
-    assert after.status == "skipped"  # nothing acted after preflight
-    # the pair: the domain points here -- the plan goes on
-    right = preflight_calls({"app.example.org": IP})
-    outcome = run(
-        [Preflight(root, domains=["app.example.org"]), _NeverActs()],
-        right,
-    )
-    assert [r.status for r in outcome.steps] == ["ok", "ok"]
 
 
 def test_echo_services_that_disagree_leave_the_public_ip_unknown(
@@ -271,10 +314,13 @@ def test_echo_services_that_disagree_leave_the_public_ip_unknown(
     install, the DNS precheck is a precheck.
 
     Changed by DM-309 (the owner's word 14.12): no ``min_free_gib`` -- by
-    default a run stops only when no byte is free."""
-    root = box(tmp_path)
-    calls = preflight_calls()
-    calls += [
+    default a run stops only when no byte is free.
+
+    Changed by FIX2 DM-309 (the owner's word 16.12): DNS is no longer
+    ``preflight``'s -- ``ssl`` reads it before certbot, through
+    ``dns_table``; the judgement probed here is ``dns_table``'s, read by a
+    step that calls it as ``ssl`` does."""
+    calls = [
         call("curl", "-fsS", "--max-time", "10", ECHO_SERVICES[0], lines=(IP,)),
         call(
             "curl",
@@ -286,9 +332,9 @@ def test_echo_services_that_disagree_leave_the_public_ip_unknown(
         ),
         call("getent", "ahostsv4", "a.example.org", lines=(f"{IP}   STREAM a",)),
     ]
-    outcome = run([Preflight(root, domains=["a.example.org"])], calls)
+    outcome = run([_Dns(["a.example.org"])], calls)
     [record] = outcome.steps
-    assert record.status == "ok"
+    assert record.status == "ok" and record.verify["wrong"] == []
     assert record.verify["public_ip"] == "unknown"
     assert record.verify["dns"] == [
         {"domain": "a.example.org", "resolves_to": [IP], "expected": "unknown"}
@@ -302,27 +348,29 @@ def test_an_echo_service_out_of_reach_is_no_answer(tmp_path: Path, code: int) ->
     is judged by it. The pair: none answers -- ``unknown``, ``preflight`` green.
 
     Changed by DM-309 (the owner's word 14.12): no ``min_free_gib`` -- by
-    default a run stops only when no byte is free."""
-    root = box(tmp_path)
-    calls = preflight_calls()
-    calls += [
+    default a run stops only when no byte is free.
+
+    Changed by FIX2 DM-309 (the owner's word 16.12): DNS is no longer
+    ``preflight``'s -- ``ssl`` reads it before certbot, through
+    ``dns_table``; the judgement probed here is ``dns_table``'s, read by a
+    step that calls it as ``ssl`` does."""
+    calls = [
         call("curl", "-fsS", "--max-time", "10", ECHO_SERVICES[0], code=code),
         call("curl", "-fsS", "--max-time", "10", ECHO_SERVICES[1], lines=(IP,)),
         call("getent", "ahostsv4", "a.example.org", lines=("198.51.100.9   STREAM a",)),
     ]
-    outcome = run([Preflight(root, domains=["a.example.org"])], calls)
-    reason = outcome.steps[0].reason
-    assert reason is not None and reason.code == "preflight:dns-mismatch"
-    root = box(tmp_path / "none")
-    calls = preflight_calls()
-    calls += [
+    outcome = run([_Dns(["a.example.org"])], calls)
+    assert outcome.steps[0].verify["public_ip"] == IP
+    assert outcome.steps[0].verify["wrong"] == ["a.example.org"]
+    calls = [
         call("curl", "-fsS", "--max-time", "10", url, code=code)
         for url in ECHO_SERVICES
     ]
     calls += [call("getent", "ahostsv4", "a.example.org", lines=(f"{IP}   STREAM a",))]
-    outcome = run([Preflight(root, domains=["a.example.org"])], calls)
+    outcome = run([_Dns(["a.example.org"])], calls)
     [record] = outcome.steps
     assert (record.status, record.verify["public_ip"]) == ("ok", "unknown")
+    assert record.verify["wrong"] == []  # no public IP: no domain judged
 
 
 def test_probe_DM_12_disk_below_threshold_is_red(tmp_path: Path) -> None:
@@ -641,11 +689,14 @@ def test_report_dns_comes_from_the_dns_key_of_any_step(tmp_path: Path) -> None:
     """Not the step's name: a step called otherwise with a dns fact fills report.dns.
 
     Changed by DM-309 (the owner's word 14.12): no ``min_free_gib`` -- by
-    default a run stops only when no byte is free."""
-    root = box(tmp_path)
-    step = Preflight(root, domains=["app.example.org"])
+    default a run stops only when no byte is free.
+
+    Changed by FIX2 DM-309 (the owner's word 16.12): ``preflight`` reads no
+    DNS -- ``ssl`` puts the table in its fact; a step called otherwise that
+    reads it by ``dns_table`` fills ``report.dns`` the same."""
+    step = _Dns(["app.example.org"])
     step.name = "domain_check"
-    outcome = run([step], preflight_calls({"app.example.org": IP}))
+    outcome = run([step], dns_calls({"app.example.org": IP}))
     verdict = build_verdict(
         outcome,
         run_id="2026-10-25T00:00:00Z-a3f9",
@@ -704,10 +755,13 @@ def test_a_domain_with_an_extra_address_is_a_mismatch(tmp_path: Path) -> None:
     old box after a move) sends traffic and the ACME check elsewhere.
 
     Changed by DM-309 (the owner's word 14.12): no ``min_free_gib`` -- by
-    default a run stops only when no byte is free."""
-    root = box(tmp_path)
-    calls = preflight_calls()
-    calls += [
+    default a run stops only when no byte is free.
+
+    Changed by FIX2 DM-309 (the owner's word 16.12): DNS is no longer
+    ``preflight``'s -- ``ssl`` reads it before certbot, through
+    ``dns_table``; the judgement probed here is ``dns_table``'s, read by a
+    step that calls it as ``ssl`` does."""
+    calls = [
         call("curl", "-fsS", "--max-time", "10", url, lines=(IP,))
         for url in ECHO_SERVICES
     ]
@@ -720,16 +774,15 @@ def test_a_domain_with_an_extra_address_is_a_mismatch(tmp_path: Path) -> None:
             lines=(f"{IP}   STREAM app.example.org", f"{old}   STREAM app.example.org"),
         )
     )
-    outcome = run([Preflight(root, domains=["app.example.org"])], calls)
+    outcome = run([_Dns(["app.example.org"])], calls)
     step = outcome.steps[0]
-    assert step.reason is not None and step.reason.code == "preflight:dns-mismatch"
+    assert step.verify["wrong"] == ["app.example.org"]
     assert step.verify["dns"] == [
         {"domain": "app.example.org", "resolves_to": sorted([IP, old]), "expected": IP}
     ]
-    # the pair: one record, on the box -- green
-    one = preflight_calls({"app.example.org": IP})
-    outcome = run([Preflight(root, domains=["app.example.org"])], one)
-    assert outcome.code is ExitCode.OK
+    # the pair: one record, on the box -- none elsewhere
+    outcome = run([_Dns(["app.example.org"])], dns_calls({"app.example.org": IP}))
+    assert outcome.steps[0].verify["wrong"] == []
 
 
 # --- DM-53: docker restarts only in install ------------------------------------

@@ -36,7 +36,7 @@ from pridem.stacks.seams import (
     outside_edition,
     seams_under_option,
 )
-from pridem.steps.base import StepFailed
+from pridem.steps.base import StepContext, StepFailed
 from pridem.steps.build import Build
 from pridem.steps.egress import Egress
 from pridem.steps.env import SeamsCheck
@@ -349,22 +349,27 @@ def test_the_pair_option_and_literal_is_checked(
 def test_the_literal_on_a_key_without_when_is_a_placeholder(tmp_path: Path) -> None:
     """Hole 2 of the gate: ``placeholder`` knows the literal; ``read_back``
     takes it on a key of an option off only (contract 3 rule 39), and a key of
-    an option off holds nothing else."""
+    an option off holds nothing else.
+
+    Changed by FIX2 DM-309: ``read_back`` takes the step's context -- its
+    checks (``env_file``) refuse through it, and the passport may turn them
+    off."""
+    ctx = StepContext(FakeRunner(), "deploy", "test", "aivis", lambda *_: None)
     assert placeholder(LITERAL)
     made = _stack(tmp_path)
     root, fetched = box(tmp_path, passport_data(params={"aivis": {"PLAIN": "p"}}))
     step = render(made, root, fetched)
     run([step], FakeRunner())
-    assert step.read_back(waiting=()).fact["keys"] == len(SOURCES)
+    assert step.read_back(ctx, waiting=()).fact["keys"] == len(SOURCES)
     env_file = env_of(root, "aivis")  # DM-68: the deploy's file
     text = env_file.read_text()
     env_file.write_text(text.replace("PLAIN='p'", f"PLAIN='{LITERAL}'"))
     with pytest.raises(StepFailed) as refused:
-        step.read_back(waiting=())
+        step.read_back(ctx, waiting=())
     assert refused.value.args[0] == "placeholder"
     env_file.write_text(text.replace(f"PARAM='{LITERAL}'", "PARAM='a value'"))
     with pytest.raises(StepFailed) as astray:
-        step.read_back(waiting=())
+        step.read_back(ctx, waiting=())
     assert astray.value.args[0] == "option-value"
 
 

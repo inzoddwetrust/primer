@@ -72,6 +72,7 @@ from pridem.steps.base import (
     StepFailed,
     Verified,
     local_code,
+    refuse,
 )
 from pridem.steps.compose import ComposeStack, release_image
 from pridem.steps.git import Repo, git_env, repo, run_git
@@ -119,6 +120,7 @@ class Types(LeftUndone, Step):
     idle = "types"
     order = 4  # in the root stack: after finalize and write_key
     modes = ALL_MODES
+    checks: ClassVar[frozenset[str]] = frozenset({"types"})
     codes: ClassVar[dict[str, str]] = {
         "generate": "make the types of {commit} and compare them with {path}",
         "path-outside": "{path} of types goes through a symlink, .git or out of "
@@ -345,8 +347,9 @@ class Types(LeftUndone, Step):
         if text == self._released():
             self.current = True
             return
-        if self.role != "test":
-            raise StepFailed("stale", {"path": self.types.out})
+        if self.role != "test":  # off: the release goes with its types as they are
+            refuse(ctx, "types", "stale", {"path": self.types.out})
+            return
         if self.branch is None:
             raise StepFailed("not-a-branch", {"ref": self.compose.ref})
         self._commit(ctx, text, self.branch)

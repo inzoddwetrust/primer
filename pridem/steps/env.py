@@ -77,7 +77,6 @@ from pridem.stacks.env import (
     own_entry,
     parse_env,
     placeholder,
-    private_mode,
     read_minted,
     resolve,
     safe,
@@ -112,6 +111,7 @@ from pridem.steps.base import (
     StepFailed,
     Verified,
     local_code,
+    refuse,
 )
 from pridem.steps.compose import (
     REFUSAL_CODES,
@@ -151,6 +151,14 @@ READ_BACK_CODES: dict[str, str] = {
 DERIVE_ENV = "derive.env"
 LANGUAGE_KEYS = frozenset({"languages", "default_language"})
 """The keys of the source ``passport`` that are the instance's languages."""
+
+
+def _mode_held(ctx: StepContext, path: Path, code: str) -> None:
+    """A file of the stack's environment is 0600 -- the check ``file_modes``
+    (FIX2 DM-309); never re-moded."""
+    mode = mode_of(path)
+    if mode != oct(0o600):
+        refuse(ctx, "file_modes", code, {"path": str(path), "mode": mode})
 
 
 def _passport(fetched: Fetched) -> Passport:
@@ -346,6 +354,7 @@ class RenderEnv(Step):
     title = "Write the environment"
     order = 2
     modes = ALL_MODES
+    checks: ClassVar[frozenset[str]] = frozenset({"file_modes", "env_file"})
     codes: ClassVar[dict[str, str]] = {
         **NO_PASSPORT,
         **READ_BACK_CODES,
@@ -455,12 +464,14 @@ class RenderEnv(Step):
 
     # --- sources ----------------------------------------------------------------
 
-    def _known(self) -> tuple[dict[str, str], Resolved]:
+    def _known(self, ctx: StepContext) -> tuple[dict[str, str], Resolved]:
         """Minted values on disk and every source but ``derived``; secrets
         among them enter the run's set here, before anything is printed."""
         passport = _passport(self.fetched)
         self.secrets.add(passport_secrets(passport))
-        minted = read_minted(self._minted)
+        if self._minted.exists():
+            _mode_held(ctx, self._minted, "minted-mode")
+        minted = read_minted(self._minted, checked=False)
         self.secrets.add(SecretStr(value) for value in minted.values())
         self._lengths_held(minted)
         unminted = {key: "" for key in self._minted_keys() if key not in minted}
@@ -507,16 +518,16 @@ class RenderEnv(Step):
     # --- the step ---------------------------------------------------------------
 
     def check(self, ctx: StepContext) -> CheckResult:
-        result = self._check()
+        result = self._check(ctx)
         self.changed = result.needed
         return result
 
-    def _check(self) -> CheckResult:
+    def _check(self, ctx: StepContext) -> CheckResult:
         needed = CheckResult(True, local_code("render", {"entry": self.stack.name}))
         self._app_for_derive()
         if self._env.exists():
-            private_mode(self._env, "env-mode")
-        minted, resolved = self._known()
+            _mode_held(ctx, self._env, "env-mode")
+        minted, resolved = self._known(ctx)
         if resolved.missing_files:  # never asked: a file goes in the passport
             raise StepFailed("asked-file-missing", {"key": resolved.missing_files[0]})
         if resolved.missing:
@@ -534,12 +545,12 @@ class RenderEnv(Step):
         if env_text({**resolved.values, **self._held(on_disk)}) != present:
             return needed
         if not self._derivable():  # doctor runs check alone (DM-59 FIX)
-            self.read_back(waiting=())
+            self.read_back(ctx, waiting=())
             self.provide()
         return CheckResult(False)
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:
-        minted, resolved = self._known()
+        minted, resolved = self._known(ctx)
         new = {
             key: mint(self._length(key))
             for key in self._minted_keys()
@@ -552,7 +563,7 @@ class RenderEnv(Step):
         if new:
             self.secrets.add(SecretStr(value) for value in new.values())
             write_private(self._minted, minted_text({**minted, **new}))
-        minted, resolved = self._known()
+        minted, resolved = self._known(ctx)
         if resolved.missing:
             raise StepFailed("missing", {"fields": list[Json](resolved.missing)})
         held = self._held(self._on_disk())
@@ -585,29 +596,31 @@ class RenderEnv(Step):
         self.secrets.add(passport_secrets(passport))
         self.fetched.passport = passport
 
-    def read_back(self, *, waiting: Sequence[str]) -> Verified:
+    def read_back(self, ctx: StepContext, *, waiting: Sequence[str]) -> Verified:
         """The deploy's file read back: 0600, exactly the schema's keys, no
         placeholder but ``<derived>`` on the keys of ``waiting``; the values become
         ``rendered``."""
-        if not self._env.exists():
+        if not self._env.exists():  # nothing written: nothing to go on
             raise StepFailed(
                 "env-keys", {"missing": list[Json](env_keys(self.stack)), "extra": []}
             )
-        private_mode(self._env, "env-mode")
+        _mode_held(ctx, self._env, "env-mode")
         if self._minted.exists():
-            private_mode(self._minted, "minted-mode")
+            _mode_held(ctx, self._minted, "minted-mode")
         values = parse_env(self._env.read_text(encoding="utf-8"))
         keys = env_keys(self.stack)  # a secret file is never there (DM-145)
         missing = [key for key in keys if key not in values]
         extra = [key for key in values if key not in keys]
         if missing or extra:
-            raise StepFailed(
-                "env-keys", {"missing": list[Json](missing), "extra": list[Json](extra)}
-            )
+            params: dict[str, Json] = {
+                "missing": list[Json](missing),
+                "extra": list[Json](extra),
+            }
+            refuse(ctx, "env_file", "env-keys", params)
         switched = set(self._switched())
-        astray = [key for key in switched if values[key] != LITERAL]
+        astray = [key for key in switched if values.get(key) != LITERAL]
         if astray:
-            raise StepFailed("option-value", {"key": astray[0]})
+            refuse(ctx, "env_file", "option-value", {"key": astray[0]})
         held = [
             key
             for key, value in values.items()
@@ -616,7 +629,7 @@ class RenderEnv(Step):
             and not (key in switched and value == LITERAL)
         ]
         if held:
-            raise StepFailed("placeholder", {"keys": list[Json](held)})
+            refuse(ctx, "env_file", "placeholder", {"keys": list[Json](held)})
         self.rendered = values
         return Verified(
             {
@@ -629,7 +642,7 @@ class RenderEnv(Step):
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         waiting = self._derivable()
-        verified = self.read_back(waiting=waiting)
+        verified = self.read_back(ctx, waiting=waiting)
         if not waiting:  # nothing left to derive: the file is whole
             self.provide()
         return verified
@@ -637,7 +650,7 @@ class RenderEnv(Step):
     def provided(self) -> dict[str, str]:
         """The stack's ``provides`` as read back, for ``SeamMemory.healthy``."""
         names = self.stack.provides if isinstance(self.stack, Service) else []
-        return {name: self.rendered[name] for name in names}
+        return {name: self.rendered.get(name, "") for name in names}
 
     def provide(self) -> None:
         """The stack's ``provides`` to the plan's memory, as just read back
@@ -685,6 +698,7 @@ class DeriveEnv(Step):
     title = "Derive keys"
     order = 8  # after build (7), before packages, data_copy (9) and the rest
     modes = ALL_MODES
+    checks: ClassVar[frozenset[str]] = frozenset({"file_modes", "env_file"})
     codes: ClassVar[dict[str, str]] = {
         **NO_PASSPORT,
         **READ_BACK_CODES,
@@ -737,14 +751,14 @@ class DeriveEnv(Step):
         if running_image(ctx, self.build.compose, app) != image:
             return needed
         self._image = image
-        render.read_back(waiting=())
+        render.read_back(ctx, waiting=())
         render.provide()  # doctor runs check alone (DM-59 FIX)
         return CheckResult(False)
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:
         render = self.render
         image = self._image_of_build()
-        _, resolved = render._known()
+        _, resolved = render._known(ctx)
         if resolved.missing:
             raise StepFailed("missing", {"fields": list[Json](resolved.missing)})
         values = dict(resolved.values)
@@ -822,7 +836,7 @@ class DeriveEnv(Step):
         return value
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
-        verified = self.render.read_back(waiting=())
+        verified = self.render.read_back(ctx, waiting=())
         self._executable(ctx)  # before the seams go anywhere
         self.render.provide()  # the file is whole: the seams are ready
         fact: dict[str, Json] = {

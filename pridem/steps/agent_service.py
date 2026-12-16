@@ -37,6 +37,7 @@ from pridem.steps.base import (
     StepFailed,
     Verified,
     local_code,
+    refuse,
 )
 from pridem.steps.compose import out
 from pridem.steps.timers import PRIDEM, UNIT_DIR
@@ -100,6 +101,7 @@ class AgentService(Step):
     said = "{unit} {active}"
     order = 1
     modes = MODES
+    checks: ClassVar[frozenset[str]] = frozenset({"units"})
     codes: ClassVar[dict[str, str]] = {
         "install": "write, enable and start {unit}",
         "not-registered": (
@@ -152,13 +154,13 @@ class AgentService(Step):
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         if self._differs() or _stale(ctx):
-            raise StepFailed("not-loaded", {"unit": UNIT})
+            refuse(ctx, "units", "not-loaded", {"unit": UNIT})
         enabled = _answer(ctx, "is-enabled")
         if enabled != "enabled":
-            raise StepFailed("not-enabled", {"unit": UNIT, "state": enabled})
+            refuse(ctx, "units", "not-enabled", {"unit": UNIT, "state": enabled})
         active = _answer(ctx, "is-active")
         if active != "active":
-            raise StepFailed("not-active", {"unit": UNIT, "state": active})
+            refuse(ctx, "units", "not-active", {"unit": UNIT, "state": active})
         fact: dict[str, Json] = {
             "unit": UNIT,
             "path": str(self.path),

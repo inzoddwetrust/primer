@@ -80,6 +80,7 @@ from pridem.events import (
     EventSink,
     Fact,
     Incomplete,
+    Json,
     LogLine,
     Notice,
     Phase,
@@ -97,6 +98,7 @@ from pridem.events import (
 )
 from pridem.interrupt import ESCALATION, Interrupt, Interrupted
 from pridem.report.catalog import ENGLISH, Catalog, with_steps
+from pridem.report.catalog import text as words_of
 from pridem.report.codes import ExitCode, worst
 from pridem.runner import (
     CommandFailed,
@@ -117,6 +119,15 @@ from pridem.steps.base import (
     Verified,
     local_code,
 )
+
+CHECK_OFF = "check-off"
+CHECK_OFF_TEXT = "the check {check} is off by the passport"
+CHECK_OFF_SAW = "check-off-saw"
+CHECK_OFF_SAW_TEXT = (
+    "the check {check} is off by the passport; it would have stopped here: {saw}"
+)
+"""The warning of a step for each of its checks the passport turns off (FIX2
+DM-309): one line, and what the check saw when it saw anything."""
 
 
 class RunRefused(RuntimeError):
@@ -322,6 +333,7 @@ class Plan:
         interrupt: Interrupt | None = None,
         notice: Callable[[Notice], None] | None = None,
         limits: Callable[[], Limits] = lambda: NO_LIMITS,
+        checks: Callable[[], frozenset[str]] = frozenset,
     ) -> None:
         # the plan connects its console itself, whoever builds it (DM-107 FIX 2)
         if isinstance(sink, Attachable):
@@ -335,6 +347,9 @@ class Plan:
         self._limits = limits
         """The limits of the run (DM-309), read at each step: the passport may
         arrive in the run itself (``fetch_passport``)."""
+        self._off = checks
+        """The checks the run's passport turns off (FIX2 DM-309), read at each
+        step as the limits are."""
         self._runner = runner
         self._sink = sink
         self._clock = clock
@@ -384,6 +399,9 @@ class Plan:
         merged = with_steps(
             ENGLISH, ((step.name, type(step).codes) for step in self._named)
         )
+        for step in self._named:  # a check off: the step's warning (FIX2 DM-309)
+            merged[f"{step.name}:{CHECK_OFF}"] = CHECK_OFF_TEXT
+            merged[f"{step.name}:{CHECK_OFF_SAW}"] = CHECK_OFF_SAW_TEXT
         for step in self._named:  # a person's words for the console (DM-107)
             merged[f"@title.{step.name}"] = type(step).title or step.name
             if type(step).said is not None:
@@ -450,6 +468,7 @@ class Plan:
             self._notice,
             doctor=self._mode == "doctor",
             limits=self._limits(),
+            off=self._off(),
         )
 
     def _record(self, phase: Phase, record: StepRecord) -> StepRecord:
@@ -675,6 +694,7 @@ class Plan:
         reason: Code | None = None
         started = self._now()
         begin = self._clock()
+        ctx: StepContext | None = None
         if phase == "main":
             self._index += 1
             self._emit(
@@ -720,6 +740,8 @@ class Plan:
             reason = INTERRUPTED
         except Exception as error:  # a step never crashes the plan; it fails
             reason = self._unexpected(phase, stack, step, error)
+        if ctx is not None:
+            state.warnings += self._checks_off(stack, step, ctx)
         status: Status = "ok" if reason is None else "failed"
         duration = self._clock() - begin
         return self._record(
@@ -728,6 +750,31 @@ class Plan:
                 stack, step.name, step.order, status, reason, started, duration, fact
             ),
         )
+
+    def _checks_off(self, stack: str, step: Step, ctx: StepContext) -> list[Warned]:
+        """One warning for each check of ``step`` the passport turns off, with
+        what it would have stopped on, if it saw anything (FIX2 DM-309)."""
+        found: list[Warned] = []
+        catalog = self.catalog
+        # a check the step said without declaring it is said all the same
+        for check in sorted((type(step).checks & ctx.off) | set(ctx.seen)):
+            seen = ctx.seen.get(check, [])
+            if not seen:
+                code = local_code(CHECK_OFF, {"check": check})
+            else:
+                codes = [f"{step.name}:{each.code}" for each in seen]
+                saw = "; ".join(
+                    words_of(catalog, key, each.params)
+                    for key, each in zip(codes, seen, strict=True)
+                )
+                params: dict[str, Json] = {
+                    "check": check,
+                    "saw": saw,
+                    "codes": list[Json](codes),
+                }
+                code = local_code(CHECK_OFF_SAW, params)
+            found.append(Warned(stack, step.name, _qualified(step, code)))
+        return found
 
     def _doctor(self) -> PlanOutcome:
         state = self._run

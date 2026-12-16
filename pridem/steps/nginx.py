@@ -47,6 +47,7 @@ from pridem.steps.base import (
     StepFailed,
     Verified,
     local_code,
+    refuse,
 )
 from pridem.steps.compose import NETWORK, out
 from pridem.steps.edge import (
@@ -84,6 +85,7 @@ class Nginx(Step):
     title = "Configure nginx"
     order = 2
     modes = ALL_MODES
+    checks: ClassVar[frozenset[str]] = frozenset({"nginx"})
     codes: ClassVar[dict[str, str]] = {
         **NO_PASSPORT,
         "render": "render nginx for {routes} routes: {diff}",
@@ -273,10 +275,11 @@ class Nginx(Step):
         live = self._live()
         if live is None or normalized(live) != normalized(text):
             diff = list[Json](drift(live, text)[:DIFF_LINES])
-            raise StepFailed("drift", {"diff": diff})
+            refuse(ctx, "nginx", "drift", {"diff": diff})
         container = self._running(ctx)
         if container is None:
-            raise StepFailed("not-running")
+            refuse(ctx, "nginx", "not-running")
+            return Verified({"config": str(live_config(self.root)), "nginx": "none"})
         code, _ = out(
             ctx, argv(self.root, "exec", "-T", "nginx", "nginx", "-t"), expect=(0, 1)
         )
@@ -285,17 +288,15 @@ class Nginx(Step):
         image, networks, found = self._seen(ctx, container)
         want = self._hash(ctx)
         if image != NGINX_IMAGE or not set(NETWORKS) <= set(networks) or found != want:
-            raise StepFailed(
-                "container",
-                {
-                    "image": image,
-                    "networks": list[Json](networks),
-                    "hash": found,
-                    "want_image": NGINX_IMAGE,
-                    "want_networks": list[Json](NETWORKS),
-                    "want_hash": want,
-                },
-            )
+            params: dict[str, Json] = {
+                "image": image,
+                "networks": list[Json](networks),
+                "hash": found,
+                "want_image": NGINX_IMAGE,
+                "want_networks": list[Json](NETWORKS),
+                "want_hash": want,
+            }
+            refuse(ctx, "nginx", "container", params)
         return Verified(
             {
                 "config": str(live_config(self.root)),

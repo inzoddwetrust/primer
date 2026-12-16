@@ -68,6 +68,7 @@ from pridem.steps.base import (
     StepFailed,
     Verified,
     local_code,
+    refuse,
 )
 from pridem.steps.build import build_args, copied_dockerfile
 from pridem.steps.compose import (
@@ -274,6 +275,7 @@ class Tests(Step):
     order = 10
     modes = ALL_MODES
     roles = TEST_ROLES
+    checks: ClassVar[frozenset[str]] = frozenset({"tests"})
     codes: ClassVar[dict[str, str]] = {
         **REFUSAL_CODES,
         **NO_PASSPORT,
@@ -329,6 +331,9 @@ class Tests(Step):
         self.report = report
         self.secrets = secrets
         self.image: str | None = None
+        self.failed = False
+        """The tests failed and the check ``tests`` is off: no ``passed`` mark
+        -- the next run asks them again (FIX2 DM-309)."""
 
     @property
     def image_name(self) -> str:
@@ -540,25 +545,29 @@ class Tests(Step):
             self.report.junit, self.report.failures = report.junit, report.failures
             totals = report.junit or {}
             if totals.get("total", 0) == 0:
-                raise StepFailed("no-tests")
-            if code != 0 or totals.get("failed", 0):
-                raise StepFailed(
-                    "failed",
-                    {
-                        "total": totals.get("total", 0),
-                        "failed": totals.get("failed", 0),
-                    },
-                )
+                self.failed = True
+                refuse(ctx, "tests", "no-tests")
+            elif code != 0 or totals.get("failed", 0):
+                self.failed = True
+                counted: dict[str, Json] = {
+                    "total": totals.get("total", 0),
+                    "failed": totals.get("failed", 0),
+                }
+                refuse(ctx, "tests", "failed", counted)
         elif code != 0:
-            raise StepFailed("failed", {"total": 0, "failed": 1})
-        (home / "passed").write_text(self.compose.commit + "\n", encoding="ascii")
+            self.failed = True
+            refuse(ctx, "tests", "failed", {"total": 0, "failed": 1})
+        if not self.failed:  # off and failed: no mark, asked again next run
+            (home / "passed").write_text(self.compose.commit + "\n", encoding="ascii")
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         found, _ = self._database(ctx)
         passed = self._home / "passed"
-        if not passed.is_file():
-            raise StepFailed("failed", {"total": 0, "failed": 0})
+        if not passed.is_file() and not self.failed:  # failed: said in act
+            refuse(ctx, "tests", "failed", {"total": 0, "failed": 0})
         fact: dict[str, Json] = {"test_db": found.test, "target": self.target}
+        if not passed.is_file():
+            fact["passed"] = False
         if self.report.junit is not None:
             fact["junit"] = dict[str, Json](self.report.junit)
         return Verified(fact)

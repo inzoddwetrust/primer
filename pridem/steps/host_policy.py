@@ -47,6 +47,7 @@ from pridem.steps.base import (
     StepFailed,
     Verified,
     local_code,
+    refuse,
 )
 from pridem.steps.compose import out
 from pridem.steps.passport import NO_PASSPORT, Fetched
@@ -115,6 +116,7 @@ class Swap(Step):
     said = "{swap_gib} GiB of swap"
     order = 1
     modes = POLICY_MODES
+    checks: ClassVar[frozenset[str]] = frozenset({"swap"})
     codes: ClassVar[dict[str, str]] = {
         **NO_PASSPORT,
         "make": "make a swap of {size} at {path}",
@@ -206,9 +208,9 @@ class Swap(Step):
         mine = str(self.path)
         made = check.needed and self.short is None
         if made and not any(path == mine for path, _, _ in on):
-            raise StepFailed("not-on", {"path": mine})
+            refuse(ctx, "swap", "not-on", {"path": mine})
         if any(path == mine for path, _, _ in on) and mine not in in_fstab:
-            raise StepFailed("not-in-fstab", {"path": mine})
+            refuse(ctx, "swap", "not-in-fstab", {"path": mine})
         total = sum(size for _, _, size in on)
         fact: dict[str, Json] = {
             "swaps": [
@@ -326,6 +328,7 @@ class PasswordLogin(Step):
     said = "password login {password}"
     order = 3
     modes = POLICY_MODES
+    checks: ClassVar[frozenset[str]] = frozenset({"ssh_password"})
     codes: ClassVar[dict[str, str]] = {
         **NO_PASSPORT,
         "close": "close the login by password: root has a key in {keys}",
@@ -465,7 +468,7 @@ class PasswordLogin(Step):
                 "value": effective.get(key, "unset"),
                 "path": str(self.root / DROP_IN),
             }
-            raise StepFailed("still-open", params, {"password": state})
+            refuse(ctx, "ssh_password", "still-open", params, {"password": state})
         fact: dict[str, Json] = {"password": state}
         why = check.data.get("why")
         if isinstance(why, str) and state != "closed":

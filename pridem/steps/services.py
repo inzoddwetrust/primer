@@ -92,6 +92,7 @@ from pridem.steps.base import (
     StepFailed,
     Verified,
     local_code,
+    refuse,
 )
 from pridem.steps.compose import (
     ComposeStack,
@@ -359,6 +360,7 @@ class DataCopy(Step):
     idle = "data"
     order = 9
     modes = ALL_MODES
+    checks: ClassVar[frozenset[str]] = frozenset({"data_copy"})
     codes: ClassVar[dict[str, str]] = {
         "copy": "copy {kinds} of the product to {service} and validate them",
         "validate": "validate {kinds} of the product with the new {service}",
@@ -397,7 +399,7 @@ class DataCopy(Step):
     def _params(self, item: DataItem) -> dict[str, Json]:
         return {"service": self.compose.name, "kind": item.kind}
 
-    def _sound(self) -> None:
+    def _sound(self, ctx: StepContext) -> None:
         """Every source is there, stays inside where it comes from and holds
         no FIFO, socket or device; no copy has drifted."""
         for item in self.items:
@@ -432,16 +434,15 @@ class DataCopy(Step):
             if os.path.lexists(target) and (
                 target.is_symlink() or not target.is_dir() or tree(target) != found
             ):
-                raise StepFailed(
-                    "copy-drift", {**self._params(item), "path": str(target)}
-                )
+                drift = {**self._params(item), "path": str(target)}
+                refuse(ctx, "data_copy", "copy-drift", drift)
 
     def _changed(self) -> list[DataItem]:
         """The items whose copy is not there yet."""
         return [item for item in self.items if not item.target.is_dir()]
 
     def check(self, ctx: StepContext) -> CheckResult:
-        self._sound()
+        self._sound(ctx)
         changed = self._changed()
         kinds: list[Json] = list[Json](item.kind for item in self.items)
         if changed:
@@ -507,13 +508,12 @@ class DataCopy(Step):
                 self.refused.append(local_code("validate-failed", named))
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
-        self._sound()
+        self._sound(ctx)
         changed = self._changed()
         if changed:
             first = changed[0]
-            raise StepFailed(
-                "data-missing", {**self._params(first), "path": str(first.target)}
-            )
+            missing = {**self._params(first), "path": str(first.target)}
+            refuse(ctx, "data_copy", "data-missing", missing)
         found: dict[str, Json] = {item.kind: str(item.target) for item in self.items}
         fact: dict[str, Json] = {"data": found} if found else {"data": "none"}
         warnings = [

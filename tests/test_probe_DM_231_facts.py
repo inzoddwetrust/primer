@@ -32,13 +32,17 @@ def test_ssl_renew_says_whether_it_renewed(
 ) -> None:
     """certbot renewed the pair, or said it is not due yet: the fact
     ``renewed`` says which; ``cert_expires`` beside it is the end either way.
-    The pair: no renew ran (a self-signed pair signed again) -- no fact."""
+    The pair: no renew ran (a self-signed pair signed again) -- no fact.
+
+    Changed by FIX2 DM-309: ``key_mode`` and ``expiry`` take the step's
+    context -- their checks (``file_modes``, ``cert_expiry``) refuse through
+    it; the stand-ins take it too."""
     calls: list[str] = []
     monkeypatch.setattr(ssl_step, "renew", lambda ctx, root, secrets: renewed)
     monkeypatch.setattr(
         ssl_step, "reload_nginx", lambda ctx, root: calls.append("reload")
     )
-    monkeypatch.setattr(ssl_step, "key_mode", lambda root: "0600")
+    monkeypatch.setattr(ssl_step, "key_mode", lambda ctx, root: None)
     monkeypatch.setattr(ssl_step, "pair_matches", lambda ctx, root: True)
     monkeypatch.setattr(
         ssl_step,
@@ -48,7 +52,9 @@ def test_ssl_renew_says_whether_it_renewed(
             "self_signed": False,
         },
     )
-    monkeypatch.setattr(ssl_step, "expiry", lambda found, now: {"renew_due": False})
+    monkeypatch.setattr(
+        ssl_step, "expiry", lambda ctx, found, now: {"renew_due": False}
+    )
     monkeypatch.setattr(ssl_step, "issued", lambda root: True)
     passport = SimpleNamespace(policies=SimpleNamespace(ssl="letsencrypt"))
     monkeypatch.setattr(ssl_step, "_passport", lambda fetched: passport)

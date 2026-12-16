@@ -52,6 +52,7 @@ from pridem.steps.base import (
     StepFailed,
     Verified,
     local_code,
+    refuse,
 )
 from pridem.steps.identity import (
     Answer,
@@ -76,6 +77,7 @@ class FetchBackup(Step):
     title = "Take the backup from the Panel"
     order = 1
     modes: frozenset[Mode] = frozenset({"install", "command"})
+    checks: ClassVar[frozenset[str]] = frozenset({"backup_integrity"})
     codes: ClassVar[dict[str, str]] = {
         "fetch": "take the backup {backup_id} from the Panel {panel}",
         "not-registered": "the box is not registered in the Panel: no backup of "
@@ -221,8 +223,11 @@ class FetchBackup(Step):
                 partial.stat().st_size != item.bytes
                 or sha256_of(partial) != item.sha256
             ):
-                partial.unlink(missing_ok=True)
-                raise StepFailed("sha-differs", {"file": item.file})
+                try:  # off: taken as it came (FIX2 DM-309)
+                    refuse(ctx, "backup_integrity", "sha-differs", {"file": item.file})
+                except StepFailed:
+                    partial.unlink(missing_ok=True)
+                    raise
             os.replace(partial, path)
         # the manifest last: a directory without it is no backup
         temp = directory / (MANIFEST + ".tmp")
@@ -234,16 +239,18 @@ class FetchBackup(Step):
         os.replace(temp, directory / MANIFEST)
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
+        where = str(self.directory)
         try:
             manifest = read_manifest(self.directory)
-            found = problems(self.directory, manifest)
-        except BackupDamaged as damaged:
-            found = [str(damaged)]
-        if found:
+        except BackupDamaged as damaged:  # no manifest read: nothing to go on
+            found: list[Json] = [str(damaged)]
             raise StepFailed(
-                "backup-drift",
-                {"directory": str(self.directory), "problems": list[Json](found)},
-            )
+                "backup-drift", {"directory": where, "problems": found}
+            ) from None
+        found = list[Json](problems(self.directory, manifest))
+        if found:
+            params: dict[str, Json] = {"directory": where, "problems": found}
+            refuse(ctx, "backup_integrity", "backup-drift", params)
         size = sum(d.bytes for d in manifest.databases) + sum(
             v.bytes for v in manifest.volumes
         )

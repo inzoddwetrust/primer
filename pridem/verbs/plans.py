@@ -246,14 +246,6 @@ def _passport(fetched: Fetched) -> Passport | None:
     return fetched.passport
 
 
-def _domains(passport: Passport | None) -> list[str]:
-    """The domains ``preflight`` resolves: only where a certificate is issued
-    by DNS (``letsencrypt``); a stand of ``self-signed`` has no DNS."""
-    if passport is None or passport.policies.ssl != "letsencrypt":
-        return []
-    return sorted(set(passport.domains.values()))
-
-
 def _min_free(passport: Passport | None) -> int:
     """``policies.host.disk_min_free`` in bytes; 0 without it (DM-309)."""
     host = None if passport is None else passport.policies.host
@@ -268,9 +260,7 @@ def deploy_plan(
     """The plan of ``install``, ``update``, ``deploy``, ``reinstall``, ``doctor``."""
     root, box, secrets = fs_root, session.box, session.secrets
     known = _Known()
-    host, final = host_steps(
-        root, domains=_domains(preread), min_free=_min_free(preread), network=False
-    )
+    host, final = host_steps(root, min_free=_min_free(preread), network=False)
     source = wanted.source
     panel = (
         None

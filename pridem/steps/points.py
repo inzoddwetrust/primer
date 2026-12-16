@@ -31,9 +31,9 @@ from pridem.steps.base import (
     Mode,
     Step,
     StepContext,
-    StepFailed,
     Verified,
     local_code,
+    refuse,
 )
 from pridem.steps.compose import out
 
@@ -58,6 +58,7 @@ class PairNetworks(Step):
     title = "Create the networks of the points"
     order = 1
     modes = ALL_MODES
+    checks: ClassVar[frozenset[str]] = frozenset({"network"})
     codes: ClassVar[dict[str, str]] = {
         "create": "create the networks of the points {networks}",
         "not-internal": "the network of a point {network} is not internal",
@@ -83,14 +84,14 @@ class PairNetworks(Step):
         if code != 0:
             return False
         internal, _, given = " ".join(lines).partition(" ")
-        if internal != "true":
-            raise StepFailed("not-internal", {"network": pair.network})
+        if internal != "true":  # off: taken as it is, never recreated
+            refuse(ctx, "network", "not-internal", {"network": pair.network})
         found = json.loads(given) if given.strip() else {}
         labels = found if isinstance(found, dict) else {}
         wanted = pair_labels(pair)
         if any(labels.get(key) != value for key, value in wanted.items()):
             shown: dict[str, Json] = {key: labels.get(key) for key in wanted}
-            raise StepFailed("labels", {"network": pair.network, "labels": shown})
+            refuse(ctx, "network", "labels", {"network": pair.network, "labels": shown})
         return True
 
     def check(self, ctx: StepContext) -> CheckResult:
@@ -131,5 +132,5 @@ class PairNetworks(Step):
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         for pair in self.pairs:
             if not self._seen(ctx, pair):
-                raise StepFailed("missing", {"network": pair.network})
+                refuse(ctx, "network", "missing", {"network": pair.network})
         return Verified({"networks": [pair.network for pair in self.pairs]})

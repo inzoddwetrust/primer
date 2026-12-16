@@ -59,6 +59,7 @@ from pridem.steps.base import (
     StepFailed,
     Verified,
     local_code,
+    refuse,
 )
 from pridem.steps.git import Repo, repo, run_git
 from pridem.steps.keys import KEY_CODES
@@ -346,8 +347,8 @@ class Checkout:
         if "/" not in self.stack:
             try:
                 mark(self.home, self.stack)
-            except NotOurs:
-                raise StepFailed("not-ours", {"path": str(self.home)}) from None
+            except NotOurs:  # off: fetched into it all the same
+                refuse(ctx, "foreign_dirs", "not-ours", {"path": str(self.home)})
         if not (self.bare / "HEAD").exists():
             self.bare.parent.mkdir(parents=True, exist_ok=True)
             run_git(ctx, self.root, ["init", "--quiet", "--bare", str(self.bare)])
@@ -446,9 +447,8 @@ def _verify_release(
 ) -> Fact:
     drift = checkout.drift(ctx, checkout.release_dir(target), target.commit)
     if drift is None or drift:
-        raise StepFailed(
-            "release-off-target", {"release": str(checkout.release_dir(target))}
-        )
+        off = {"release": str(checkout.release_dir(target))}
+        refuse(ctx, "release_tree", "release-off-target", off)
     return {**fact, "head": target.commit, "release": target.release}
 
 
@@ -487,6 +487,7 @@ class FetchRoot(_SourceStep):
     title = "Fetch the product"
     said = "at {release}"
     order = 2
+    checks: ClassVar[frozenset[str]] = frozenset({"foreign_dirs", "release_tree"})
     codes: ClassVar[dict[str, str]] = {
         **NOT_A_COMMIT,
         **KEY_CODES,
@@ -848,6 +849,7 @@ class FetchServices(_SourceStep):
     title = "Fetch the services"
     idle = "services"
     order = 4
+    checks: ClassVar[frozenset[str]] = frozenset({"foreign_dirs", "release_tree"})
     codes: ClassVar[dict[str, str]] = {
         **NOT_A_COMMIT,
         **KEY_CODES,
@@ -1008,6 +1010,7 @@ class FetchPackages(_SourceStep):
     title = "Fetch the packages"
     idle = "packages"
     order = 5
+    checks: ClassVar[frozenset[str]] = frozenset({"foreign_dirs", "release_tree"})
     codes: ClassVar[dict[str, str]] = {
         **NOT_A_COMMIT,
         **KEY_CODES,

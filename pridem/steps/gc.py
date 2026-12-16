@@ -124,6 +124,7 @@ from pridem.steps.base import (
     StepFailed,
     Verified,
     local_code,
+    refuse,
 )
 from pridem.steps.compose import out
 from pridem.steps.git import run_git
@@ -403,6 +404,7 @@ class Gc(Step):
     title = "Clean up"
     order = 1
     modes = GC_MODES
+    checks: ClassVar[frozenset[str]] = frozenset({"cleanup", "volumes_kept"})
     codes: ClassVar[dict[str, str]] = {
         **NO_PASSPORT,
         "clean": (
@@ -901,15 +903,14 @@ class Gc(Step):
         }
         if self._old_sessions():
             stale = [str(path) for path in self._old_sessions()]
-            raise StepFailed("not-removed", {"objects": list[Json](stale)})
+            refuse(ctx, "cleanup", "not-removed", {"objects": list[Json](stale)})
         volumes = (
             _number(before, "volumes", "count"),
             _number(after, "volumes", "count"),
         )
         if volumes[1] < volumes[0]:
-            raise StepFailed(
-                "volumes-changed", {"before": volumes[0], "after": volumes[1]}, fact
-            )
+            changed = {"before": volumes[0], "after": volumes[1]}
+            refuse(ctx, "volumes_kept", "volumes-changed", changed, fact)
         still: list[str] = [_short(str(i["id"])) for i in images if i["id"] in listed]
         still += [_short(ident) for ident in alive]
         still += [str(r["path"]) for r in releases if Path(str(r["path"])).exists()]
@@ -925,7 +926,8 @@ class Gc(Step):
         ):
             still.append("journals")
         if still:
-            raise StepFailed("not-removed", {"objects": list[Json](still)}, fact)
+            left: dict[str, Json] = {"objects": list[Json](still)}
+            refuse(ctx, "cleanup", "not-removed", left, fact)
         over: list[str] = []
         if cache > cache_budget:
             over.append("build-cache")

@@ -19,7 +19,6 @@ from pridem.runner import Stream, SubprocessRunner
 
 PYTHON = "/opt/pridem/current/venv/bin/python"
 FRONTEND = Path("/var/lib/dpkg/lock-frontend")
-DOMAIN = "tier3.pridem.test"
 SCRIPT = """
 import json, sys
 from secrets import token_hex as secrets_token
@@ -37,7 +36,7 @@ from pridem.steps.host import HOST_PACKAGES, host_steps, ProvisionHost
 extra, apt_lock = sys.argv[1].split(",") if sys.argv[1] else [], int(sys.argv[2])
 # DM-309: the lock's limit is the passport's policies.limits.apt_lock; 0 -- none
 limits = Limits(apt_lock=apt_lock) if apt_lock else NO_LIMITS
-main, final = host_steps(domains=[sys.argv[3]])
+main, final = host_steps()
 main[2] = ProvisionHost(packages=(*HOST_PACKAGES, *extra))
 box = Box(Path("/opt/pridem"))
 secrets = Secrets(())
@@ -74,28 +73,11 @@ def _run(argv: list[str], timeout: float = 1800) -> tuple[int, list[str]]:
     return result.code, lines
 
 
-def _public_ip() -> str:
-    answers = set()
-    for url in ("https://api.ipify.org", "https://checkip.amazonaws.com"):
-        code, lines = _run(["curl", "-fsS", "--max-time", "10", url], timeout=30)
-        assert code == 0 and lines, url
-        answers.add(lines[0].strip())
-    assert len(answers) == 1, answers
-    return answers.pop()
-
-
-def _hosts(ip: str) -> None:
-    hosts = Path("/etc/hosts")
-    text = hosts.read_text()
-    if DOMAIN not in text:
-        hosts.write_text(text + f"{ip} {DOMAIN}\n")
-
-
 def _plan(extra: str, apt_lock: int) -> tuple[Verdict, list[str]]:
     """The host's steps with ``extra`` packages; ``apt_lock`` -- the
     passport's ``policies.limits.apt_lock``, 0 -- none. Changed by DM-309
     (the owner's word 14.12), FIX: it was ``lock_timeout_s`` of the steps."""
-    code, lines = _run([PYTHON, "-c", SCRIPT, extra, str(apt_lock), DOMAIN])
+    code, lines = _run([PYTHON, "-c", SCRIPT, extra, str(apt_lock)])
     [line] = [line for line in lines if line.startswith("VERDICT ")]
     verdict = Verdict.model_validate_json(line.removeprefix("VERDICT "))
     assert int(verdict.exit_code) == code, (code, lines)
@@ -151,7 +133,10 @@ def test_tier3_provision_host_on_a_host_with_docker_ce() -> None:
     Printed: ``dpkg-query`` of both before and after, and the verdict's
     reason if the step is red. Nothing asserted on what it says (par0 14.3).
     Then the host is as the probes after it find it: Docker's packages and
-    its source gone, ``provision_host`` of the next probe installs as ever."""
+    its source gone, ``provision_host`` of the next probe installs as ever.
+
+    Changed by FIX2 DM-309 (the owner's word 16.12): ``preflight`` reads no
+    DNS -- the measure no longer puts a domain of its own in ``/etc/hosts``."""
     DOCKER_KEY.parent.mkdir(parents=True, exist_ok=True)
     code, _ = _run(
         ["curl", "-fsSL", "-o", str(DOCKER_KEY),
@@ -169,7 +154,6 @@ def test_tier3_provision_host_on_a_host_with_docker_ce() -> None:
         code, lines = _run([*apt, "install", "-y", *DOCKER_CE])
         assert code == 0, lines[-20:]
         before = _states()
-        _hosts(_public_ip())
         verdict, lines = _plan("", 600)
         [provision] = [s for s in verdict.steps if s.name == "provision_host"]
         after = _states()
@@ -201,7 +185,10 @@ def test_tier3_provision_host_on_a_host_with_docker_ce() -> None:
 
 
 def test_probe_DM_12_host_steps_on_a_clean_runner() -> None:
-    _hosts(_public_ip())
+    """Changed by FIX2 DM-309 (the owner's word 16.12; the dispatcher's word
+    16.12 on tier 3): ``preflight`` reads no DNS -- ``ssl`` does, before
+    certbot, by the run's passport -- so the host's ladder has no ``dns`` in
+    its report, and the probe puts no domain of its own in ``/etc/hosts``."""
     verdict, lines = _plan("", 600)
     assert verdict.result == "green", lines
     names = [step.name for step in verdict.steps]
@@ -214,7 +201,7 @@ def test_probe_DM_12_host_steps_on_a_clean_runner() -> None:
         "locale",
         "restore_timers",
     ]
-    assert verdict.report.dns is not None and verdict.report.dns[0].domain == DOMAIN
+    assert verdict.report.dns is None  # DNS is no step's of the host
     code, driver = _run(["docker", "info", "--format", "{{.LoggingDriver}}"])
     assert (code, driver) == (0, ["local"])
     assert _run(["docker", "network", "inspect", "pridem"])[0] == 0

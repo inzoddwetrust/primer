@@ -14,6 +14,16 @@ What a step says is a code with parameters, never a phrase (contract 2 v1.6):
 step declares in ``codes`` (code -> catalog template); the plan prefixes the
 step name, ``<step>:<code>``, and the verdict is not built for a code without
 a text.
+
+A check of the machine -- a refusal to go on where the step could go on:
+the state against what is expected, a threshold, a gate before the point of
+no return, a fact read back after ``act`` -- is said through ``refuse`` with
+its name in ``CHECKS`` (FIX2 DM-309, the owner's word 16.12): on, as it was,
+``StepFailed``; turned off by the run's passport (``policies.checks``), the
+step goes on and the plan says one warning for each check of the step that
+is off, with what it would have stopped on. A step declares the checks it
+holds in ``checks``. What the tool itself did not do -- a command that
+failed, no docker, not root, ``nginx -t`` red -- is no check: ``StepFailed``.
 """
 
 import math
@@ -28,7 +38,7 @@ from pridem.events import Code, Fact, Json, Notice
 from pridem.interrupt import Interrupt
 from pridem.report.codes import LOCAL_CODE
 from pridem.runner import OnLine, Runner, RunnerError
-from pridem.stacks.passport import NO_LIMITS, Limits
+from pridem.stacks.passport import CHECKS, NO_LIMITS, Limits
 
 Mode = Literal["install", "deploy", "reinstall", "destroy", "gc", "renew", "command"]
 """The plans a step can belong to: the three of a deploy, ``destroy``, the
@@ -129,6 +139,29 @@ class StepContext:
     """The limits of the run, ``policies.limits`` of its passport (DM-309):
     every timeout, wait and pause a step passes is one of them; ``None`` --
     no limit."""
+    off: frozenset[str] = frozenset()
+    """The checks the run's passport turns off (``policies.checks``, FIX2
+    DM-309): ``refuse`` on one of them goes on."""
+    seen: dict[str, list[Code]] = field(default_factory=dict)
+    """What each check that is off would have stopped the step on, in order:
+    the plan says it in the check's warning."""
+
+
+def refuse(
+    ctx: StepContext,
+    check: str,
+    code: str,
+    params: Mapping[str, Json] | None = None,
+    fact: Fact | None = None,
+) -> None:
+    """A check of the machine refusing to go on (FIX2 DM-309): ``StepFailed``
+    with ``code`` -- or, the check off in the run's passport, nothing but a
+    record of what it saw, and the caller goes on as if it held."""
+    if check not in CHECKS:
+        raise ValueError(f"no check {check!r} in CHECKS")
+    if check not in ctx.off:
+        raise StepFailed(code, params, fact)
+    ctx.seen.setdefault(check, []).append(local_code(code, params))
 
 
 class _Command:
@@ -202,6 +235,9 @@ class Step(ABC):
     modes: frozenset[Mode]
     codes: ClassVar[Mapping[str, str]] = {}
     """The step's own codes -> their catalog templates (English)."""
+    checks: ClassVar[frozenset[str]] = frozenset()
+    """The checks of ``CHECKS`` the step holds (``refuse``): each one off in
+    the run's passport is a warning of the step (FIX2 DM-309)."""
     point_of_no_return: bool = False
     roles: frozenset[Role] | None = None
     for_the_run: bool = False

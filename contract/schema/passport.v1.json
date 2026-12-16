@@ -250,6 +250,17 @@
         "backup": {
           "$ref": "#/$defs/Backup"
         },
+        "checks": {
+          "additionalProperties": {
+            "enum": [
+              "on",
+              "off"
+            ],
+            "type": "string"
+          },
+          "title": "Checks",
+          "type": "object"
+        },
         "gc": {
           "$ref": "#/$defs/Gc"
         },

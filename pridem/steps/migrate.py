@@ -62,6 +62,7 @@ from pridem.steps.base import (
     StepFailed,
     Verified,
     local_code,
+    refuse,
 )
 from pridem.steps.compose import (
     ComposeStack,
@@ -147,6 +148,7 @@ class Migrate(Step):
     order = 13  # after dump_before_migrate (12, DM-87) and stop_for_migrate (11)
     modes = ALL_MODES
     point_of_no_return = True
+    checks: ClassVar[frozenset[str]] = frozenset({"db_ahead", "database"})
     codes: ClassVar[dict[str, str]] = {
         "db-ahead": DB_AHEAD,
         "alembic-unread": ALEMBIC_UNREAD,
@@ -259,7 +261,8 @@ class Migrate(Step):
                 tail = tuple((Stream.STDOUT, line) for line in lines[-TAIL_LINES:])
                 raise CommandFailed(tuple(argv), code, (0,), tail)
             params: dict[str, Json] = {"entry": self.compose.entry, "head": ahead[0]}
-            raise StepFailed("db-ahead", params)
+            refuse(ctx, "db_ahead", "db-ahead", params)
+            return ahead  # off: the revisions the code does not hold
         found = current(lines)
         if found is None:
             raise StepFailed("alembic-unread", {"stack": self.compose.entry})
@@ -302,9 +305,8 @@ class Migrate(Step):
             with self._alembic(ctx, "show", live) as argv:
                 ahead = unknown_head(ctx, argv, live)
             if ahead:
-                raise StepFailed(
-                    "db-ahead", {"entry": self.compose.entry, "head": live}
-                )
+                found = {"entry": self.compose.entry, "head": live}
+                refuse(ctx, "db_ahead", "db-ahead", found)
         elif not ctx.doctor:
             # no app said a head: the database's own revision, read here --
             # before the plan crosses the point of no return at ``act`` -- by a
@@ -354,15 +356,16 @@ class Migrate(Step):
             raise RuntimeError("migrate verifies after a check that read a head")
         now = self._current(ctx)
         if now != [head]:
-            raise StepFailed(
-                "not-at-head",
-                {
-                    "stack": self.compose.entry,
-                    "head": head,
-                    "current": ",".join(now) or "none",
-                },
-            )
-        fact: dict[str, Json] = {"alembic_head": head, "acted": self.acted}
+            params: dict[str, Json] = {
+                "stack": self.compose.entry,
+                "head": head,
+                "current": ",".join(now) or "none",
+            }
+            refuse(ctx, "database", "not-at-head", params)
+        fact: dict[str, Json] = {
+            "alembic_head": ",".join(now) or "none",
+            "acted": self.acted,
+        }
         if self.acted:
             fact["attempts"] = self.attempts
         return Verified(fact)
@@ -465,6 +468,7 @@ class StopForMigrate(Step):
     idle = "stopped"
     order = 11
     modes = ALL_MODES | {"command"}  # db migrate stops too (DM-86)
+    checks: ClassVar[frozenset[str]] = frozenset({"services_up"})
     codes: ClassVar[dict[str, str]] = {
         # what the check of the migration it reads may refuse with -- a
         # refusal there is this step's (DM-86, pass 2: the codes were missing)
@@ -512,7 +516,7 @@ class StopForMigrate(Step):
                 "stack": self.compose.entry,
                 "services": list[Json](still),
             }
-            raise StepFailed("stop-failed", params)
+            refuse(ctx, "services_up", "stop-failed", params)
         return Verified(
             {"stack": self.compose.entry, "stopped": list[Json](self.services)}
         )
@@ -538,6 +542,7 @@ class StartStopped(Step):
     idle = "started"
     order = 1
     modes = ALL_MODES | {"command"}  # db restore stops too (DM-86)
+    checks: ClassVar[frozenset[str]] = frozenset({"services_up"})
     codes: ClassVar[dict[str, str]] = {
         "start": "start {services} of {entry} again: what they stopped for never acted",
         "start-failed": "{services} of {stack} do not run after start",
@@ -576,6 +581,6 @@ class StartStopped(Step):
                     "stack": compose.entry,
                     "services": list[Json](down),
                 }
-                raise StepFailed("start-failed", params)
+                refuse(ctx, "services_up", "start-failed", params)
             started[compose.entry] = list[Json](services)
         return Verified({"started": started})

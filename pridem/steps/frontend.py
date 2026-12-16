@@ -27,6 +27,7 @@ from pridem.steps.base import (
     Verified,
     Waiting,
     local_code,
+    refuse,
     wait_until,
 )
 from pridem.steps.compose import out
@@ -53,6 +54,7 @@ class Frontend(Step):
     said = "{domain} answers {status}"
     order = 1
     modes = ALL_MODES
+    checks: ClassVar[frozenset[str]] = frozenset({"frontend"})
     codes: ClassVar[dict[str, str]] = {
         **NO_PASSPORT,
         "reload": "reload nginx: the front of {domain} answers {status}",
@@ -138,6 +140,8 @@ class Frontend(Step):
             return seen[0] == "200"
 
         if not wait_until(ctx, answers, self.waiting):
-            raise StepFailed("not-200", {"domain": domain, "status": seen[0]})
+            params: dict[str, Json] = {"domain": domain, "status": seen[0]}
+            refuse(ctx, "frontend", "not-200", params)
+            return Verified(params)
         result: dict[str, Json] = {"domain": domain, "status": 200}
         return Verified(result)

@@ -48,6 +48,7 @@ from pridem.steps.base import (
     StepFailed,
     Verified,
     local_code,
+    refuse,
 )
 from pridem.steps.compose import out
 from pridem.steps.passport import NO_PASSPORT, Fetched
@@ -155,6 +156,7 @@ class Timers(Step):
     title = "Set the timers"
     order = 1
     modes = TIMER_MODES
+    checks: ClassVar[frozenset[str]] = frozenset({"units"})
     codes: ClassVar[dict[str, str]] = {
         **NO_PASSPORT,
         "install": "write {files} and start the timers {timers}",
@@ -228,19 +230,20 @@ class Timers(Step):
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         for name in self._differs():
-            raise StepFailed("unit-differs", {"path": str(self._path(name))})
+            refuse(ctx, "units", "unit-differs", {"path": str(self._path(name))})
         for name in self._unwanted():
-            raise StepFailed("unit-left", {"path": str(self._path(name))})
+            refuse(ctx, "units", "unit-left", {"path": str(self._path(name))})
         for name in self._stale(ctx):
-            raise StepFailed("not-loaded", {"unit": name})
+            refuse(ctx, "units", "not-loaded", {"unit": name})
         facts: list[Json] = []
         for timer, (verb, calendar) in sorted(units(self._passport()).items()):
             enabled = _state(ctx, "is-enabled", timer)
             if enabled != "enabled":
-                raise StepFailed("not-enabled", {"timer": timer, "state": enabled})
+                found = {"timer": timer, "state": enabled}
+                refuse(ctx, "units", "not-enabled", found)
             active = _state(ctx, "is-active", timer)
             if active != "active":
-                raise StepFailed("not-active", {"timer": timer, "state": active})
+                refuse(ctx, "units", "not-active", {"timer": timer, "state": active})
             facts.append(
                 {"timer": timer, "runs": f"pridem {verb}", "on_calendar": calendar}
             )
