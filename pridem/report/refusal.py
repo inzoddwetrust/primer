@@ -191,6 +191,7 @@ REFUSALS: Mapping[str, str] = {
     "verb-secret": "verb {verb}: {name} is a secret of the box",
     "verb-no-service": "verb {verb}: no service of the product's entry {entry}",
     "logs-pair": "logs: {pair!r} is not <field>=<value>",
+    "logs-find-pattern": "logs-find: {pattern!r} is no pattern: {error}",
     "logs-tail": "logs: --tail is a number of lines",
     "logs-failed": "logs: {error}",
     "service-without-entry": "{verb}: a service is named with its entry",

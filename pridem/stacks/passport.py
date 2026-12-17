@@ -460,6 +460,9 @@ NO_LIMITS = Limits()
 
 CHECKS: dict[str, str] = {
     "dns": "every domain resolves to the box before certbot is asked (ssl)",
+    "product_fit": "the passport holds what the commit to deploy declares -- "
+    "its domains, the options it needs, and with nobody to ask its asked and "
+    "params -- before anything is built or stopped (product_fit, DM-325)",
     "os": "the host is Ubuntu 24.04 (preflight)",
     "disk": "free disk is policies.host.disk_min_free at least (preflight)",
     "host_quiet": "apt's services and timers are quiet for the run, and their "

@@ -4869,6 +4869,65 @@ def test_probe_DM_264_a_route_of_the_product_into_its_dependency(
         assert verdict.result == "green", printed
 
 
+FIT_DOMAIN = "fit.tier3-env.test"
+"""DM-325: the domain a copy of the blank routes and the passport lacks."""
+
+
+def test_probe_DM_325_update_refused_by_product_fit_keeps_the_release_answering(
+    tmp_path: Path, mirror: Path
+) -> None:
+    """DM-325 (the owner's word 17.12): a copy of the blank routes one more
+    domain, ``fit``, on ``main``; ``update`` with a passport that lacks it is
+    red at ``product_fit`` naming it -- before anything is built or stopped:
+    no step of the blank's stacks acted, ``current`` is the release it was,
+    every container of the box is the one that ran before, started when it
+    started, and the app answers ``/health``. Before DM-325 ``nginx`` found the
+    lacking domain after ``up`` of the new commit: the release in place was
+    down. The pair: the passport with the domain -- green. The blank goes
+    back after it, for the tests after."""
+    assert (OPT / "current").is_symlink(), "the group's install runs first"
+    current = os.readlink(OPT / "current")
+    before = _running_since()
+    copy = _copy_of_blank(tmp_path, mirror, "dm325")
+    made = yaml.safe_load((copy / "primer.yaml").read_text())
+    made["host"]["domains"].append("fit")
+    made["host"]["routes"]["fit"] = {"to": "app:8000"}
+    (copy / "primer.yaml").write_text(yaml.safe_dump(made, sort_keys=False))
+    _push(copy, mirror, "DM-325: a domain the passport lacks")
+    try:
+        red, printed = _install(_passport(tmp_path, version=325), "update")
+        assert red.result == "red", printed
+        [failed] = [s for s in red.steps if s.status == "failed"]
+        assert (failed.stack, failed.name) == ("pridem-fit", "product_fit"), printed
+        assert failed.reason is not None
+        assert failed.reason.code == "product_fit:product-fit", printed
+        assert failed.reason.model_dump()["domains"] == ["fit"], printed
+        acted = [a for a in red.report.acted or [] if a.startswith(f"{STACK}/")]
+        assert acted == [], acted
+        assert os.readlink(OPT / "current") == current
+        assert _running_since() == before
+        assert _app_health(), printed  # the app answers /health, as it did
+        # the pair: the passport with the domain
+        green, printed = _install(
+            _passport(tmp_path, version=326, domains={"fit": FIT_DOMAIN}), "update"
+        )
+        assert green.result == "green", printed
+    finally:  # the blank as it was, for the tests after
+        back = _copy_of_blank(tmp_path, mirror, "dm325-back")
+        _git("-C", str(back), "commit", "-q", "--allow-empty", "-m", "DM-325: back")
+        _git(
+            "-C",
+            str(back),
+            "push",
+            "-q",
+            "--force",
+            str(mirror),
+            "HEAD:refs/heads/main",
+        )
+        verdict, printed = _install(_passport(tmp_path, version=327), "update")
+        assert verdict.result == "green", printed
+
+
 def test_probe_DM_248_a_test_box_stands_on_a_tag(
     tmp_path: Path, mirror: Path, published: dict[str, Path]
 ) -> None:

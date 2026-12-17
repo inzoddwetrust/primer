@@ -3,6 +3,10 @@
 the box looked at once, ``logs-find`` and ``logs-tail`` -- the logs of the box
 in the verdict, ``stop-run`` -- the run that holds the box stopped.
 
+``logs-find`` takes a pattern as ``grep -E`` does and the containers to read,
+``<entry>:<service>`` each, every one without them (DM-322); a pattern that
+does not compile is refused before the run, in the words of the error.
+
 ``test``, ``key-check``, ``logs-find`` and ``logs-tail`` are runs like any
 command of the queue: the box's lock, a journal, a verdict; the answer is the
 fact of their step. How many lines and since when are their arguments, never a
@@ -19,6 +23,7 @@ then -- as a second Ctrl-C does.
 """
 
 import os
+import re
 import signal
 from typing import Annotated
 
@@ -31,8 +36,9 @@ from pridem.report.schema import RunId
 from pridem.stacks import names as machine
 from pridem.stacks.schema import Ident, Product
 from pridem.state import LOCK, LockHolder, holders
+from pridem.steps.declared import REF, Declared
 from pridem.steps.keys import KeyCheck
-from pridem.steps.logs import LogsFind, LogsTail
+from pridem.steps.logs import LogsFind, LogsTail, pattern_of
 from pridem.steps.tests import TestReport, Tests
 from pridem.verbs.base import Context, Refused, Verb
 from pridem.verbs.data import box_entries, compose_of
@@ -140,31 +146,91 @@ def _key_check(args: Strict, ctx: Context) -> int:
 KEY_CHECK = Verb("key-check", KeyCheckArgs, _key_check, group="deploy")
 
 
+# --- declared ------------------------------------------------------------------
+
+
+class DeclaredArgs(Strict):
+    ref: Annotated[str, Field(pattern=REF)] | None = None
+    """A tag, a branch or a commit; none -- the release in place."""
+
+
+def _declared(args: Strict, ctx: Context) -> int:
+    """``declared [<ref>]``: what the product declares at ``<ref>`` -- at the
+    release in place without one -- with the services of its lock, for the
+    Panel's fields and buttons (DM-324). Its bare repositories are fetched;
+    nothing else on the box changes."""
+    if not isinstance(args, DeclaredArgs):
+        raise TypeError("declared takes DeclaredArgs")
+
+    def make(session: Session) -> Planned:
+        fetched = read_copy(ctx)
+        step = Declared(fetched=fetched, ref=args.ref, root=ctx.fs_root)
+        return Planned(
+            [StackSteps(machine.DECLARED, [step], root=True)], fetched=fetched
+        )
+
+    given: dict[str, Json] = {} if args.ref is None else {"ref": args.ref}
+    return run_plan_verb(ctx, verb="declared", mode="command", make=make, args=given)
+
+
+DECLARED = Verb(
+    "declared", DeclaredArgs, _declared, positionals=("ref",), group="project"
+)
+
+
 # --- logs-find, logs-tail -------------------------------------------------------
 
 
+Container = Annotated[
+    str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*:[A-Za-z0-9][A-Za-z0-9_.-]*$")
+]
+"""``<entry>:<service>``: one container of the machine (DM-322)."""
+
+
 class LogsFindArgs(Strict):
-    text: Annotated[str, Field(min_length=1)]
+    pattern: Annotated[str, Field(min_length=1)]
+    """``grep -E``'s pattern (DM-322): a string alone is one too."""
     since: Annotated[str, Field(min_length=1, pattern=r"^[0-9A-Za-z:.+-]+$")]
     """docker's ``--since``: ``10m``, ``2h``, a time."""
     lines: Lines
+    containers: list[Container] = []
+    """The containers to read; none -- every one of the machine."""
 
 
 def _logs_find(args: Strict, ctx: Context) -> int:
-    """``logs-find <text> --since <window> --lines <n>``: the lines with the
-    text in every container of the machine (DM-309)."""
+    """``logs-find <pattern> [--container <entry>:<service>]... --since
+    <window> --lines <n>``: the lines the pattern finds in the containers
+    named, every container of the machine without them (DM-309, DM-322); a
+    pattern that does not compile -- refused before the run."""
     if not isinstance(args, LogsFindArgs):
         raise TypeError("logs-find takes LogsFindArgs")
-    step = LogsFind(text=args.text, since=args.since, lines=int(args.lines))
+    try:
+        pattern_of(args.pattern)
+    except re.error as error:
+        raise Refused(
+            "logs-find-pattern", {"pattern": args.pattern, "error": str(error)}
+        ) from None
+    named = [
+        (entry, service)
+        for entry, _, service in (c.partition(":") for c in args.containers)
+    ]
+    step = LogsFind(
+        pattern=args.pattern,
+        since=args.since,
+        lines=int(args.lines),
+        containers=named,
+    )
 
     def make(session: Session) -> Planned:
         return Planned([StackSteps(machine.LOGS, [step], root=True)])
 
     given: dict[str, Json] = {
-        "text": args.text,
+        "pattern": args.pattern,
         "since": args.since,
         "lines": args.lines,
     }
+    if args.containers:
+        given["containers"] = list[Json](args.containers)
     return run_plan_verb(ctx, verb="logs-find", mode="command", make=make, args=given)
 
 
@@ -172,8 +238,12 @@ LOGS_FIND = Verb(
     "logs-find",
     LogsFindArgs,
     _logs_find,
-    positionals=("text",),
-    options={"--since": ("since", "value"), "--lines": ("lines", "value")},
+    positionals=("pattern",),
+    options={
+        "--since": ("since", "value"),
+        "--lines": ("lines", "value"),
+        "--container": ("containers", "list"),
+    },
     group="logs",
 )
 

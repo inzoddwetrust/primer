@@ -224,6 +224,14 @@
       ],
       "type": "string"
     },
+    "product_fit": {
+      "description": "the passport holds what the commit to deploy declares -- its domains, the options it needs, and with nobody to ask its asked and params -- before anything is built or stopped (product_fit, DM-325)",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
     "registration": {
       "description": "a box registered is not registered again, a box with a product is not reconnected, a registration has its key",
       "enum": [

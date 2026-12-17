@@ -152,6 +152,11 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("test_tier3_logs_restart_stop_start_and_a_read_only_session", "g"),
     # DM-264: a domain of the product routed into its dependency
     ("test_probe_DM_264_a_route_of_the_product_into_its_dependency", "g"),
+    # DM-325: a commit the passport does not fit -- refused before any stop
+    (
+        "test_probe_DM_325_update_refused_by_product_fit_keeps_the_release_answering",
+        "g",
+    ),
     # DM-250: an update with nothing changed stops nothing
     ("test_probe_DM_250_an_update_with_nothing_changed_stops_nothing", "g"),
     # DM-248: a test box on a tag, back to the branch after it

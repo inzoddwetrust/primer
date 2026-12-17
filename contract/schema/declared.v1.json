@@ -1,0 +1,191 @@
+{
+  "$defs": {
+    "DeclaredDomain": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "stack": {
+          "title": "Stack",
+          "type": "string"
+        },
+        "when": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "When"
+        }
+      },
+      "required": [
+        "name",
+        "stack",
+        "when"
+      ],
+      "title": "DeclaredDomain",
+      "type": "object"
+    },
+    "DeclaredOption": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "required": {
+          "title": "Required",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "required"
+      ],
+      "title": "DeclaredOption",
+      "type": "object"
+    },
+    "DeclaredVar": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "title": "Key",
+          "type": "string"
+        },
+        "stack": {
+          "title": "Stack",
+          "type": "string"
+        },
+        "when": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "When"
+        }
+      },
+      "required": [
+        "stack",
+        "key",
+        "when"
+      ],
+      "title": "DeclaredVar",
+      "type": "object"
+    },
+    "DeclaredVerb": {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Args",
+          "type": "array"
+        },
+        "destructive": {
+          "title": "Destructive",
+          "type": "boolean"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "roles": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Roles"
+        },
+        "stack": {
+          "title": "Stack",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stack",
+        "name",
+        "args",
+        "roles",
+        "destructive"
+      ],
+      "title": "DeclaredVerb",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "What a commit of the product declares (DM-324): the fact of\n``declared``.",
+  "properties": {
+    "asked": {
+      "items": {
+        "$ref": "#/$defs/DeclaredVar"
+      },
+      "title": "Asked",
+      "type": "array"
+    },
+    "commit": {
+      "title": "Commit",
+      "type": "string"
+    },
+    "domains": {
+      "items": {
+        "$ref": "#/$defs/DeclaredDomain"
+      },
+      "title": "Domains",
+      "type": "array"
+    },
+    "options": {
+      "items": {
+        "$ref": "#/$defs/DeclaredOption"
+      },
+      "title": "Options",
+      "type": "array"
+    },
+    "params": {
+      "items": {
+        "$ref": "#/$defs/DeclaredVar"
+      },
+      "title": "Params",
+      "type": "array"
+    },
+    "ref": {
+      "title": "Ref",
+      "type": "string"
+    },
+    "verbs": {
+      "items": {
+        "$ref": "#/$defs/DeclaredVerb"
+      },
+      "title": "Verbs",
+      "type": "array"
+    }
+  },
+  "required": [
+    "ref",
+    "commit",
+    "domains",
+    "options",
+    "asked",
+    "params",
+    "verbs"
+  ],
+  "title": "declared v1",
+  "type": "object"
+}

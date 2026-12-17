@@ -479,7 +479,11 @@ def test_probe_DM_309_logs_find_reads_every_stack(tmp_path: Path) -> None:
     """``logs-find`` reads every container of the machine -- a product's and a
     service's -- since the window given and keeps the lines with the text, by
     container, up to ``--lines`` (at 9b771c6: no such command). The pair:
-    more lines than ``--lines`` -- ``truncated``."""
+    more lines than ``--lines`` -- ``truncated``.
+
+    Changed by DM-322: the text is a pattern (``grep -E``'s), the argument
+    ``pattern``; the fact says it as ``pattern`` and names the containers
+    asked for that the box does not run (``missing``, none here)."""
     ps = _docker(*PS, lines=("svc-b-app-1\tsvc-b\tapp", "dep-a-api-1\tdep-a\tapi"))
     since = ("logs", "--timestamps", "--since", "10m")
     calls = [
@@ -487,11 +491,11 @@ def test_probe_DM_309_logs_find_reads_every_stack(tmp_path: Path) -> None:
         _docker(*since, "dep-a-api-1", lines=("2026-12-14T10:00:00Z boom 1", "t ok")),
         _docker(*since, "svc-b-app-1", lines=("2026-12-14T10:00:01Z boom 2",)),
     ]
-    outcome = _logs_plan(LogsFind(text="boom", since="10m", lines=5), calls)
+    outcome = _logs_plan(LogsFind(pattern="boom", since="10m", lines=5), calls)
     assert outcome.code is ExitCode.OK  # type: ignore[attr-defined]
     fact = outcome.steps[0].verify  # type: ignore[attr-defined]
     assert fact == {
-        "text": "boom",
+        "pattern": "boom",
         "found": 2,
         "lines": [
             {"time": "2026-12-14T10:00:00Z", "stack": "dep-a", "service": "api",
@@ -500,8 +504,9 @@ def test_probe_DM_309_logs_find_reads_every_stack(tmp_path: Path) -> None:
              "line": "boom 2"},
         ],
         "truncated": False,
+        "missing": [],
     }  # fmt: skip
-    outcome = _logs_plan(LogsFind(text="boom", since="10m", lines=1), calls)
+    outcome = _logs_plan(LogsFind(pattern="boom", since="10m", lines=1), calls)
     fact = outcome.steps[0].verify  # type: ignore[attr-defined]
     assert fact["found"] == 1 and fact["truncated"] is True
     tail = [

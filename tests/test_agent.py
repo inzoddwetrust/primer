@@ -313,10 +313,27 @@ SAMPLES: dict[str, tuple[dict[str, Json], list[str]]] = {
     # the Panel's buttons (DM-309)
     "test": ({"entry": "dep-a"}, ["dep-a"]),
     "key-check": ({}, []),
+    # DM-322: a pattern, the containers by --container (it was "text")
     "logs-find": (
-        {"text": "Traceback", "since": "2h", "lines": "200"},
-        ["Traceback", "--since", "2h", "--lines", "200"],
+        {
+            "pattern": "Trace(back|log)",
+            "since": "2h",
+            "lines": "200",
+            "containers": ["dep-a:app", "dep-a:worker"],
+        },
+        [
+            "Trace(back|log)",
+            "--since",
+            "2h",
+            "--lines",
+            "200",
+            "--container",
+            "dep-a:app",
+            "--container",
+            "dep-a:worker",
+        ],
     ),
+    "declared": ({"ref": "v1.2.0"}, ["v1.2.0"]),  # DM-324
     "logs-tail": (
         {"entry": "dep-a", "service": "app", "lines": "100"},
         ["dep-a", "app", "--lines", "100"],

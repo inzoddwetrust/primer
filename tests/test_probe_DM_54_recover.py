@@ -70,6 +70,7 @@ ARGV = {
     "key-check": ["key-check"],
     "logs-find": ["logs-find", "boom", "--since", "10m", "--lines", "5"],
     "logs-tail": ["logs-tail", "blank", "app", "--lines", "5"],
+    "declared": ["declared"],  # DM-324
 }
 """The command line of each verb with a verdict."""
 ON_A_BOX = {"db", "backup", "restore", "seed", "verb", "start", "stop", "restart"}
@@ -87,10 +88,10 @@ SELF = {"self-update"}
 """DM-163: ``self-update`` fetches its release by the runner -- refused here,
 the probe is about what comes before."""
 
-PANEL = {"test", "key-check", "logs-find", "logs-tail"}
+PANEL = {"test", "key-check", "logs-find", "logs-tail", "declared"}
 """DM-309: the verbs of the Panel's buttons, on a box that runs the blank
 (a test box); their commands are refused here -- the probe is about what
-comes before."""
+comes before. DM-324: ``declared`` too, one of them."""
 
 IDENTITY = {"register"}
 """DM-139: ``register`` refuses before the lock without its token and the

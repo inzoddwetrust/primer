@@ -1,8 +1,9 @@
-"""The logs of the box for the Panel (DM-309): ``logs-find`` -- a string in
-the journals of every container the machine runs, ``logs-tail`` -- the last
-lines of one. The answer is the step's fact, in the verdict: the Panel reads
-it there. How many lines and since when are the command's arguments, never a
-number of the machine (the owner's word 14.12); the Panel gives its own.
+"""The logs of the box for the Panel (DM-309): ``logs-find`` -- a pattern in
+the journals of the containers the machine runs (DM-322: ``grep -E``'s, the
+ones named or every one), ``logs-tail`` -- the last lines of one. The answer
+is the step's fact, in the verdict: the Panel reads it there. How many lines
+and since when are the command's arguments, never a number of the machine
+(the owner's word 14.12); the Panel gives its own.
 
 A container of the machine is one with the label ``pridem.stack`` (the entry
 it belongs to, the machine's own stacks too); its service is compose's label
@@ -13,6 +14,7 @@ the container wrote it; the verdict cleans the box's secrets out of every
 fact (contract 2 rule 2), as for any other.
 """
 
+import re
 from collections.abc import Sequence
 from typing import ClassVar
 
@@ -66,6 +68,36 @@ def containers(ctx: StepContext) -> list[tuple[str, str, str]]:
     return sorted(found)
 
 
+POSIX_CLASSES = {
+    "alnum": "a-zA-Z0-9",
+    "alpha": "a-zA-Z",
+    "blank": " \\t",
+    "cntrl": "\\x00-\\x1f\\x7f",
+    "digit": "0-9",
+    "graph": "\\x21-\\x7e",
+    "lower": "a-z",
+    "print": "\\x20-\\x7e",
+    "punct": "!-/:-@\\[-`{-~",
+    "space": " \\t\\n\\r\\f\\v",
+    "upper": "A-Z",
+    "xdigit": "0-9A-Fa-f",
+}
+"""The classes of a POSIX bracket expression, ``[[:digit:]]``, in Python's own
+ranges (DM-322): what ``grep -E`` takes that ``re`` does not."""
+
+
+def pattern_of(text: str) -> re.Pattern[str]:
+    """A pattern as ``grep -E`` takes it, as ``re`` runs it: groups, ``|``,
+    escapes are one syntax; a POSIX class inside brackets is turned into its
+    range. A broken pattern is ``re.error``, its words the reason (DM-322)."""
+    found = re.sub(
+        r"\[:([a-z]+):\]",
+        lambda m: POSIX_CLASSES.get(m.group(1), m.group(0)),
+        text,
+    )
+    return re.compile(found)
+
+
 def _split(line: str) -> tuple[str, str]:
     """``docker logs --timestamps``: the time, a space, the line."""
     time, _, text = line.partition(" ")
@@ -73,10 +105,12 @@ def _split(line: str) -> tuple[str, str]:
 
 
 class LogsFind(Step):
-    """``logs-find <text> --since <window> --lines <n>``: the lines with
-    ``text`` in every container of the machine, since ``window`` -- docker's
-    own form, ``10m``, ``2h`` or a time -- the first ``lines`` of them by
-    container and time; ``truncated`` -- more were found."""
+    """``logs-find <pattern> [--container <entry>:<service>]... --since
+    <window> --lines <n>``: the lines ``pattern`` finds (``grep -E``'s, DM-322)
+    in the containers named -- every container of the machine with none --
+    since ``window`` -- docker's own form, ``10m``, ``2h`` or a time -- the
+    first ``lines`` of them by container and time; ``truncated`` -- more were
+    found; ``missing`` -- a container named that the box does not run."""
 
     name = "logs_find"
     title = "Find in the logs"
@@ -87,10 +121,20 @@ class LogsFind(Step):
         "no-container": "the box runs no container of the machine",
     }
 
-    def __init__(self, *, text: str, since: str, lines: int) -> None:
-        self.text = text
+    def __init__(
+        self,
+        *,
+        pattern: str,
+        since: str,
+        lines: int,
+        containers: Sequence[tuple[str, str]] = (),
+    ) -> None:
+        """``containers`` -- ``(entry, service)`` each; none -- every one."""
+        self.pattern = pattern
+        self.found = pattern_of(pattern)
         self.since = since
         self.lines = lines
+        self.containers = sorted(set(containers))
 
     def check(self, ctx: StepContext) -> CheckResult:
         return CheckResult(False)  # it only reads; the answer is verify's
@@ -104,10 +148,17 @@ class LogsFind(Step):
         running = containers(ctx)
         if not running:
             raise StepFailed("no-container")
+        named = set(self.containers)
+        if named:
+            running = [row for row in running if (row[1], row[2]) in named]
+        seen = {(stack, service) for _, stack, service in running}
+        missing: list[Json] = [
+            f"{e}:{s}" for e, s in self.containers if (e, s) not in seen
+        ]
         for name, stack, service in running:
             argv = ["docker", "logs", "--timestamps", "--since", self.since, name]
             for _, line in _run(ctx, argv):
-                if self.text not in line:
+                if self.found.search(line) is None:
                     continue
                 if len(found) >= self.lines:
                     more = True
@@ -119,7 +170,13 @@ class LogsFind(Step):
             if more:
                 break
         return Verified(
-            {"text": self.text, "found": len(found), "lines": found, "truncated": more}
+            {
+                "pattern": self.pattern,
+                "found": len(found),
+                "lines": found,
+                "truncated": more,
+                "missing": missing,
+            }
         )
 
 

@@ -105,6 +105,7 @@ from pridem.steps.data import (
     VolumeRestore,
     manifest_of_dump,
 )
+from pridem.steps.declared import ProductFit
 from pridem.steps.destroy import STACK as DESTROY_STACK
 from pridem.steps.destroy import destroy_steps
 from pridem.steps.egress import Egress
@@ -450,6 +451,20 @@ def deploy_plan(
             made += before
             known.later += after
         return made
+
+    def fit() -> Sequence[StackSteps] | None:
+        """``product_fit`` (DM-325): the passport against what the commit
+        declares, before anything is built or stopped; ``asked`` and
+        ``params`` only when nobody is there to ask."""
+        resolved, fetch = known.resolved, known.fetch_root
+        if resolved is None or fetch is None:
+            return None
+
+        def ref() -> str:
+            return fetch.target.ref if fetch.target is not None else fetch.ref
+
+        step = ProductFit(resolved, fetched, ref=ref, asking=ask is not None)
+        return [StackSteps(machine.FIT, [step])]
 
     def dump_before(migrate: Migrate) -> DumpBeforeMigrate:
         """The dump of an entry's database before its ``migrate`` acts
@@ -918,6 +933,8 @@ def deploy_plan(
         StackSteps(machine.TIMERS, timer_steps(root, fetched=fetched)),
         Deferred(machine.SOURCES, sources, after="fetch_passport"),
         Deferred(machine.DEPENDENCIES, dependencies, after="fetch_root"),
+        # the passport against the commit before anything is built (DM-325)
+        Deferred(machine.FIT, fit, after="fetch_services"),
         *(
             [Deferred(machine.ROLLBACK, rollback, after="fetch_services")]
             if wanted.rollback

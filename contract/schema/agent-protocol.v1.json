@@ -466,6 +466,7 @@
             "invalid-arguments",
             "journal-damaged",
             "logs-failed",
+            "logs-find-pattern",
             "logs-pair",
             "logs-tail",
             "needs-value",

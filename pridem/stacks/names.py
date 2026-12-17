@@ -52,13 +52,18 @@ KEYS = "pridem-keys"
 """``key-check``: the keys of the box looked at (DM-309)."""
 LOGS = "pridem-logs"
 """``logs-find``, ``logs-tail``: the logs of the box read (DM-309)."""
+DECLARED = "pridem-declared"
+"""``declared [<ref>]``: what a commit of the product declares (DM-324)."""
+FIT = "pridem-fit"
+"""``product_fit``: the passport against what the commit declares, before
+anything is built or stopped (DM-325)."""
 
 MACHINE_STACKS: frozenset[str] = frozenset(
     {
         HOST, PASSPORT, HOST_POLICY, NETWORK, TIMERS, SOURCES, DEPENDENCIES,
         ROLLBACK, POINTS, SERVICES, PRODUCT, SEAMS, EDGE, FRONTEND, FINALIZE,
         DESTROY, STOPPED, BOX, BACKUP, SEED, IDENTITY, AGENT, MACHINE,
-        VERDICT, KEYS, LOGS,
+        VERDICT, KEYS, LOGS, DECLARED, FIT,
     }
 )  # fmt: skip
 

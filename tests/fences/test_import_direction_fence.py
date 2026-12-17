@@ -76,6 +76,7 @@ LAYERS: Layers = (
             "pridem.conformance",
             "pridem.conformance.stack",
             "pridem.stacks",
+            "pridem.stacks.declared",  # DM-324
             "pridem.stacks.egress",
             "pridem.stacks.env",
             "pridem.stacks.loader",
@@ -93,6 +94,7 @@ LAYERS: Layers = (
             "pridem.steps.build",
             "pridem.steps.compose",
             "pridem.steps.data",
+            "pridem.steps.declared",  # DM-324, DM-325
             "pridem.steps.destroy",
             "pridem.steps.edge",
             "pridem.steps.egress",

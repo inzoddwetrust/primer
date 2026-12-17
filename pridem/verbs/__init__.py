@@ -29,7 +29,14 @@ from pridem.verbs.deploy import (
     UPDATE,
 )
 from pridem.verbs.gc import GC
-from pridem.verbs.panel import KEY_CHECK, LOGS_FIND, LOGS_TAIL, STOP_RUN, TEST
+from pridem.verbs.panel import (
+    DECLARED,
+    KEY_CHECK,
+    LOGS_FIND,
+    LOGS_TAIL,
+    STOP_RUN,
+    TEST,
+)
 from pridem.verbs.register import REGISTER
 from pridem.verbs.report import REPORT
 from pridem.verbs.self_update import SELF_UPDATE
@@ -67,6 +74,7 @@ VERBS: dict[str, Verb] = {
         STOP,
         RESTART,
         TEST,
+        DECLARED,
         KEY_CHECK,
         LOGS_FIND,
         LOGS_TAIL,

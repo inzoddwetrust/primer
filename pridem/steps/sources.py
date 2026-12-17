@@ -673,7 +673,18 @@ class FetchRoot(_SourceStep):
         product = self.resolved.product
         fact: Fact = {"stack": self.stack, "drift_discarded": _j(drift)}
         fact = _verify_release(ctx, self.checkout, target, fact)
-        return Verified({**fact, "config": product.name if product else ""})
+        # what ran before the run, and whether the target is another release:
+        # an update of a branch whose head is in place is "nothing new" (DM-325)
+        link = self.checkout.home / "current"
+        current = Path(os.readlink(link)).name if link.is_symlink() else None
+        return Verified(
+            {
+                **fact,
+                "config": product.name if product else "",
+                "current": current,
+                "new": current != target.release,
+            }
+        )
 
 
 class CheckLock(_SourceStep):

@@ -265,7 +265,11 @@ def test_the_plan_of_a_rollback(tmp_path: Path, rollback: bool) -> None:
     deploy has neither.
 
     Changed by DM-23: the networks of the box's pairs (``pridem-points``) come
-    between it and the services -- a rollback makes them too."""
+    between it and the services -- a rollback makes them too.
+
+    Changed by DM-325: ``product_fit`` (``pridem-fit``) stands between the
+    dependencies and it -- the passport against the commit before anything
+    is built or stopped, a rollback's commit too."""
     data = passport_example()
     section(data, "server")["role"] = "prod"
     section(data, "product")["ref"] = NEW
@@ -277,8 +281,9 @@ def test_the_plan_of_a_rollback(tmp_path: Path, rollback: bool) -> None:
     names = [stack.name for stack in planned.stacks]
     if rollback:
         at = names.index("pridem-rollback")
-        assert names[at - 1 : at + 3] == [
+        assert names[at - 2 : at + 3] == [
             "pridem-dependencies",
+            "pridem-fit",
             "pridem-rollback",
             "pridem-points",
             "pridem-services",

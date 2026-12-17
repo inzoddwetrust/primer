@@ -21,7 +21,9 @@ Three loops, three threads:
   or run as the console would run it: ``pridem --json --command <id> <verb>
   ...``, a process of the runner. A run refused by a busy box (a race with
   the console) is run again every ``BUSY_PAUSE_S`` until ``expires_at``,
-  then refused ``expired``; another refusal of the command line before a run
+  then refused ``expired`` -- but ``update``, refused at once with the
+  machine's ``box-busy`` (DM-325: one update at a time, a second one is told,
+  never run after the first); another refusal of the command line before a run
   is a line of the agent's log and the refusal ``refused-before-run`` to the
   Panel (DM-231), its ``reason`` the object the machine printed (DM-241). One run at a
   time: the queue's loop asks for no command while one runs.
@@ -31,9 +33,11 @@ Three loops, three threads:
   ``pridem --json stop-run <run_id>`` with no ``--command`` -- it writes no
   verdict; the Panel hears ``commands/<id>/stopped`` with the run signalled,
   or the machine's refusal (``refused-before-run``). The run stopped writes
-  its own red verdict, which goes as any run's. Any other command taken
-  then is handed to the queue's loop, run there as a command taken while the
-  box is busy; no more is asked for until it is. A run of the agent has no
+  its own red verdict, which goes as any run's. ``update`` taken then is
+  refused at once, ``refused-before-run`` with ``box-busy`` (DM-325). Any
+  other command taken then is handed to the queue's loop, run there as a
+  command taken while the box is busy; no more is asked for until it is. A
+  run of the agent has no
   limit of the agent's own: ``policies.limits.run`` of the passport's copy,
   none without it (a run that hangs is stopped by ``stop-run``).
 
@@ -129,6 +133,7 @@ from pridem.protocol import (
 )
 from pridem.report.box_snapshot import BoxSnapshot
 from pridem.report.refusal import REFUSAL, Busy, Coded
+from pridem.report.refusal import busy as busy_refusal
 from pridem.runner import Runner, RunnerError, Stream, SubprocessRunner
 from pridem.stacks.loader import ContractError
 from pridem.stacks.passport import limits_of, load_passport
@@ -136,6 +141,7 @@ from pridem.state import (
     HISTORY,
     JOURNAL,
     LOCK,
+    BoxBusy,
     HeaderLine,
     JournalLine,
     holders,
@@ -156,6 +162,10 @@ to it: a Panel that holds no long-poll is not asked in a loop."""
 HISTORY_BATCH = 20
 SELF_UPDATE = "self-update"
 """The verb that replaces the machine under the agent (DM-163)."""
+UPDATE = "update"
+"""The verb refused at once while the box is busy, never run after the run
+that holds it (DM-325, the owner's word 17.12): an update of a branch is one
+run at a time, a second one is told the box is busy."""
 BACKOFF_S = (1.0, 300.0)
 """The first pause after a failed request and the longest (TZ-2 10)."""
 TRANSPORT: frozenset[RefusalCode] = frozenset(
@@ -349,8 +359,35 @@ class Agent:
         if command.verb == STOP_RUN:
             self.handle(command)
             return
+        if command.verb == UPDATE and self._refused_busy(command):
+            return
         with self._lock:
             self._handed = command
+
+    def _refused_busy(self, command: Command) -> bool:
+        """``update`` taken while a run holds the box (DM-325): refused at once
+        -- ``refused-before-run``, its reason the machine's own ``box-busy``
+        from what the lock says -- never run after it. ``False`` -- the box is
+        free by now: it goes to the queue as any command."""
+        path = self.root / LOCK
+        held = holders(path)
+        if not held:
+            return False
+        found = checked(command, self.now())
+        if isinstance(found, str):  # refused by its code, as any command
+            self.handle(command)
+            return True
+        try:
+            said = path.read_text(encoding="utf-8")
+        except OSError:
+            said = ""
+        refused = busy_refusal(BoxBusy(said, tuple(held)))
+        self.say(f"command {command.id}: the box is busy, update refused at once")
+        self._deliver(
+            partial(self.client.refuse, command.id, "refused-before-run", refused),
+            "refusal",
+        )
+        return True
 
     def _has_handed(self) -> bool:
         with self._lock:
@@ -477,8 +514,8 @@ class Agent:
             self.say(f"command {command.id}: {type(failed[0]).__name__}")
         if path is None:
             refused = _refusal(printed)
-            if isinstance(refused, Busy):
-                return "busy"
+            if isinstance(refused, Busy) and command.verb != UPDATE:
+                return "busy"  # it waits for the box, until its term
             self.say(f"command {command.id}: the machine's refusal {refused.refused}")
             self.say(f"command {command.id}: refused by the machine before a run")
             # the Panel hears it, and why -- no run, no verdict will ever come

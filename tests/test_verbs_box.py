@@ -410,7 +410,11 @@ def test_the_machine_makes_the_whole_ladder_of_protocol_6(
     Changed by DM-132: ``pridem-host-policy`` -- swap, memory, the login by
     password of ``policies.host`` -- stands right after the passport is read,
     before ``destroy`` of ``reinstall`` and the first build: the host ladder
-    has no passport on a first install from the Panel."""
+    has no passport on a first install from the Panel.
+
+    Changed by DM-325: ``pridem-fit`` (``product_fit``) -- the passport
+    against what the commit declares -- right after the dependencies are
+    read, before anything is built or stopped."""
     box = Box(tmp_path / "opt" / "pridem")
     wanted = Wanted(mode=mode, source=Source(file=tmp_path / "x"))
     planned = deploy_plan(
@@ -427,6 +431,7 @@ def test_the_machine_makes_the_whole_ladder_of_protocol_6(
         "pridem-timers",
         "pridem-sources",
         "pridem-dependencies",
+        "pridem-fit",
         "pridem-points",
         "pridem-services",
         "pridem-product",
@@ -444,6 +449,7 @@ def test_the_machine_makes_the_whole_ladder_of_protocol_6(
     assert deferred == {
         "pridem-sources",
         "pridem-dependencies",
+        "pridem-fit",
         "pridem-points",
         "pridem-services",
         "pridem-product",
