@@ -181,13 +181,24 @@ def _held(root: Path) -> Iterator[int]:
 
 
 def _gone(pid: int) -> None:
+    """The process killed and waited for, until it is a zombie or gone.
+
+    Changed by FIX DM-325 (CI 17.12, ``test_an_update_the_box_refuses_busy_in_
+    the_queue_is_refused_at_once``): the process may go between the look at
+    ``/proc/<pid>`` and the read of its ``stat`` -- ``FileNotFoundError`` or
+    ``ProcessLookupError`` then says it is gone, never an error of the
+    test."""
     try:
         os.kill(pid, signal.SIGKILL)
     except ProcessLookupError:
         return
     end = time.monotonic() + 10
     while Path(f"/proc/{pid}").exists():
-        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text()
+        except (FileNotFoundError, ProcessLookupError):
+            return  # gone between the two looks
+        state = stat.rsplit(")", 1)[1].split()[0]
         if state == "Z" or time.monotonic() > end:
             return
         time.sleep(0.02)
