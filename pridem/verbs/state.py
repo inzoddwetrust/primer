@@ -14,8 +14,11 @@ Every part is measured on the box, never taken from ``state.json``
 carries the values of the environment -- and their containers by docker's
 labels; the disks by ``statvfs``; memory and swap by ``/proc/meminfo``; the
 images by ``docker system df``; the certificate by ``openssl``. Of the
-passport copy only ``version``, ``policies.ssl`` and ``domains`` are read. A
-part docker or a file does not give is ``{"unmeasured": <code>}``.
+passport copy ``version``, ``policies.ssl`` and ``domains`` are read, and
+its secrets with the stacks' as ``logs`` reads them (``box_secrets``): to
+clean what the apps say in ``warnings`` of their ``/health``, read at the
+address the ``inspect`` of the containers gives (DM-338). A part docker or
+a file does not give is ``{"unmeasured": <code>}``.
 """
 
 import json
@@ -26,9 +29,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
+from packaging.specifiers import SpecifierSet
+from packaging.version import Version
+
 from pridem import __version__
+from pridem.conformance.health import FORM_LINE, warnings_of
+from pridem.conformance.stack import BODY_LIMIT, NETWORK, BodyTooBig, http_get
 from pridem.contract import Strict
-from pridem.events import said
+from pridem.events import Secrets, said
 from pridem.hostinfo import meminfo
 from pridem.report.box_snapshot import (
     TAGS,
@@ -68,9 +76,10 @@ from pridem.stacks import names as machine
 from pridem.stacks.loader import ContractError
 from pridem.stacks.lock import load_primer_lock
 from pridem.stacks.passport import Passport
-from pridem.stacks.schema import Product, Service, load_primer_yaml
+from pridem.stacks.schema import App, Product, Service, load_primer_yaml
 from pridem.state import HISTORY, JOURNAL, LOCK, Box, holders
 from pridem.steps.agent_service import UNIT as AGENT_UNIT
+from pridem.steps.base import StepFailed
 from pridem.steps.compose import ComposeStack
 from pridem.steps.destroy import machine_stacks
 from pridem.steps.edge import certs_dir
@@ -81,7 +90,7 @@ from pridem.steps.sources import HEX_REF, package_link
 from pridem.steps.ssl import CERT_ARGS, RENEW_BEFORE, read_cert, signs_itself
 from pridem.steps.up import JOBS_DIR
 from pridem.verbs.base import Context, NoArgs, Verb
-from pridem.verbs.run import read_copy
+from pridem.verbs.run import box_secrets, read_copy
 
 DOCKER_TIMEOUT_S = 60
 """One command of docker of the state: a minute at most."""
@@ -92,6 +101,10 @@ docker's own directory."""
 
 MACHINE_LABELS = (machine.EDGE_LABEL, machine.EGRESS_LABEL)
 """The stacks of the machine's own whose containers the state names."""
+
+HEALTH_DEADLINE_S = 5.0
+"""One ``GET /health`` of the state (DM-338): its checks answer in 1--2 s
+(protocol 9.5); a stack still silent at this deadline is not measured."""
 
 STAMP = "%Y-%m-%dT%H:%M:%SZ"
 
@@ -141,10 +154,16 @@ def _lines(ctx: Context, argv: list[str]) -> list[str]:
 Container = tuple[str, str, ContainerState, Health]
 """``(pridem.stack, service, state, health)`` of one container."""
 
+Addresses = dict[tuple[str, str], str]
+"""``(pridem.stack, service)`` of a running container -> its address on the
+network ``pridem`` (DM-338: where the state reads ``/health``)."""
 
-def _containers(ctx: Context) -> list[Container]:
+
+def _containers(ctx: Context, addresses: Addresses) -> list[Container]:
     """Every container with the label ``pridem.stack``, one-off containers of
-    ``compose run`` left out (a seed, a test, a verb running now)."""
+    ``compose run`` left out (a seed, a test, a verb running now); the
+    address of each running one put in ``addresses`` -- from the same
+    ``inspect``, no command of its own."""
     ids = _lines(
         ctx,
         ["docker", "ps", "-a", "-q", "--no-trunc", "--filter", "label=pridem.stack"],
@@ -176,15 +195,24 @@ def _containers(ctx: Context) -> list[Container]:
             if said_health is None:
                 raise DockerGone("inspect")
             known = said_health
-        out.append(
-            (
-                str(labels.get("pridem.stack")),
-                str(labels.get("com.docker.compose.service", "")),
-                status,
-                known,
-            )
+        mark = (
+            str(labels.get("pridem.stack")),
+            str(labels.get("com.docker.compose.service", "")),
         )
+        out.append((*mark, status, known))
+        address = _address(item) if status == "running" else None
+        if address is not None:
+            addresses[mark] = address
     return sorted(out)
+
+
+def _address(item: dict[str, object]) -> str | None:
+    """The container's address on the network ``pridem``, if it has one."""
+    settings = item.get("NetworkSettings")
+    networks = settings.get("Networks") if isinstance(settings, dict) else None
+    attached = networks.get(NETWORK) if isinstance(networks, dict) else None
+    address = attached.get("IPAddress") if isinstance(attached, dict) else None
+    return address if isinstance(address, str) and address else None
 
 
 def _services(
@@ -209,8 +237,56 @@ def _services(
 # --- stacks -----------------------------------------------------------------------
 
 
+class _Said:
+    """What the apps say in ``warnings`` of their ``/health`` (DM-338), read
+    at their addresses and cleaned of the box's secrets; ``secrets`` --
+    ``None`` when they could not all be read: nothing is measured then."""
+
+    def __init__(self, addresses: Addresses, secrets: Secrets | None) -> None:
+        self.addresses = addresses
+        self.secrets = secrets
+
+    def of(self, entry: str, app: App) -> list[str] | None:
+        address = self.addresses.get((entry, app.service))
+        if address is None or self.secrets is None:
+            return None
+        try:
+            got = http_get(
+                address, app.port, app.health, limit=BODY_LIMIT,
+                deadline_s=HEALTH_DEADLINE_S,
+            )  # fmt: skip
+        except BodyTooBig:
+            return None
+        if got is None:  # its status is no matter, as at the deploy (observe)
+            return None
+        try:
+            document = json.loads(got[1])
+        except ValueError:
+            return None
+        if not isinstance(document, dict):
+            return None
+        lines, problem = warnings_of(document)
+        if problem is not None:
+            lines = [FORM_LINE.format(problem=problem)]
+        return [self.secrets.text(line) for line in lines]
+
+
+def _said(
+    ctx: Context, passport: Passport | None, readable: bool, addresses: Addresses
+) -> _Said:
+    """The reader of ``warnings``: the box's secrets as ``logs`` cleans with;
+    an unreadable passport or a stack's file unread -- none measured."""
+    if not readable:
+        return _Said(addresses, None)
+    try:
+        known = box_secrets(ctx, passport)
+    except StepFailed:  # an env file of another form: its values unread
+        return _Said(addresses, None)
+    return _Said(addresses, None if known.unread else Secrets(known.values))
+
+
 def _stacks(
-    ctx: Context, containers: list[Container] | None
+    ctx: Context, containers: list[Container] | None, said: _Said
 ) -> list[StackPart] | Unmeasured:
     parts: list[StackPart] = []
     for home in machine_stacks(ctx.fs_root):
@@ -229,14 +305,18 @@ def _stacks(
             StackPart(
                 stack=home.name,
                 release=release.name,
-                entries=_entries(ctx, home.name, release, containers),
+                entries=_entries(ctx, home.name, release, containers, said),
             )
         )
     return parts
 
 
 def _entries(
-    ctx: Context, stack: str, release: Path, containers: list[Container] | None
+    ctx: Context,
+    stack: str,
+    release: Path,
+    containers: list[Container] | None,
+    said: _Said,
 ) -> list[EntryPart] | Unmeasured:
     try:
         made = load_primer_yaml(release / "primer.yaml")
@@ -261,6 +341,8 @@ def _entries(
                 )
             except DockerGone:
                 services = Unmeasured(unmeasured="compose-unread")
+        # DM-338: an entry with an app says its warnings, null unmeasured
+        app = {} if stage.app is None else {"warnings": said.of(entry, stage.app)}
         entries.append(
             EntryPart(
                 entry=entry,
@@ -273,6 +355,7 @@ def _entries(
                     entry,
                     {name: job.service for name, job in stage.jobs.items()},
                 ),
+                **app,
             )
         )
     return entries
@@ -481,7 +564,7 @@ def _components(ctx: Context, passport: Passport | None) -> Components:
         product=product,
         brand=brand,
         services=_service_components(
-            root,
+            ctx,
             name,
             product.release,
             {stack: f"v{pin.version}" for stack, pin in passport.services.items()},
@@ -490,18 +573,27 @@ def _components(ctx: Context, passport: Passport | None) -> Components:
 
 
 def _service_components(
-    root: Path, product: str, release: str | Unmeasured, held: dict[str, str]
+    ctx: Context, product: str, release: str | Unmeasured, held: dict[str, str]
 ) -> list[ServiceComponent] | Unmeasured:
     """The services as the box runs them; ``held`` -- the passport's tag of a
-    service (rule 20): a release not the lock's and that tag is ``by_passport``."""
+    service (rule 20): a release not the lock's and that tag is ``by_passport``.
+    ``newest`` -- the newest release of the box's mirror in the range of the
+    product's release (DM-326)."""
     if isinstance(release, Unmeasured):
         return release
+    root = ctx.fs_root
+    at = root / "opt" / product / "releases" / release
     try:
-        lock = load_primer_lock(
-            root / "opt" / product / "releases" / release / "primer.lock"
-        )
+        lock = load_primer_lock(at / "primer.lock")
     except (ContractError, OSError):
         lock = None
+    ranges: dict[str, str] = {}
+    try:
+        made = load_primer_yaml(at / "primer.yaml")
+    except (ContractError, OSError):
+        made = None
+    if isinstance(made, Product):
+        ranges = {name: dep.version for name, dep in made.dependencies.items()}
     out: list[ServiceComponent] = []
     for home in machine_stacks(root):
         if home.name == product or home.name in machine.MACHINE_STACKS:
@@ -521,9 +613,34 @@ def _service_components(
                 locked=locked,
                 tried=tried,
                 by_passport=tried and held.get(home.name) == running,
+                newest=_newest(ctx, home / "git", ranges.get(home.name)),
             )
         )
     return out
+
+
+def _newest(ctx: Context, bare: Path, wanted: str | None) -> str | None:
+    """The newest ``vX.Y.Z`` of the mirror ``bare`` within ``wanted``, without
+    ``v`` (DM-326); ``None`` -- no range, no mirror, none in it."""
+    if wanted is None or not (bare / "HEAD").is_file():
+        return None
+    try:
+        tags = _lines(
+            ctx,
+            [
+                "git", "--git-dir", str(bare), "for-each-ref",
+                "--format=%(refname:short)", "refs/tags/v*",
+            ],
+        )  # fmt: skip
+    except DockerGone:
+        return None
+    within = SpecifierSet(wanted)
+    found = [
+        Version(tag[1:])
+        for tag in (line.strip() for line in tags)
+        if _RELEASE.fullmatch(tag) and Version(tag[1:]) in within
+    ]
+    return str(max(found)) if found else None
 
 
 Part = Literal["agent", "edge", "egress", "timer:gc", "timer:ssl_renew", "timer:backup"]
@@ -715,10 +832,16 @@ def snapshot(ctx: Context, now: Callable[[], datetime] | None = None) -> BoxSnap
     """The state of the box, measured now; nothing on the box is written."""
     moment = (now or (lambda: datetime.now(UTC)))().replace(microsecond=0)
     passport, passport_part = _passport(ctx)
+    addresses: Addresses = {}
     try:
-        containers: list[Container] | None = _containers(ctx)
+        containers: list[Container] | None = _containers(ctx, addresses)
     except DockerGone:
         containers = None
+    readable = not (
+        isinstance(passport_part, Unmeasured)
+        and passport_part.unmeasured == "passport-unreadable"
+    )
+    said = _said(ctx, passport, readable, addresses)
     info = meminfo(ctx.fs_root)
     history, journal = ctx.root / HISTORY, ctx.root / JOURNAL
     verdicts = {p.stem for p in history.glob("*.json")} if history.is_dir() else set()
@@ -733,7 +856,7 @@ def snapshot(ctx: Context, now: Callable[[], datetime] | None = None) -> BoxSnap
             "passport": passport_part,
             "lock_open_by": list(holders(ctx.root / LOCK)),
             "journals_without_verdict": [j for j in journals if j not in verdicts],
-            "stacks": _stacks(ctx, containers),
+            "stacks": _stacks(ctx, containers, said),
             "machine_stacks": (
                 Unmeasured(unmeasured="docker-unreachable")
                 if containers is None
@@ -831,6 +954,9 @@ def console_lines(state: BoxSnapshot) -> list[str]:
             lines.append(
                 say(ENGLISH, "@state.entry", entry=entry.entry, services=shown)
             )
+            # DM-338: what the entry's app warns of, a line each
+            said = entry.warnings if isinstance(entry.warnings, list) else []
+            lines += [say(ENGLISH, "@state.warning", warning=w) for w in said]
     res = state.resources
     for disk in res.disk:
         shown = (

@@ -1,0 +1,151 @@
+{
+  "$defs": {
+    "JsonValue": {},
+    "Limits": {
+      "additionalProperties": true,
+      "description": "``{max_upload_mb, ...}``: the stack's other limits are its own.",
+      "properties": {
+        "max_upload_mb": {
+          "minimum": 0,
+          "title": "Max Upload Mb",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max_upload_mb"
+      ],
+      "title": "Limits",
+      "type": "object"
+    },
+    "Seams": {
+      "additionalProperties": false,
+      "properties": {
+        "provides": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Provides",
+          "type": "array"
+        },
+        "requires_satisfied": {
+          "title": "Requires Satisfied",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "provides",
+        "requires_satisfied"
+      ],
+      "title": "Seams",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "``GET /health`` of a stack's app: always 200, this document.",
+  "properties": {
+    "alembic_head": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Alembic Head"
+    },
+    "checks": {
+      "additionalProperties": {
+        "enum": [
+          "ok",
+          "error"
+        ],
+        "type": "string"
+      },
+      "minProperties": 1,
+      "title": "Checks",
+      "type": "object"
+    },
+    "commit": {
+      "minLength": 1,
+      "title": "Commit",
+      "type": "string"
+    },
+    "details": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "title": "Details",
+      "type": "object"
+    },
+    "edition": {
+      "minLength": 1,
+      "title": "Edition",
+      "type": "string"
+    },
+    "limits": {
+      "$ref": "#/$defs/Limits"
+    },
+    "modules": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Modules",
+      "type": "array"
+    },
+    "release": {
+      "minLength": 1,
+      "title": "Release",
+      "type": "string"
+    },
+    "seams": {
+      "$ref": "#/$defs/Seams"
+    },
+    "service": {
+      "minLength": 1,
+      "title": "Service",
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "ok",
+        "degraded"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "uptime_s": {
+      "minimum": 0,
+      "title": "Uptime S",
+      "type": "integer"
+    },
+    "warnings": {
+      "items": {
+        "maxLength": 300,
+        "minLength": 1,
+        "pattern": "^[^\u0000-\u001f]*[^\\s\u0000-\u001f][^\u0000-\u001f]*$",
+        "type": "string"
+      },
+      "maxItems": 10,
+      "title": "Warnings",
+      "type": "array"
+    }
+  },
+  "required": [
+    "service",
+    "release",
+    "commit",
+    "alembic_head",
+    "uptime_s",
+    "status",
+    "checks",
+    "seams",
+    "limits",
+    "edition",
+    "modules"
+  ],
+  "title": "health v1",
+  "type": "object"
+}

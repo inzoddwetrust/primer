@@ -74,6 +74,7 @@ LAYERS: Layers = (
         "domain",
         (
             "pridem.conformance",
+            "pridem.conformance.health",  # DM-338
             "pridem.conformance.stack",
             "pridem.stacks",
             "pridem.stacks.declared",  # DM-324

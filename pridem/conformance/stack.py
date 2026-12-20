@@ -5,10 +5,12 @@ and checks it, for every entry of ``stacks`` with an ``app``:
 
 - ``GET <app.health>``: the eleven fields of protocol 9.1, each of its type,
   and no other but the optional ``details`` -- an object of at most
-  ``FREE_LIMIT`` bytes; ``status: degraded`` is red, and so is ``alembic_head:
-  null`` of a stack that declares ``migrate`` and is not ``degraded`` (a stack
-  without a database has no head; a degraded one's head is not read, protocol
-  9.5);
+  ``FREE_LIMIT`` bytes -- and ``warnings`` (1.19, DM-338), whose form is no
+  conformance: the step ``up`` says them, or one line of its own when they
+  are not in their form (``health.warnings_of``); ``status: degraded`` is
+  red, and so is ``alembic_head: null`` of a stack that declares
+  ``migrate`` and is not ``degraded`` (a stack without a database has no
+  head; a degraded one's head is not read, protocol 9.5);
 - ``GET <app.ready>``: 200;
 - the last ``LOG_TAIL`` lines of the ``app`` container, read after the
   ``/health`` request: every one a JSON object with the seven fields of
@@ -81,6 +83,8 @@ HEALTH_FIELDS = (
     "modules",
 )
 HEALTH_OPTIONAL = "details"
+HEALTH_WARNINGS = "warnings"
+"""Protocol 1.19: lines of a stack that works; never a problem of conformance."""
 LOG_FIELDS = ("ts", "level", "service", "release", "request_id", "event", "msg")
 LOG_OPTIONAL = "ctx"
 LOG_TAIL = 50
@@ -256,7 +260,7 @@ def check_health(
                 )
             )
     for name in document:
-        if name not in (*HEALTH_FIELDS, HEALTH_OPTIONAL):
+        if name not in (*HEALTH_FIELDS, HEALTH_OPTIONAL, HEALTH_WARNINGS):
             out.append(
                 Problem("health-field", {"field": shown(name), "problem": "extra"})
             )
@@ -760,6 +764,11 @@ def selftest() -> list[str]:
     stack, good = conforming()
     if check_stack(stack, "blank", good):
         missed.append("the conforming observation is not clean")
+    # warnings, in their form or not, are no problem (protocol 1.19, DM-338)
+    planted: list[list[Json]] = [["a line"], ["x" * 301] * 11]
+    for said in planted:
+        if check_stack(stack, "blank", replace(good, health=_health(warnings=said))):
+            missed.append(f"warnings of {len(said)} lines are a problem")
     for number, (code, run) in enumerate(_planted(), start=1):
         if code not in {problem.code for problem in run()}:
             missed.append(f"planted defect {number} is not caught as {code}")

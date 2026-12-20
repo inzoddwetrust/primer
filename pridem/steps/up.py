@@ -55,6 +55,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import ClassVar
 
+from pridem.conformance.health import FORM_LINE, warnings_of
 from pridem.conformance.stack import (
     Observed,
     check_stack,
@@ -209,6 +210,8 @@ class Up(Step):
         "old-image": "{service} runs on {running}, not on {expected}",
         "old-config": "{service} runs on configuration {running}, not on {expected}",
         "conformance": "{stack} does not conform: {problems}",
+        "service-warning": "{entry} warns: {warning}",
+        "warnings-form": "{entry}: " + FORM_LINE,
         "release-mismatch": (
             "/health says {release} at {commit}, not {expected_release} at "
             "{expected_commit}"
@@ -521,6 +524,20 @@ class Up(Step):
                 "expected_commit": self.compose.commit,
             }
             refuse(ctx, "up", "release-mismatch", mismatch)
-        if app is not None:
-            fact.update({**said, "health": "ok", "ready": 200})
-        return Verified(fact)
+        if app is None:
+            return Verified(fact)
+        fact.update({**said, "health": "ok", "ready": 200})
+        # what the stack says it does wrong and still works: lines of a green
+        # verdict, the verdict cleans them as every text (protocol 1.19)
+        lines, problem = warnings_of(document)
+        entry = self.compose.entry
+        if problem is not None:
+            form = {"entry": entry, "problem": problem}
+            return Verified(fact, warnings=(local_code("warnings-form", form),))
+        return Verified(
+            fact,
+            warnings=tuple(
+                local_code("service-warning", {"entry": entry, "warning": line})
+                for line in lines
+            ),
+        )

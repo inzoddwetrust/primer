@@ -374,7 +374,8 @@ def test_every_schema_file_is_titled_contract_v1() -> None:
     DM-138 a refusal before execution, as ``--json`` prints it; DM-228 the
     manifest of a backup of a server; FIX2 DM-309 the checks of the passport,
     each a switch of ``policies.checks``; DM-324 what a commit of the product
-    declares, the fact of ``declared``."""
+    declares, the fact of ``declared``; DM-338 ``/health`` of a stack's app,
+    its ``warnings`` added (protocol 1.19)."""
     titles = {
         path.name: json.loads(path.read_text(encoding="utf-8"))["title"]
         for path in sorted(SCHEMA_DIR.glob("*.json"))
@@ -387,6 +388,7 @@ def test_every_schema_file_is_titled_contract_v1() -> None:
         "passport.v1.json": "passport v1",
         "passport-checks.v1.json": "passport checks v1",
         "declared.v1.json": "declared v1",
+        "health.v1.json": "health v1",
         "primer-package.v1.json": "primer-package.yaml v1",
         "primer-lock.v1.json": "primer.lock v1",
         "primer-yaml.v1.json": "primer.yaml v1",

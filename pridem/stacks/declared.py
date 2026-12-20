@@ -23,8 +23,7 @@ import sys
 from collections.abc import Collection, Sequence
 from typing import Annotated, ClassVar
 
-from pydantic import TypeAdapter, WithJsonSchema, model_validator
-from pydantic_core import PydanticCustomError
+from pydantic import TypeAdapter, WithJsonSchema
 
 from pridem.contract import SCHEMA_DIR, ContractSchema, Strict, schema_text
 from pridem.stacks.options import off, switched_on
@@ -46,26 +45,8 @@ OrNull = WithJsonSchema({"anyOf": [{"type": "string"}, {"type": "null"}]})
 
 class _Form(Strict):
     """A row of the form whose ``NULLABLE`` keys are written, ``null`` when
-    they say nothing -- the form of the Panel's gate (DM-323, DM-324)."""
-
-    NULLABLE: ClassVar[frozenset[str]] = frozenset()
-
-    @model_validator(mode="before")
-    @classmethod
-    def _no_explicit_null(cls, data: object) -> object:
-        if isinstance(data, dict):
-            nulls = sorted(
-                str(key)
-                for key, value in data.items()
-                if value is None and key not in cls.NULLABLE
-            )
-            if nulls:
-                raise PydanticCustomError(
-                    "null_forbidden",
-                    "explicit null is not allowed (omit the key instead): {keys}",
-                    {"keys": ", ".join(nulls)},
-                )
-        return data
+    they say nothing -- the form of the Panel's gate (DM-323, DM-324); the
+    keys are honoured by ``Strict`` (moved there by DM-338)."""
 
 
 class DeclaredDomain(_Form):

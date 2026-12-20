@@ -12,7 +12,7 @@ model's own schema, so the title in the file is the argument and nothing else.
 
 import json
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, ClassVar, Literal
 
 from pydantic import (
     AfterValidator,
@@ -59,15 +59,23 @@ and the name the Panel gives a box at its registration (contract 4)."""
 
 
 class Strict(BaseModel):
-    """Closed, strict, frozen; an explicit null is an error, absence is not."""
+    """Closed, strict, frozen; an explicit null is an error, absence is not --
+    but for the ``NULLABLE`` keys of a form that writes ``null`` when it says
+    nothing (the Panel's forms, DM-324, DM-338)."""
 
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    NULLABLE: ClassVar[frozenset[str]] = frozenset()
 
     @model_validator(mode="before")
     @classmethod
     def _no_explicit_null(cls, data: object) -> object:
         if isinstance(data, dict):
-            nulls = sorted(str(key) for key, value in data.items() if value is None)
+            nulls = sorted(
+                str(key)
+                for key, value in data.items()
+                if value is None and key not in cls.NULLABLE
+            )
             if nulls:
                 raise PydanticCustomError(
                     "null_forbidden",

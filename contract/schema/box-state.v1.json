@@ -195,6 +195,20 @@
             }
           ],
           "title": "Services"
+        },
+        "warnings": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Warnings"
         }
       },
       "required": [
@@ -617,6 +631,17 @@
           ],
           "title": "Locked"
         },
+        "newest": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Newest"
+        },
         "release": {
           "anyOf": [
             {
@@ -642,7 +667,8 @@
         "release",
         "locked",
         "tried",
-        "by_passport"
+        "by_passport",
+        "newest"
       ],
       "title": "ServiceComponent",
       "type": "object"

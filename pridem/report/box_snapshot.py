@@ -17,9 +17,9 @@ a ground (TZ 7.3). A part that could not be measured is ``{"unmeasured":
 import argparse
 import sys
 from collections.abc import Sequence
-from typing import Annotated, Literal
+from typing import Annotated, ClassVar, Literal
 
-from pydantic import ConfigDict, Field, TypeAdapter
+from pydantic import MISSING, ConfigDict, Field, TypeAdapter, WithJsonSchema
 
 from pridem.contract import SCHEMA_DIR, ContractSchema, Strict, schema_text
 
@@ -116,6 +116,26 @@ class EntryPart(Strict):
     the condition of ``db dump`` and of the dump before ``migrate``."""
     jobs: list[JobPart] | None = Field(default=None, exclude_if=lambda v: v is None)
     """DM-231: the entry's one-shot jobs and when each last ended well."""
+    warnings: (
+        Annotated[
+            list[str] | None,
+            WithJsonSchema(
+                {
+                    "anyOf": [
+                        {"items": {"type": "string"}, "type": "array"},
+                        {"type": "null"},
+                    ]
+                }
+            ),
+        ]
+        | MISSING
+    ) = MISSING
+    """DM-338: what the entry's app says in ``warnings`` of its ``/health``
+    (protocol 1.19), the box's secrets cleaned out; one line of the machine
+    when the field is not in its form. ``[]`` -- none; ``null`` -- not
+    measured, for any reason. An entry without an app has no key."""
+
+    NULLABLE: ClassVar[frozenset[str]] = frozenset({"warnings"})
 
 
 class StackPart(Strict):
@@ -261,6 +281,15 @@ class ServiceComponent(Strict):
     by_passport: bool
     """Of ``tried``, the release is the passport's version of the service
     (``services.<stack>.version``, rule 20, DM-326): the deploy holds it."""
+    newest: Annotated[
+        str | None, WithJsonSchema({"anyOf": [{"type": "string"}, {"type": "null"}]})
+    ]
+    """DM-326: the newest release of the service in the box's mirror within
+    the range of the product's current release, ``X.Y.Z`` without ``v``;
+    ``null`` -- none found. The mirror is as the last deploy or ``declared``
+    fetched it."""
+
+    NULLABLE: ClassVar[frozenset[str]] = frozenset({"newest"})
 
 
 class Components(Strict):

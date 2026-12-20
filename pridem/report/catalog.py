@@ -115,6 +115,7 @@ ENGLISH: Catalog = {
     "@state.entry": "  {entry} — {services}",
     "@state.entry.none": "  entries: {why}",
     "@state.entry.empty": "no services",
+    "@state.warning": "    ! {warning}",
     "@state.service": "{service} {state}",
     "@state.disk": "disk {path} — {shown}",
     "@state.memory": "memory — {shown}",
