@@ -480,13 +480,20 @@ def _components(ctx: Context, passport: Passport | None) -> Components:
         machine=machine_part,
         product=product,
         brand=brand,
-        services=_service_components(root, name, product.release),
+        services=_service_components(
+            root,
+            name,
+            product.release,
+            {stack: f"v{pin.version}" for stack, pin in passport.services.items()},
+        ),
     )
 
 
 def _service_components(
-    root: Path, product: str, release: str | Unmeasured
+    root: Path, product: str, release: str | Unmeasured, held: dict[str, str]
 ) -> list[ServiceComponent] | Unmeasured:
+    """The services as the box runs them; ``held`` -- the passport's tag of a
+    service (rule 20): a release not the lock's and that tag is ``by_passport``."""
     if isinstance(release, Unmeasured):
         return release
     try:
@@ -504,14 +511,16 @@ def _service_components(
         locked: str | Unmeasured = (
             entry.tag if entry is not None else Unmeasured(unmeasured="no-current")
         )
+        tried = (
+            isinstance(running, str) and isinstance(locked, str) and running != locked
+        )
         out.append(
             ServiceComponent(
                 stack=home.name,
                 release=running,
                 locked=locked,
-                tried=isinstance(running, str)
-                and isinstance(locked, str)
-                and running != locked,
+                tried=tried,
+                by_passport=tried and held.get(home.name) == running,
             )
         )
     return out

@@ -353,6 +353,22 @@
       "title": "Server",
       "type": "object"
     },
+    "ServicePin": {
+      "additionalProperties": false,
+      "description": "A service's version on a test server (rule 20, DM-326): the deploy runs\nit in place of the lock's until the lock reaches it. The Panel's update of\na service writes it; the machine never edits the passport.",
+      "properties": {
+        "version": {
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version"
+      ],
+      "title": "ServicePin",
+      "type": "object"
+    },
     "Timers": {
       "additionalProperties": false,
       "properties": {
@@ -502,6 +518,17 @@
     },
     "server": {
       "$ref": "#/$defs/Server"
+    },
+    "services": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ServicePin"
+      },
+      "default": {},
+      "propertyNames": {
+        "minLength": 1
+      },
+      "title": "Services",
+      "type": "object"
     },
     "version": {
       "minimum": 1,

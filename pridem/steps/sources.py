@@ -89,7 +89,8 @@ class Hold:
     branch at the commit of its link (the product or a service updated);
     ``services`` -- every service at the release of its ``current`` where it
     is not the lock's (a version tried on a test box stays until the product
-    is updated). All decided by what is on the disk."""
+    is updated), above the passport's version of it (rule 20, DM-326). All
+    decided by what is on the disk."""
 
     release: str | None = None
     packages: bool = False
@@ -110,6 +111,10 @@ class Resolved:
     tries: dict[str, str] = field(default_factory=dict)
     """``update --try <service>=<version>``: the version a test box runs in
     place of the lock's; ``check_lock`` puts it in ``lock``."""
+    pins: dict[str, str] = field(default_factory=dict)
+    """``services.<stack>.version`` of the passport (rule 20, DM-326): the
+    version a test box runs while the lock is below it -- under a version of
+    the run and a held one."""
     hold: Hold | None = None
     """``update <component>`` (DM-237): what stays as the box runs it."""
 
@@ -707,19 +712,31 @@ class CheckLock(_SourceStep):
         "try-unknown": "--try {service}: the product has no such dependency",
         "try-none-in-range": "update {service}: no release in the product's range "
         "{range}",
+        "lock-reached": "the lock reached {service} {version}; the passport's "
+        "version is not needed",
+        "pin-unused": "the passport holds {service} {version}: the box installs "
+        "no such service; the version is not used",
     }
 
     tried: set[str]
-    """The services this run tries (``--try``, ``update <service>``): their
-    entries are the tags', not the lock's (DM-248: out of range on test)."""
+    """The services this run tries (``--try``, ``update <service>``) or the
+    passport holds: their entries are the tags', not the lock's (DM-248: out
+    of range on test)."""
+    by_passport: set[str]
+    """Of ``tried``, the services at the passport's version (rule 20)."""
+    warnings: list[Code]
+    """The passport's versions not used: the lock reached them, or the box
+    installs no such service (rule 20, DM-326)."""
 
     def check(self, ctx: StepContext) -> CheckResult:
         return CheckResult(False)  # it reads; it never acts
 
     def _tried(self, ctx: StepContext, product: Product, lock: Lock) -> Lock:
-        """``lock`` with the versions of ``--try``: a tried entry's commit is
-        the tag's on the remote, the lock's commit no longer binds it."""
+        """``lock`` with the versions of ``--try``, the held ones and the
+        passport's (rule 20, in that order): a tried entry's commit is the
+        tag's on the remote, the lock's commit no longer binds it."""
         tries = dict(self.resolved.tries)
+        held: set[str] = set()
         hold = self.resolved.hold
         if hold is not None and hold.services and ctx.role == "test":
             # a version tried before stays until the product is updated
@@ -729,6 +746,8 @@ class CheckLock(_SourceStep):
                 running = (
                     Path(os.readlink(current)).name if current.is_symlink() else None
                 )
+                if running is not None:
+                    held.add(name)  # as it runs: the passport's version waits
                 if (
                     name not in tries
                     and running is not None
@@ -736,6 +755,8 @@ class CheckLock(_SourceStep):
                     and running.startswith("v")
                 ):
                     tries[name] = running[1:]
+        # the passport holds versions on a test box alone (its loader, rule 20)
+        tries.update(self._pinned(product, lock, skip=set(tries) | held))
         if not tries:
             return lock
         if ctx.role != "test":
@@ -761,6 +782,33 @@ class CheckLock(_SourceStep):
         tried = lock.model_copy(update={"dependencies": entries})
         self.resolved.lock = tried
         return tried
+
+    def _pinned(
+        self, product: Product, lock: Lock, *, skip: set[str]
+    ) -> dict[str, str]:
+        """The passport's versions the run takes (rule 20, DM-326): a service
+        the box installs, its lock below the version, none of ``skip`` -- a
+        version of the run or a held one. The rest is a warning."""
+        used = set(self._used(product))
+        out: dict[str, str] = {}
+        for name, version in sorted(self.resolved.pins.items()):
+            if name in skip:
+                continue
+            entry = lock.dependencies.get(name)
+            if name not in used or entry is None:
+                self.warnings.append(
+                    local_code("pin-unused", {"service": name, "version": version})
+                )
+            elif Version(entry.version) >= Version(version):
+                self.warnings.append(
+                    local_code(
+                        "lock-reached", {"service": name, "version": entry.version}
+                    )
+                )
+            else:
+                out[name] = version
+                self.by_passport.add(name)
+        return out
 
     def _newest(self, ctx: StepContext, name: str, address: str, wanted: str) -> str:
         """The newest release ``vX.Y.Z`` of a service in the product's range."""
@@ -792,10 +840,14 @@ class CheckLock(_SourceStep):
                 raise StepFailed("try-off-test", {"role": ctx.role})
             if tries:  # a tried service the product does not have
                 raise StepFailed("try-unknown", {"service": tries[0]})
-            return Verified({"services": []})
+            unused = [  # no service at all: the passport's versions, unused
+                local_code("pin-unused", {"service": name, "version": version})
+                for name, version in sorted(self.resolved.pins.items())
+            ]
+            return Verified({"services": []}, warnings=tuple(unused))
         if lock is None:
             raise StepFailed("lock-missing")
-        self.tried = set()
+        self.tried, self.by_passport, self.warnings = set(), set(), []
         lock = self._tried(ctx, product, lock)
         problems = check_lock(product, lock)
         # a test box takes a tried version out of the product's range (DM-248):
@@ -840,9 +892,12 @@ class CheckLock(_SourceStep):
                     },
                 )
             pinned.append({"service": name, "tag": entry.tag, "commit": target.commit})
+        fact: dict[str, Json] = {"services": pinned}
         if outside:
-            return Verified({"services": pinned, "out_of_range": _j(outside)})
-        return Verified({"services": pinned})
+            fact["out_of_range"] = _j(outside)
+        if self.by_passport:
+            fact["by_passport"] = _j(sorted(self.by_passport))
+        return Verified(fact, warnings=tuple(self.warnings))
 
 
 class FetchServices(_SourceStep):
@@ -1228,10 +1283,12 @@ def source_steps(
     tries: Mapping[str, str] | None = None,
     chosen: Chosen | None = None,
     hold: Hold | None = None,
+    pins: Mapping[str, str] | None = None,
 ) -> tuple[Resolved, list[Step]]:
     """The ``sources`` ladder a plan builder puts after ``host``; ``chosen`` --
-    the dependencies the box uses (``None`` -- every one)."""
-    resolved = Resolved(tries=dict(tries or {}), hold=hold)
+    the dependencies the box uses (``None`` -- every one); ``pins`` -- the
+    passport's versions of services (rule 20)."""
+    resolved = Resolved(tries=dict(tries or {}), pins=dict(pins or {}), hold=hold)
     steps: list[Step] = [
         FetchRoot(resolved, root, stack=stack, address=address, ref=ref, tag=tag),
         CheckLock(resolved, root, chosen),

@@ -258,6 +258,9 @@ class ServiceComponent(Strict):
     """The release the product's ``primer.lock`` pins."""
     tried: bool
     """The release is not the lock's: a version tried on a test box."""
+    by_passport: bool
+    """Of ``tried``, the release is the passport's version of the service
+    (``services.<stack>.version``, rule 20, DM-326): the deploy holds it."""
 
 
 class Components(Strict):

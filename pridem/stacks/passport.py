@@ -79,7 +79,9 @@ RULES = {
     ),
     "R1.composition": (
         1,
-        "the composition and exact versions of services live in primer.lock",
+        "the composition and exact versions of services live in primer.lock "
+        "(a test server alone holds a service's version: services.<stack>.version, "
+        "rule 20)",
     ),
     "R1.derived": (1, "derived values (the box IP, values from asked) are never kept"),
     "R4.ref-name": (
@@ -111,6 +113,15 @@ RULES = {
     "R19.instance-role": (
         19,
         "instance names the instance a test server stands as: on role test alone",
+    ),
+    "R20.service-version": (
+        20,
+        "a service's version is X.Y.Z, the version of its tag vX.Y.Z",
+    ),
+    "R20.service-version-role": (
+        20,
+        "a service's version in the passport is a test server's: on prod and "
+        "preview the product's release sets it",
     ),
     "R12.secret-length": (
         12,
@@ -320,6 +331,23 @@ AskedValue = Annotated[
 ExactVersion = Annotated[
     str,
     AfterValidator(_exact_version),
+    Field(json_schema_extra={"pattern": f"^{_EXACT_VERSION.pattern}$"}),
+]
+
+
+def _service_version(value: str) -> str:
+    if not _EXACT_VERSION.fullmatch(value):
+        raise PydanticCustomError(
+            "R20.service-version",
+            "{message}",
+            {"message": rule_message("R20.service-version", f"{value!r}")},
+        )
+    return value
+
+
+ServiceVersion = Annotated[
+    str,
+    AfterValidator(_service_version),
     Field(json_schema_extra={"pattern": f"^{_EXACT_VERSION.pattern}$"}),
 ]
 
@@ -586,6 +614,14 @@ class Package(Strict):
         return self
 
 
+class ServicePin(Strict):
+    """A service's version on a test server (rule 20, DM-326): the deploy runs
+    it in place of the lock's until the lock reaches it. The Panel's update of
+    a service writes it; the machine never edits the passport."""
+
+    version: ServiceVersion
+
+
 class Cloud(Strict):
     """A socket: its fields arrive with the first provider; until then, empty."""
 
@@ -612,6 +648,9 @@ class Passport(Strict):
     """The instance a test server stands as (rule 19, DM-237): the bot of the
     Panel copies its brand and edition here and names it; the verdict and the
     heartbeat say it. Role test alone."""
+    services: dict[Name, ServicePin] = {}
+    """The versions of services a test server holds (rule 20, DM-326), by the
+    service's key in the lock; none -- the lock's. Role test alone."""
 
 
 PASSPORT: TypeAdapter[Passport] = TypeAdapter(Passport)
@@ -738,12 +777,26 @@ def _r19_instance(passport: Passport) -> list[Problem]:
     ]
 
 
+def _r20_services(passport: Passport) -> list[Problem]:
+    if passport.server.role == "test":
+        return []
+    return [
+        problem_at(
+            ("services", stack),
+            "R20.service-version-role",
+            f"role {passport.server.role} with {stack} {pin.version}",
+        )
+        for stack, pin in sorted(passport.services.items())
+    ]
+
+
 RULE_CHECKS: tuple[Callable[[Passport], list[Problem]], ...] = (
     _r4_ref,
     _r5_tls,
     _r9_branch,
     _r10_expires,
     _r19_instance,
+    _r20_services,
 )
 
 

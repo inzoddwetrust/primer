@@ -602,6 +602,10 @@
     "ServiceComponent": {
       "additionalProperties": false,
       "properties": {
+        "by_passport": {
+          "title": "By Passport",
+          "type": "boolean"
+        },
         "locked": {
           "anyOf": [
             {
@@ -637,7 +641,8 @@
         "stack",
         "release",
         "locked",
-        "tried"
+        "tried",
+        "by_passport"
       ],
       "title": "ServiceComponent",
       "type": "object"

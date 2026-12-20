@@ -302,6 +302,7 @@ def deploy_plan(
             tries=wanted.tries,
             chosen=chosen,
             hold=wanted.hold,
+            pins={name: pin.version for name, pin in passport.services.items()},
         )
         known.resolved = resolved
         known.fetch_root = next(s for s in steps if isinstance(s, FetchRoot))

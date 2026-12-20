@@ -204,7 +204,8 @@ def _component(
     """``update <component>`` (DM-237, TZ 0.7.47 R): what stays and what
     is tried. ``brand`` -- every package of the passport, on the product's
     commit as it runs, the services as they run; the product's name -- the
-    product and the services by its lock, the brand as it runs; any other --
+    product and the services by its lock and the passport's versions (rule
+    20, DM-326), the brand as it runs; any other --
     a service of the product on a test box, at its version or the newest in
     the range, the rest as it runs. Refused before the plan when the box has
     no passport, the product is not installed, a version is given to what
