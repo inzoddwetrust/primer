@@ -79,7 +79,6 @@ from pridem.stacks.passport import Passport
 from pridem.stacks.schema import App, Product, Service, load_primer_yaml
 from pridem.state import HISTORY, JOURNAL, LOCK, Box, holders
 from pridem.steps.agent_service import UNIT as AGENT_UNIT
-from pridem.steps.base import StepFailed
 from pridem.steps.compose import ComposeStack
 from pridem.steps.destroy import machine_stacks
 from pridem.steps.edge import certs_dir
@@ -278,10 +277,7 @@ def _said(
     an unreadable passport or a stack's file unread -- none measured."""
     if not readable:
         return _Said(addresses, None)
-    try:
-        known = box_secrets(ctx, passport)
-    except StepFailed:  # an env file of another form: its values unread
-        return _Said(addresses, None)
+    known = box_secrets(ctx, passport)
     return _Said(addresses, None if known.unread else Secrets(known.values))
 
 

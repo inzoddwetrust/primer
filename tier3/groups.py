@@ -121,47 +121,51 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("test_tier3_every_journal_has_its_seq_and_its_end", "d"),
     ("test_tier3_doctor_is_empty_with_the_apt_timers_on", "d"),
     # e -- the build mode of packages with the build mode of the blank (DM-233:
-    # back from m), a command of the Panel's queue and a busy box that names it
-    # (DM-138, DM-233: out of o); last a stream through a path of a route (DM-147)
-    # and a body over the route's limit through a path (DM-267), a route that
-    # opens its paths alone (DM-271)
+    # back from m); r -- a command of the Panel's queue and a busy box that
+    # names it (DM-138); s -- a stream through a path of a route (DM-147), a
+    # body over the route's limit through a path (DM-267), a route that opens
+    # its paths alone (DM-271): e cut in three (package 21.12, the worst of
+    # three runs -- e 15.9 min)
     ("test_tier3_build_mode_of_the_blank", "e"),
     (
         "test_tier3_optional_build_slot_without_a_package_serves_the_repository_s_front",
         "e",
     ),
-    ("test_tier3_a_command_runs_and_a_busy_box_names_it", "e"),
+    ("test_tier3_a_command_runs_and_a_busy_box_names_it", "r"),
     ("test_tier3_a_skin_built_into_a_frontend_built_from_the_root", "e"),
-    ("test_probe_DM_147_sse_arrives_in_parts_through_the_path", "e"),
-    ("test_probe_DM_267_a_body_over_the_route_s_limit_streams_through_the_path", "e"),
-    ("test_probe_DM_271_only_the_paths_of_the_route_reach_the_app", "e"),
+    ("test_probe_DM_147_sse_arrives_in_parts_through_the_path", "s"),
+    ("test_probe_DM_267_a_body_over_the_route_s_limit_streams_through_the_path", "s"),
+    ("test_probe_DM_271_only_the_paths_of_the_route_reach_the_app", "s"),
     # f -- options, derive with no network (DM-233: back from o), a point; last
     # the state of the box with its lock held (DM-136)
     ("test_tier3_an_option_off_is_the_literal_and_on_the_value", "f"),
     ("test_tier3_product_derive_reaches_nothing", "f"),
     ("test_tier3_only_the_declared_consumer_reaches_a_point", "f"),
     ("test_tier3_state_of_the_box_with_its_lock_held", "f"),
-    # g -- runtime packages, a job on every deploy (DM-233: back from k), the
-    # project's verbs, logs and a session; last a command plan that prints no
-    # secret of the box (DM-183)
+    # g -- runtime packages, a job on every deploy (DM-233: back from k); t --
+    # the project's verbs, logs and a session, an update with nothing changed,
+    # a route into the dependency; u -- the passport the commit does not fit, a
+    # test box on a tag, last a command plan that prints no secret of the box
+    # (DM-183): g cut in three (package 21.12, the worst of three runs -- g
+    # 15.8 min)
     ("test_probe_DM_58_skin_version_switch_needs_no_rebuild", "g"),
     # DM-237: the brand by a branch, update brand alone, the instance named
     ("test_probe_DM_237_brand_by_branch_and_update_brand_alone", "g"),
     ("test_tier3_a_job_runs_before_its_dependent_on_every_deploy", "g"),
-    ("test_tier3_a_project_verb_runs_in_its_service", "g"),
-    ("test_tier3_logs_restart_stop_start_and_a_read_only_session", "g"),
+    ("test_tier3_a_project_verb_runs_in_its_service", "t"),
+    ("test_tier3_logs_restart_stop_start_and_a_read_only_session", "t"),
     # DM-264: a domain of the product routed into its dependency
-    ("test_probe_DM_264_a_route_of_the_product_into_its_dependency", "g"),
+    ("test_probe_DM_264_a_route_of_the_product_into_its_dependency", "t"),
     # DM-325: a commit the passport does not fit -- refused before any stop
     (
         "test_probe_DM_325_update_refused_by_product_fit_keeps_the_release_answering",
-        "g",
+        "u",
     ),
     # DM-250: an update with nothing changed stops nothing
-    ("test_probe_DM_250_an_update_with_nothing_changed_stops_nothing", "g"),
+    ("test_probe_DM_250_an_update_with_nothing_changed_stops_nothing", "t"),
     # DM-248: a test box on a tag, back to the branch after it
-    ("test_probe_DM_248_a_test_box_stands_on_a_tag", "g"),
-    ("test_tier3_a_command_plan_prints_no_secret_of_the_box", "g"),
+    ("test_probe_DM_248_a_test_box_stands_on_a_tag", "u"),
+    ("test_tier3_a_command_plan_prints_no_secret_of_the_box", "u"),
     # h -- a failed job on the repeat (DM-126, DM-233: back from n), seeds, a verb
     # on a job and a seam, gc of dangling images (DM-207), a privileged service
     # behind a profile (DM-182), then destroy and destroy --all
@@ -213,7 +217,9 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("test_probe_DM_228_a_backup_of_a_server_without_the_machine", "q"),
 )
 
-NEEDS_BOX = frozenset({"c", "e", "f", "g", "h", "i", "j", "n", "p", "q"})
+NEEDS_BOX = frozenset(
+    {"c", "e", "f", "g", "h", "i", "j", "n", "p", "q", "r", "s", "t", "u"}
+)
 """Groups whose tests need the blank installed by a fixture first."""
 
 FIRST: tuple[str, ...] = (
@@ -349,7 +355,25 @@ def test_functions(directory: Path = HERE) -> list[str]:
     return out
 
 
-ALL = ("a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "n", "p", "q")
+ALL = (
+    "a",
+    "b",
+    "c",
+    "d",
+    "e",
+    "f",
+    "g",
+    "h",
+    "i",
+    "j",
+    "n",
+    "p",
+    "q",
+    "r",
+    "s",
+    "t",
+    "u",
+)
 """Every group: the jobs of a full run of tier 3."""
 
 FULL_EVENTS = ("push", "workflow_dispatch", "schedule")

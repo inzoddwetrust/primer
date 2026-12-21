@@ -100,6 +100,9 @@ class Verified:
     fact: Fact
     incomplete: Code | None = None
     warnings: tuple[Code, ...] = ()
+    last: bool = False
+    """The run ends here, green: the rest of ``main`` is skipped with
+    ``nothing-new``, ``finally`` runs (package 21.12: ``nothing_new``)."""
 
 
 class StepFailed(Exception):

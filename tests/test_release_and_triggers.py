@@ -52,9 +52,10 @@ if "/actions/runs/" in sys.argv[2]:  # the jobs of a run (DM-125)
 workflow = sys.argv[2].split("/actions/workflows/")[1].split("/")[0]
 sys.stdout.write(open(os.path.join(os.environ["STUB_RUNS"], workflow)).read())
 """
-GROUPS = tuple("abcdefghijklmnopq")  # DM-87: seventeen groups (q: install --restore)
+GROUPS = tuple("abcdefghijnpqrstu")  # package 21.12: r, s, t, u cut out of e, g
 """Every group of tier 3: a full run (DM-125; ten groups since DM-162,
-fifteen since DM-208, sixteen since DM-163)."""
+fifteen since DM-208, sixteen since DM-163). Changed by the package 21.12: the
+seventeen of now -- a run of the seventeen of before lacks r, s, t, u."""
 
 
 def _text(name: str) -> str:

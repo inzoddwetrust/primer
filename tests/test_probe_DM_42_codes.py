@@ -175,6 +175,15 @@ def _plan_verdicts() -> list[Verdict]:
     left = local_code("left", {"thing": "certificate"})
     out.append(plan(_root(ScriptedStep("ssl", 1, journal, incomplete=left)))[0].run())
 
+    # package 21.12: a step that says last -- the one after it nothing-new
+    same, _ = plan(
+        _root(
+            ScriptedStep("same", 1, journal, last=True),
+            ScriptedStep("c", 2, journal),
+        )
+    )
+    out.append(same.run())
+
     # DM-45: an interrupt is a flag; the run returns its outcome
     cut, _ = plan(
         _root(
@@ -267,7 +276,11 @@ def test_probe_DM_42_verdict_carries_no_prose(tmp_path: Path) -> None:
     a signal between steps has a step after the interrupted one, so
     ``after-interrupt`` is still made; a signal before an empty ``main``
     makes ``run/interrupted`` -- a red verdict always has its reason. What
-    the test holds is as it was."""
+    the test holds is as it was.
+
+    Changed by the package 21.12: one plan more -- a step that says
+    ``last`` and one after it -- writes the new code ``nothing-new``; the
+    assertions are as they were."""
     verdicts = [*_plan_verdicts(), *_recovered_verdicts(tmp_path)]
     seen: set[str] = set()
     for verdict in verdicts:

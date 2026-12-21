@@ -38,6 +38,7 @@ REASON_CODES: dict[str, tuple[str, ...]] = {
     "role": ("role",),
     "after-failure": ("phase", "stack", "name"),
     "after-interrupt": (),
+    "nothing-new": (),
     "interrupted": (),
     "no-fact": (),
     "command-failed": ("argv", "exit_code"),

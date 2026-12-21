@@ -288,6 +288,8 @@ def _plan_verb(name: str, mode: PlanMode) -> Callable[[Strict, Context], int]:
             restore=restore,
             backup_id=backup_id,
             hold=hold,
+            # package 21.12: an update by the passport ends on nothing new
+            nothing_new=name == "update" and hold is None and not tries,
         )
 
         def make(session: Session) -> Planned:

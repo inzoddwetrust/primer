@@ -405,11 +405,15 @@ def test_probe_DM_228_restore_from_the_panel_checks_before_it_stops(
 
 
 def test_probe_DM_228_restore_on_a_live_server(tmp_path: Path) -> None:
-    """``restore <dir>`` on a live box: the backup read whole, then the way
-    back dumped first -- a red dump stops the run before anything is
-    stopped. The pairs: a backup of an entry the box does not run is red at
-    ``restore_scope``, before any command; on prod the server's name is
-    asked; a backup not whole is refused before the lock."""
+    """``restore <dir>`` on a live box: the backup read whole, then the
+    entry stopped -- a red stop crosses no point of no return. The pairs: a
+    backup of an entry the box does not run is red at ``restore_scope``,
+    before any command; on prod the server's name is asked; a backup not
+    whole is refused before the lock.
+
+    Changed by the package 21.12 (the dispatcher's word, DM-94): no dump of
+    the live database first -- the first command is the entry's, and no step
+    of the stack ``pridem-backup`` is in the run."""
     blank_box(tmp_path, role="test", name="box-1")
     backup = _a_dump(tmp_path).parent
 
@@ -423,9 +427,10 @@ def test_probe_DM_228_restore_on_a_live_server(tmp_path: Path) -> None:
     verdict = json.loads(out)
     steps = {(s["stack"], s["name"]): s["status"] for s in verdict["steps"]}
     assert steps[("pridem-restore", "restore_scope")] == "ok"
-    assert steps[("pridem-backup", "db_dump")] == "failed"
-    assert steps[("blank", "stop_for_restore")] == "skipped"
+    assert not [s for s in steps if s[0] == "pridem-backup"]
+    assert steps[("blank", "stop_for_restore")] == "failed"
     assert steps[("blank", "db_swap")] == "skipped"
+    assert steps[("blank", "db_migrate")] == "skipped"
     # the pair: an entry the box does not run
     manifest = backup / MANIFEST
     document = json.loads(manifest.read_text())

@@ -35,10 +35,10 @@ name: tier3
 # that needs the blank installed gets it from a fixture. A red group does not
 # stop the others (fail-fast: false): one red hides no state of another. Tier
 # 3 is green when every group is. A run lasts as long as its longest group.
-# Thirteen groups (DM-233): as few as the tests that leave a box no other test
-# may stand on (tier3/groups.py, LAST) allow -- the jobs at once are the
-# account's 20, shared with CI and the Panel's; the longest about 18 minutes by
-# the sum of the worst its preparation, install and tests took.
+# Seventeen groups (package 21.12; thirteen since DM-233): e and g, the worst
+# of three runs 15.9 and 18.1 minutes, cut so the longest takes 10 minutes at
+# most -- the jobs at once are the account's 20, shared with CI and the
+# Panel's.
 
 # A push runs the groups its files touch (DM-125): the job plan maps the files
 # between the push's before and its commit to groups (tier3/groups.py,
@@ -544,7 +544,7 @@ jobs:
     needs: [plan, box]
     if: >-
       github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-      && needs.plan.outputs.groups == '["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "n", "p", "q"]'
+      && needs.plan.outputs.groups == '["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "n", "p", "q", "r", "s", "t", "u"]'
     runs-on: ubuntu-24.04
     defaults: {run: {working-directory: "${{ github.workspace }}"}}
     steps:

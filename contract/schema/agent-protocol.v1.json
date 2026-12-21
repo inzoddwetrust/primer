@@ -2059,6 +2059,22 @@
       "title": "NoVerdict",
       "type": "object"
     },
+    "NothingNew": {
+      "additionalProperties": false,
+      "description": "Skipped: the run found nothing new to do (package 21.12).",
+      "properties": {
+        "code": {
+          "const": "nothing-new",
+          "title": "Code",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "title": "NothingNew",
+      "type": "object"
+    },
     "NoticeLine": {
       "additionalProperties": false,
       "description": "What the console showed a person (a key to add): ``notice`` holds it.",
@@ -3019,6 +3035,9 @@
               "$ref": "#/$defs/AfterInterrupt"
             },
             {
+              "$ref": "#/$defs/NothingNew"
+            },
+            {
               "$ref": "#/$defs/Interrupted"
             },
             {
@@ -3161,6 +3180,9 @@
             },
             {
               "$ref": "#/$defs/AfterInterrupt"
+            },
+            {
+              "$ref": "#/$defs/NothingNew"
             },
             {
               "$ref": "#/$defs/Interrupted"

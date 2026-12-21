@@ -392,20 +392,18 @@ def _restore_box(tmp_path: Path) -> tuple[Path, ComposeStack, Path]:
 
 
 def test_probe_DM_186_B15_a_restarting_service_is_stopped_for_the_restore(
-    tmp_path: Path, insured: None
+    tmp_path: Path,
 ) -> None:
     """``frontend`` is restarting, not running: ``stop_for_restore`` stops it
     too -- ``ps`` is asked for both states (the strict script), and the stop
-    names it -- and its ``verify`` reads none of them running or restarting."""
-    from test_verbs_data import (
-        _cli,
-        _restore_calls,
-        _verdict,
-        insurance_calls,
-    )
+    names it -- and its ``verify`` reads none of them running or restarting.
+
+    Changed by the package 21.12 (the dispatcher's word, DM-94): no dump of
+    the live database first -- the script starts at the restore."""
+    from test_verbs_data import _cli, _restore_calls, _verdict
 
     root, cs, path = _restore_box(tmp_path)
-    calls = [*insurance_calls(root, cs), *_restore_calls(cs, path)]
+    calls = _restore_calls(cs, path)
     with _BringsOut(*calls, make=_dump) as runner:
         code, out, _ = _cli(
             root, ["db", "restore", STACK, str(path), "--confirm", "box-1"], runner
@@ -529,13 +527,3 @@ def test_an_old_database_that_stays_is_said(tmp_path: Path) -> None:
             {"stack": STACK, "database": "pridem_restore_old"},
         )
     ]
-
-
-@pytest.fixture
-def insured(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``db restore`` runs as ``INSURANCE_RUN`` (as ``test_verbs_data``)."""
-    from test_verbs_data import INSURANCE_RUN
-
-    from pridem.state import Box
-
-    monkeypatch.setattr(Box, "new_run_id", lambda self, now: INSURANCE_RUN)

@@ -4,7 +4,12 @@ product declares, for the Panel: its domains (with their option), options,
 its verbs. The bare repositories are fetched first (the gate's answer 17.12:
 a ref the Panel puts in the passport is read before the first deploy of it);
 no ref -- the release ``current`` names; a ref nowhere -- red, in words. The
-form is exported to ``contract/schema/declared.v1.json``."""
+form is exported to ``contract/schema/declared.v1.json``.
+
+Changed by the package 21.12 (item 2): ``declared`` reads the services the
+box installs alone; the passport of these tests names the product's edition
+``core`` -- with ``full``, an edition the product lacks, the box installs no
+service and the service would not be read."""
 
 import os
 from datetime import UTC, datetime
@@ -50,7 +55,7 @@ def _box(tmp: Path) -> tuple[Path, Fetched, str]:
         tags=("v1.0.0",),
     )
     first = git(tmp / "aivis.git", "rev-parse", "v1.0.0^{commit}")[0]
-    data = passport_data()
+    data = passport_data(edition="core")  # the product's: the box installs it
     section = data["product"]
     assert isinstance(section, dict)
     section["repo"] = f"file://{tmp}/aivis.git"
@@ -144,7 +149,7 @@ def test_a_service_the_lock_names_at_a_tag_its_repository_lacks(
             "primer.lock": lock(head, "3.1.0"),
         },
     )
-    data = passport_data()
+    data = passport_data(edition="core")  # the product's: the box installs it
     section = data["product"]
     assert isinstance(section, dict)
     section["repo"] = f"file://{tmp_path}/aivis.git"

@@ -3934,7 +3934,12 @@ def test_tier3_a_dump_of_the_blank_restores_what_was_in_it() -> None:
     database before (the row gone again). ``backup`` -- green with
     the policy of this box's passport off: the fact says so, no new directory
     of dumps (FIX 2). Measured into the journal (par0
-    14.3): the modes of the dump's file and directory, the manifest."""
+    14.3): the modes of the dump's file and directory, the manifest.
+
+    Changed by the package 21.12 (the dispatcher's word, DM-94): no dump of
+    the live database first -- no ``db_dump`` in the restore's verdict, no
+    ``insurance`` in the fact of ``db_restore``, no new directory under
+    ``backups/``."""
     assert (OPT / "current").is_symlink(), "the whole install runs first"
     _psql("DELETE FROM app_settings WHERE key = 'dm86'")
     _psql("INSERT INTO app_settings (key, value) VALUES ('dm86', 'kept')")
@@ -3959,6 +3964,7 @@ def test_tier3_a_dump_of_the_blank_restores_what_was_in_it() -> None:
 
     _psql("DELETE FROM app_settings WHERE key = 'dm86'")
     assert _psql("SELECT value FROM app_settings WHERE key = 'dm86'") == []
+    kept = sorted(Path("/opt/pridem/backups").iterdir())
     verdict, printed = _verdict_of(
         "db", "restore", STACK, str(path), "--confirm", "tier3-env"
     )
@@ -3969,19 +3975,10 @@ def test_tier3_a_dump_of_the_blank_restores_what_was_in_it() -> None:
     assert facts["start_restored"]["started"] == ["app", "frontend"], facts
     assert _container(STACK, "app")
 
-    # DM-94: the live database was dumped first -- the way back. Restoring it
-    # gives the database as it was before the restore: the row deleted again
-    insurance = Path(str(facts["db_dump"]["path"]))
-    print("DM-94 measure:", {"insurance": str(insurance), "fact": facts["db_restore"]})
-    assert facts["db_restore"]["insurance"] == str(insurance), facts
-    assert insurance.is_file() and (insurance.parent / "manifest.json").is_file()
-    assert insurance.parent != path.parent, (insurance, path)
-    verdict, printed = _verdict_of(
-        "db", "restore", STACK, str(insurance), "--confirm", "tier3-env"
-    )
-    assert verdict.result == "green", printed
-    assert _psql("SELECT value FROM app_settings WHERE key = 'dm86'") == []
-    assert _container(STACK, "app")
+    # package 21.12: no dump of the live database first, no way back named
+    print("package 21.12 measure:", {"fact": facts["db_restore"]})
+    assert "db_dump" not in facts and "insurance" not in facts["db_restore"], facts
+    assert sorted(Path("/opt/pridem/backups").iterdir()) == kept
 
     # FIX 2: the passport of this box says policies.backup.enabled: false --
     # green with no command and the fact, no new directory under backups/
@@ -4756,7 +4753,11 @@ def test_probe_DM_250_an_update_with_nothing_changed_stops_nothing(
     same update again -- nothing changed, so the second run acts nowhere
     (``report.acted`` empty), and every container of the box is the one that
     ran before, started when it started. Measured into the run's journal
-    (par0 14.3): the steps that acted in the first run and in the second."""
+    (par0 14.3): the steps that acted in the first run and in the second.
+
+    Changed by the package 21.12 (the dispatcher's word): the second update
+    ends at ``nothing_new`` -- no step of a stack of the box after it runs,
+    each is skipped with ``nothing-new``; what the test held holds still."""
     assert (OPT / "current").is_symlink(), "the whole install runs first"
     file = _passport(tmp_path, version=44)
     first, printed = _install(file, "update")
@@ -4771,6 +4772,15 @@ def test_probe_DM_250_an_update_with_nothing_changed_stops_nothing(
     assert again.report.acted == [], printed
     assert before and _running_since() == before
     assert again.plan_steps is not None and again.plan_steps > 0
+    [same] = [s for s in again.steps if s.name == "nothing_new"]
+    assert same.status == "ok" and same.verify == {
+        "new": [],
+        "said": "nothing new: the box runs this already",
+    }, printed
+    main = [s for s in again.steps if s.phase == "main"]
+    rest = main[main.index(same) + 1 :]
+    reasons = {(s.status, s.reason.code if s.reason else None) for s in rest}
+    assert rest and reasons == {("skipped", "nothing-new")}, printed
 
 
 FETCH_CLIENT = """

@@ -115,6 +115,9 @@ class Resolved:
     """``services.<stack>.version`` of the passport (rule 20, DM-326): the
     version a test box runs while the lock is below it -- under a version of
     the run and a held one."""
+    packages_new: list[str] = field(default_factory=list)
+    """The slots whose package by a branch ``fetch_packages`` found with its
+    link not at the commit taken (package 21.12: ``nothing_new`` reads it)."""
     hold: Hold | None = None
     """``update <component>`` (DM-237): what stays as the box runs it."""
 
@@ -1261,7 +1264,13 @@ class FetchPackages(_SourceStep):
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         facts: list[Json] = []
         warnings = self._undeclared()
+        self.resolved.packages_new = []
         for slot, checkout, target, path in self._plan(ctx):
+            given = self.packages[slot]
+            if given.branch is not None:  # a package by tag: in the passport's version
+                link = self._releases() / package_link(given)
+                if _link_target(link) != target.release:
+                    self.resolved.packages_new.append(slot)  # applied by this run
             found = self._contract(ctx, slot, checkout, target, path)
             said: dict[str, Json] = {"slot": slot}
             if found.contract is not None:

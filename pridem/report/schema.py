@@ -240,6 +240,12 @@ class AfterInterrupt(Strict):
     code: Literal["after-interrupt"]
 
 
+class NothingNew(Strict):
+    """Skipped: the run found nothing new to do (package 21.12)."""
+
+    code: Literal["nothing-new"]
+
+
 class Interrupted(Strict):
     code: Literal["interrupted"]
 
@@ -301,6 +307,7 @@ Reason = Annotated[
     Annotated[RoleSkip, Tag("role")]
     | Annotated[AfterFailure, Tag("after-failure")]
     | Annotated[AfterInterrupt, Tag("after-interrupt")]
+    | Annotated[NothingNew, Tag("nothing-new")]
     | Annotated[Interrupted, Tag("interrupted")]
     | Annotated[NoFact, Tag("no-fact")]
     | Annotated[CommandFailedReason, Tag("command-failed")]
@@ -314,6 +321,7 @@ REASON_MODELS: dict[str, type[Strict]] = {
     "role": RoleSkip,
     "after-failure": AfterFailure,
     "after-interrupt": AfterInterrupt,
+    "nothing-new": NothingNew,
     "interrupted": Interrupted,
     "no-fact": NoFact,
     "command-failed": CommandFailedReason,

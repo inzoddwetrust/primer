@@ -132,13 +132,16 @@ def test_a_full_run_of_the_new_groups_is_a_release() -> None:
 
     Changed by DM-233: thirteen -- a run without any one of them is not a
     release; a run of the seventeen groups of before held every one of
-    these, and is one."""
-    assert ALL == list("abcdefghijnpq")
+    these, and is one.
+
+    Changed by the package 21.12: seventeen -- r, s cut out of e and t, u out
+    of g; a run of the thirteen of before lacks them, and is none."""
+    assert ALL == list("abcdefghijnpqrstu")
     full = _run(1, 10)
     assert groups.full_run([full], {1: _jobs(*ALL)})[0] is True
     assert groups.full_run([full], {1: _jobs(*"abcdefghij")})[0] is False
-    before = _jobs(*"abcdefghijklmnopq")
-    assert groups.full_run([full], {1: before})[0] is True  # every one of these ran
+    before = _jobs(*"abcdefghijnpq")
+    assert groups.full_run([full], {1: before})[0] is False  # r, s, t, u did not run
     for missing in ALL:
         some = [group for group in ALL if group != missing]
         assert groups.full_run([full], {1: _jobs(*some)})[0] is False, missing
@@ -270,8 +273,10 @@ def test_every_part_of_an_installed_group_installs_its_box() -> None:
     Changed by DM-208: the five groups cut out of them and of b and d (k, l,
     m, n, o) are too; b and d, and only they, start with the install of their
     first test (``FIRST``), and a has none. Changed by DM-163: p too. Changed
-    by DM-233: thirteen groups -- every one but a, b, d installs by its fixture."""
-    assert set("cefghijnpq") == groups.NEEDS_BOX
+    by DM-233: thirteen groups -- every one but a, b, d installs by its fixture.
+    Changed by the package 21.12: r, s cut out of e and t, u out of g install
+    by their fixture too."""
+    assert set("cefghijnpqrstu") == groups.NEEDS_BOX
     assert {"a", "b", "d"}.isdisjoint(groups.NEEDS_BOX)
     group = dict(groups.GROUPS)
     assert {group[first] for first in groups.FIRST} == {"b", "d"}

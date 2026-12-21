@@ -594,6 +594,22 @@
       "title": "NoVerdict",
       "type": "object"
     },
+    "NothingNew": {
+      "additionalProperties": false,
+      "description": "Skipped: the run found nothing new to do (package 21.12).",
+      "properties": {
+        "code": {
+          "const": "nothing-new",
+          "title": "Code",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "title": "NothingNew",
+      "type": "object"
+    },
     "Report": {
       "additionalProperties": false,
       "properties": {
@@ -853,6 +869,9 @@
             },
             {
               "$ref": "#/$defs/AfterInterrupt"
+            },
+            {
+              "$ref": "#/$defs/NothingNew"
             },
             {
               "$ref": "#/$defs/Interrupted"

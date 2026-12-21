@@ -311,8 +311,8 @@ def write_given(box_root: Path, given: Given) -> None:
 
 def made_by_backup(box_root: Path, run_id: str) -> bool:
     """The run is one of ``backup`` -- the button, the timer: its verdict in
-    ``history/`` says so. Another run's backup (``db dump``, an insurance)
-    is the box's own."""
+    ``history/`` says so. Another run's backup (``db dump``) is the box's
+    own."""
     try:
         verdict = json.loads((box_root / "history" / f"{run_id}.json").read_text())
     except (OSError, ValueError):

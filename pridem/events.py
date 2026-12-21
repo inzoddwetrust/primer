@@ -108,6 +108,8 @@ def after_failure(phase: Phase, stack: str, name: str) -> Code:
 
 
 AFTER_INTERRUPT = Code("after-interrupt")
+NOTHING_NEW = Code("nothing-new")
+"""A step skipped because the run found nothing new to do (package 21.12)."""
 INTERRUPTED = Code("interrupted")
 NO_FACT = Code("no-fact")
 

@@ -27,6 +27,7 @@ ENGLISH: Catalog = {
     "role": "role {role}",
     "after-failure": "after the failure of {phase} {stack} · {name}",
     "after-interrupt": "after the interrupt",
+    "nothing-new": "nothing new: the box runs it already",
     "interrupted": "interrupted",
     "no-fact": "verify returned no fact",
     "command-failed": "command failed: {argv} — exit code {exit_code}",

@@ -1,8 +1,10 @@
-"""DM-94: the dump before ``db restore``, ``db_restore`` and ``backup`` on the
-edges -- each row of REVIEW-0002/0003 a test red on ``ca20615``.
+"""DM-94: ``db restore``, ``db_restore`` and ``backup`` on the edges -- each
+row of REVIEW-0002/0003 a test red on ``ca20615``.
 
-R2-S7/R3-S7: the live database is dumped first, in a stack before the
-entry's; a red dump stops everything before anything is stopped. R2-E13:
+R2-S7/R3-S7: the live database was dumped first, in a stack before the
+entry's. Changed by the package 21.12 (the owner's law: a loss of data is
+better than a safety copy; the dispatcher's word): no dump of the live
+database, no way back said -- the first step is the entry's. R2-E13:
 ``db_restore`` reads that the database runs. R2-E14: ``backup`` refuses a
 stack or a compose it cannot read. R2-E15: a dump or a restore that fails
 leaves no file in the container and no ``.partial`` on the box; a clean-up
@@ -17,11 +19,11 @@ import pytest
 from data_support import STACK, blank_box
 from plan_support import ListSink
 from test_verbs_data import (
-    INSURANCE_RUN,
     RUN_ID,
     Copying,
     _a_dump,
     _cli,
+    _restore_calls,
     _verdict,
     compose,
     config_call,
@@ -29,7 +31,6 @@ from test_verbs_data import (
     git_call,
     head_call,
     inside,
-    insured,  # noqa: F401 -- the fixture
     plan,
     psql_call,
     running_call,
@@ -41,52 +42,47 @@ from pridem.plan import Plan, StackSteps
 from pridem.runner import CommandFailed, FakeCall, OnLine, Result
 from pridem.steps.data import DbDump, DbRestore, backups_dir, manifest_of_dump
 
-
-def _insurance_dir(fs_root: Path) -> Path:
-    return backups_dir(fs_root / "opt" / "pridem", INSURANCE_RUN)
+# --- R2-S7 / R3-S7: no dump before the restore (package 21.12) ---------------------
 
 
-# --- R2-S7 / R3-S7: the dump before the restore ----------------------------------
+def test_db_restore_dumps_no_live_database_first(tmp_path: Path) -> None:
+    """The strict script holds the restore's commands alone -- no
+    ``pg_dump`` of the live database: green, no step of the stack
+    ``pridem-backup``, no backup of the run on the box, no ``insurance`` in
+    the fact of ``db_restore``.
 
-
-@pytest.mark.usefixtures("insured")
-def test_a_red_insurance_dump_stops_everything_before_anything_stops(
-    tmp_path: Path,
-) -> None:
-    """``pg_dump`` of the live database fails: ``db_dump`` red, and nothing
-    of the entry's stack runs -- no ``stop``, no ``pg_restore`` (the strict
-    script holds neither), nothing to start again."""
+    Changed by the package 21.12 (the dispatcher's word): it was
+    ``test_a_red_insurance_dump_stops_everything_before_anything_stops`` --
+    the dump it stood on is gone."""
     blank_box(tmp_path, name="box-1")
     path = _a_dump(tmp_path)
     cs = compose(tmp_path)
-    red = dump_calls(cs, _insurance_dir(tmp_path), code=1, run_id=INSURANCE_RUN)
-    with Copying(*red) as runner:
+    with Copying(*_restore_calls(cs, path)) as runner:
         code, out, _ = _cli(
             tmp_path, ["db", "restore", STACK, str(path), "--confirm", "box-1"], runner
         )
     verdict = _verdict(out)
-    assert code == 1
-    assert [(s.stack, s.name, s.status) for s in verdict.steps[:5]] == [
-        ("pridem-backup", "db_dump", "failed"),
-        (STACK, "stop_for_restore", "skipped"),
-        (STACK, "db_restore", "skipped"),
-        (STACK, "db_swap", "skipped"),  # DM-186: the point of no return
-        (STACK, "start_restored", "skipped"),
-    ]
-    assert verdict.steps[5].verify == {"started": {}}
-    assert not verdict.report.incomplete
+    assert code == 0, verdict.steps
+    assert [s.stack for s in verdict.steps if s.stack == "pridem-backup"] == []
+    assert verdict.steps[0].name == "stop_for_restore"
+    restored = {s.name: s.verify for s in verdict.steps}["db_restore"]
+    assert restored is not None and "insurance" not in restored
+    runs = backups_dir(tmp_path / "opt" / "pridem", verdict.run_id)
+    assert not runs.exists()
 
 
-def test_the_way_back_is_said_before_pg_restore(tmp_path: Path) -> None:
-    """``db_restore`` names the insurance dump in the console before the first
-    command of the restore, and in its fact."""
+def test_no_way_back_is_said_before_pg_restore(tmp_path: Path) -> None:
+    """``db_restore`` says no dump of the live database -- there is none:
+    no line before the first command of the restore.
+
+    Changed by the package 21.12 (the dispatcher's word): it was
+    ``test_the_way_back_is_said_before_pg_restore``."""
     blank_box(tmp_path, name="box-1")
     path = _a_dump(tmp_path)
     manifest = manifest_of_dump(path)
     assert manifest is not None
     cs = compose(tmp_path)
-    back = tmp_path / "back.dump"
-    step = DbRestore(cs, path=path, manifest=manifest, insurance=back)
+    step = DbRestore(cs, path=path, manifest=manifest)
     seen: list[str] = []
 
     class Watching(Copying):
@@ -108,7 +104,6 @@ def test_the_way_back_is_said_before_pg_restore(tmp_path: Path) -> None:
     from env_support import context
 
     restore_inside = f"/tmp/pridem-restore-{STACK}.dump"  # noqa: S108
-    # changed by DM-186 (S9): the restore goes into a new database, made first
     calls = [
         config_call(cs),
         running_call(cs, "postgres", "c-pg"),
@@ -132,25 +127,23 @@ def test_the_way_back_is_said_before_pg_restore(tmp_path: Path) -> None:
         )
         check = step.check(ctx)
         step.act(ctx, check)
-    said = f"pridem: the database before the restore: {back}"
-    assert said in seen
-    assert seen.index(said) < min(
-        i
-        for i, line in enumerate(seen)
-        if line.startswith("command:") and "DROP DATABASE" in line
-    )  # DM-186: before the first command of act, the drop of a leftover
+    assert [line for line in seen if "pg_restore" in line]  # the restore ran
+    assert not [line for line in seen if "the database before the restore" in line]
 
 
 # --- R2-E13: the database runs ----------------------------------------------------
 
 
-@pytest.mark.usefixtures("insured")
 def test_a_database_that_does_not_run_is_refused_before_anything_stops(
     tmp_path: Path,
 ) -> None:
     """``db restore`` on a database that does not run: refused by the first
-    step, ``db_dump``, before anything is stopped. ``db_restore`` reads it
-    too, on its own step."""
+    step before anything is stopped. ``db_restore`` reads it too, on its own
+    step.
+
+    Changed by the package 21.12 (the dispatcher's word): the first step was
+    the insurance ``db_dump``; now it is ``stop_for_restore``, whose check
+    is ``db_restore``'s."""
     blank_box(tmp_path, name="box-1")
     path = _a_dump(tmp_path)
     cs = compose(tmp_path)
@@ -159,9 +152,11 @@ def test_a_database_that_does_not_run_is_refused_before_anything_stops(
             tmp_path, ["db", "restore", STACK, str(path), "--confirm", "box-1"], runner
         )
     verdict = _verdict(out)
+    assert code == 1
+    assert verdict.steps[0].name == "stop_for_restore"
     assert verdict.steps[0].reason is not None
     assert verdict.steps[0].reason.model_dump() == {
-        "code": "db_dump:database-down",
+        "code": "stop_for_restore:database-down",
         "stack": STACK,
         "service": "postgres",
     }

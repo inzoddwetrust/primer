@@ -114,6 +114,7 @@ LAYERS: Layers = (
             "pridem.steps.keys",
             "pridem.steps.logs",  # DM-309
             "pridem.steps.migrate",
+            "pridem.steps.nothing_new",  # package 21.12
             "pridem.steps.nginx",
             "pridem.steps.packages",
             "pridem.steps.passport",

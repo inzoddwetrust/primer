@@ -245,20 +245,11 @@ def _db(args: Strict, ctx: Context) -> int:
             _confirmed(ctx, verb, confirm)  # the copy read under the lock (DM-24)
 
     def restore(session: Session) -> Planned:
-        """The live database dumped first, in a stack of its own before the
-        entry's (DM-94): a red dump stops the ladder before anything is
-        stopped; the dump is the way back."""
-        directory = backups_dir(session.box.root, session.run_id)
-        insurance = DbDump(
-            compose,
-            directory=directory,
-            run_id=session.run_id,
-            sealed=backup_head(session),
-        )
+        """The dump in place of the live database -- no dump of the live one
+        first (package 21.12, the owner's law: a loss of data is better than
+        a safety copy)."""
         stopped = Stopped()
-        restoring = DbRestore(
-            compose, path=path, manifest=manifest, insurance=insurance.path
-        )
+        restoring = DbRestore(compose, path=path, manifest=manifest)
         swap = DbSwap(restoring)  # the point of no return (DM-186)
         steps: list[Step] = [
             StopForRestore(restoring, stopped, acting=swap),
@@ -267,10 +258,7 @@ def _db(args: Strict, ctx: Context) -> int:
             StartRestored(compose, stopped, order=4),
         ]
         return Planned(
-            [
-                StackSteps(machine.BACKUP, [insurance]),
-                StackSteps(compose.entry, steps, root=True),
-            ],
+            [StackSteps(compose.entry, steps, root=True)],
             finally_=[StackSteps(machine.STOPPED, [StartStopped(stopped)])],
         )
 
@@ -459,12 +447,15 @@ class RestoreScope(Step):
 
 
 def _restore(args: Strict, ctx: Context) -> int:
-    """``restore`` (DM-228): a whole backup put back on a live server. Every
-    database the manifest names: the live one dumped first (the way back),
-    the entry's services stopped, the dump into a new database and in place
-    of the live one (``db_swap``: the point of no return), the services
-    started; every volume it names: the entry stopped, the volume emptied,
-    the archive unpacked, the entry started. A backup of a directory is
+    """``restore`` (DM-228): a whole backup put back on a live server, in one
+    run. Every database the manifest names: the entry's services stopped,
+    the dump into a new database and in place of the live one (``db_swap``:
+    the point of no return), the migrations of the entry's current release
+    (``db_migrate``: an older copy brought to the code), the services
+    started -- no dump of the live one first (package 21.12, the owner's law:
+    a loss of data is better than a safety copy); every volume it names:
+    the entry stopped, the volume emptied, the archive unpacked, the entry
+    started. A backup of a directory is
     checked whole before the lock; one of the Panel (``panel:<id>``) is
     fetched and checked by the plan's first step -- before anything stops.
     On prod and preview the server's name (``--confirm``); a test box asks
@@ -485,40 +476,28 @@ def _restore(args: Strict, ctx: Context) -> int:
 
     def stacks_of(session: Session) -> list[StackSteps]:
         manifest = read_backup(directory)
-        insurance_dir = backups_dir(session.box.root, session.run_id)
         stopped_all = stopped
         found: list[StackSteps] = []
-        dumps: list[Step] = []
         for item in manifest.databases:
             if item.entry not in entries:  # restore_scope is red on it first
                 continue
             stack, made = entries[item.entry]
             compose = compose_of(ctx, stack, made, item.entry)
-            insurance = DbDump(
-                compose,
-                directory=insurance_dir,
-                run_id=session.run_id,
-                sealed=backup_head(session),
-            )
-            dumps.append(insurance)
             restoring = DbRestore(
                 compose,
                 path=directory / item.file,
                 manifest=item.model_dump(mode="json"),
-                insurance=insurance.path,
             )
             swap = DbSwap(restoring)  # the point of no return (DM-186)
-            found.append(
-                StackSteps(
-                    item.entry,
-                    [
-                        StopForRestore(restoring, stopped_all, acting=swap),
-                        restoring,
-                        swap,
-                        StartRestored(compose, stopped_all, order=4),
-                    ],
-                )
-            )
+            steps: list[Step] = [
+                StopForRestore(restoring, stopped_all, acting=swap),
+                restoring,
+                swap,
+            ]
+            if made.stacks[item.entry].migrate is not None:
+                steps.append(DbMigrate(compose))  # the copy to the code's head
+            steps.append(StartRestored(compose, stopped_all, order=13))
+            found.append(StackSteps(item.entry, steps))
         for entry in sorted({v.entry for v in manifest.volumes} & set(entries)):
             stack, made = entries[entry]
             compose = compose_of(ctx, stack, made, entry)
@@ -527,8 +506,7 @@ def _restore(args: Strict, ctx: Context) -> int:
                     f"{entry}-volumes", [VolumeReplace(compose, directory=directory)]
                 )
             )
-        # the way back first, every one: a red dump stops before anything stops
-        ordered = [StackSteps(machine.BACKUP, dumps), *found] if dumps else found
+        ordered = found
         if ordered:  # the last stack is the root: a plan runs its root last
             ordered[-1] = replace(ordered[-1], root=True)
         return ordered

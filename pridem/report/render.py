@@ -304,7 +304,9 @@ def _code(step: Step) -> str:
 
 
 def _green(step: Step) -> bool:
-    return step.status == "ok" or (step.status == "skipped" and _code(step) == "role")
+    return step.status == "ok" or (
+        step.status == "skipped" and _code(step) in ("role", "nothing-new")
+    )
 
 
 def _after_failure(step: Step) -> bool:

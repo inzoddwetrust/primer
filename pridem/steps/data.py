@@ -28,11 +28,9 @@ container goes in ``finally``, red or green, and so does the ``.partial`` on
 the box; a removal that fails is a line of the journal, never the step's cause
 and never silent (``clean_inside``).
 
-``db restore`` first dumps the live database (DM-94, R2-S7): ``db_dump`` in a
-stack before the entry's, to the run's own ``backups/<run_id>/`` -- a red dump
-stops the ladder before anything is stopped, and the dump is the way back,
-said in the console before ``pg_restore`` and in the fact of ``db_restore``
-(``insurance``). Then it stops every service of the entry but the database
+``db restore`` dumps no live database first (package 21.12, the owner's law:
+a loss of data is better than a safety copy -- DM-94's insurance is gone). It
+stops every service of the entry but the database
 -- running or restarting (``stop_for_restore``, ``alive``: DM-186, B15) --
 restores into a new database beside the live one, ``pridem_restore_new``, in
 one transaction, and reads its revision back against the manifest
@@ -333,9 +331,8 @@ def _clean_partial(ctx: StepContext, partial: Path) -> None:
 class DbDump(Step):
     """The database of one entry, dumped to ``<directory>/db-<entry>.dump``
     and recorded for the backup's ``manifest.json`` (DM-228); ``sealed`` --
-    the dump is a backup of its own (``db dump``, the insurance of ``db
-    restore``, ``dump_before_migrate``): its manifest is written right after
-    it."""
+    the dump is a backup of its own (``db dump``, ``dump_before_migrate``):
+    its manifest is written right after it."""
 
     name = "db_dump"
     title = "Dump the database"
@@ -492,8 +489,8 @@ class DbDump(Step):
 
 MIGRATE_BACKUPS = "migrate"
 """``backups/migrate/<run_id>/``: the dumps ``dump_before_migrate`` takes --
-apart from the dumps people asked for (``backup``, ``db restore``'s
-insurance), which the machine never removes (DM-87)."""
+apart from the dumps people asked for (``backup``, ``db dump``), which the
+machine never removes (DM-87)."""
 MIGRATE_KEPT = 3
 """The runs of ``backups/migrate/`` kept: the newest three, the others removed
 after a green dump -- every deploy that migrates dumps, and the disk of a box
@@ -966,7 +963,6 @@ class DbRestore(Step):
         *,
         path: Path,
         manifest: dict[str, Json] | None,
-        insurance: Path | None = None,
         order: int = 2,
         seeds_restored: bool = False,
     ) -> None:
@@ -982,10 +978,6 @@ class DbRestore(Step):
         taken by its manifest alone -- of the machine, by hand, of a server
         without the machine (``backup seal``, DM-228 B4)."""
         self.order = order
-        self.insurance = insurance
-        """The dump of the live database ``db restore`` took first (DM-94):
-        the way back, named in the console before ``pg_restore`` and in the
-        fact."""
         self.acted = False
         """Never the point of no return: ``db_swap`` is (DM-186)."""
 
@@ -1029,9 +1021,6 @@ class DbRestore(Step):
         db = self._db(check)
         # a path inside the database's container, not on the box
         inside = f"/tmp/pridem-restore-{self.compose.entry}.dump"  # noqa: S108
-        if self.insurance is not None:  # the way back, said before anything
-            line = f"pridem: the database before the restore: {self.insurance}"
-            ctx.on_line(Stream.STDOUT, line, False)
         # what a restore cut short left: the new one, and an old one a swap
         # that died before its drop left -- the live one is the restored one
         for leftover in (RESTORE_NEW, RESTORE_OLD):
@@ -1101,8 +1090,6 @@ class DbRestore(Step):
             "path": str(self.path),
             "database": RESTORE_NEW,
         }
-        if self.insurance is not None:
-            fact["insurance"] = str(self.insurance)
         if self.seeds_restored:
             fact["seeds"] = "restored"
         head = self.manifest.get("alembic_head")

@@ -15,8 +15,8 @@ What is given is not removed here: the run of ``backup`` removes, under the
 box's lock, every backup given but the newest (``backup_prune``). The box keeps
 the last backup given and every one not given.
 
-Backups of other runs -- ``db dump``, the insurance of ``db restore``,
-``dump_before_migrate`` -- are the box's own and are not given.
+Backups of other runs -- ``db dump``, ``dump_before_migrate`` -- are the
+box's own and are not given.
 """
 
 from collections.abc import Callable

@@ -4,10 +4,13 @@ holds it (DM-325).
 ``declared`` (the verb ``declared [<ref>]``, a command of the Panel's queue):
 the product's bare repository fetched -- as ``fetch_root`` fetches it, every
 branch and tag, never a worktree, never ``current`` -- then ``primer.yaml`` of
-``<ref>``'s commit read from it, and of every service of that commit's lock,
-each from its own bare repository at the lock's tag, fetched the same way
-(the gate of DM-324: a ref the Panel puts in the passport is read before the
-first deploy of it). No ref -- the release ``current`` names. Its fact is
+``<ref>``'s commit read from it, and of every service of that commit's lock
+the box installs (its edition's, its options' -- ``installed``), each from
+its own bare repository at the lock's tag, fetched the same way (the gate of
+DM-324: a ref the Panel puts in the passport is read before the first deploy
+of it). A service the box does not install is neither read nor fetched
+(package 21.12: its repository may be closed to the box); its fields show
+once the passport switches it on. No ref -- the release ``current`` names. Its fact is
 ``Declared`` whole (``contract/schema/declared.v1.json``). A ref neither the
 remote nor the bare repository has is red, in words.
 
@@ -160,9 +163,10 @@ class Declared(Step):
             }
             raise StepFailed("invalid-config", params) from None
         services: list[Service] = []
+        here = set(installed(product, passport.edition, on=switched_on(passport)))
         for name, dependency in product.dependencies.items():
             entry = None if lock is None else lock.dependencies.get(name)
-            if entry is None:
+            if entry is None or name not in here:
                 continue
             theirs = Checkout(self.root, name, repo(dependency.repo))
             theirs.fetch(ctx)

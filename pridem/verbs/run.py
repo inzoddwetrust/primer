@@ -308,10 +308,12 @@ class _Sinks:
         self.journal.notice(notice)
 
 
-GOES_ON_UNREAD = frozenset({"destroy", "reinstall", "status"})
+GOES_ON_UNREAD = frozenset({"destroy", "reinstall", "status", "logs-find", "logs-tail"})
 """The runs that go on when a stack's secrets cannot be read (DM-183): the
-ways a box with a broken file is mended or taken off. Every other run is
-refused -- it could print a value it does not know to clean."""
+ways a box with a broken file is mended or taken off, and the logs a person
+reads to find why (package 21.12: a value not cleaned is no stop, the
+secrets are seen by all -- law 0.3; the notice names the stack). Every other
+run is refused -- it could print a value it does not know to clean."""
 
 
 @dataclass(frozen=True)
@@ -365,7 +367,7 @@ def box_secrets(ctx: Context, passport: Passport | None) -> BoxSecrets:
             held = parse_env(
                 env_file(ctx.fs_root, stack, staged=False).read_text(encoding="utf-8")
             )
-        except (OSError, ValueError):
+        except (OSError, ValueError, StepFailed):  # StepFailed: env-unreadable
             unread.append((stack, "env"))
             continue
         found += [held[key] for key in sorted(derived) if key in held]

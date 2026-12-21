@@ -74,6 +74,7 @@ class ScriptedStep(Step):
         signal_in: str | None = None,
         signal_stops: bool = True,
         crossed_data: bool = True,
+        last: bool = False,
     ) -> None:
         """``signal_in``: the phase in which a SIGTERM arrives; with
         ``signal_stops`` the step then asks the interrupt, as a command or a
@@ -95,6 +96,8 @@ class ScriptedStep(Step):
         self._incomplete = incomplete
         self._signal_in = signal_in
         self._signal_stops = signal_stops
+        self._last = last
+        """``Verified.last``: the run ends green with it (package 21.12)."""
 
     def _log(self, ctx: StepContext, phase: str) -> None:
         self._journal.append(f"{ctx.stack}/{self.name}:{phase}")
@@ -126,7 +129,7 @@ class ScriptedStep(Step):
         self._log(ctx, "verify")
         if self._verify_raises is not None:
             raise self._verify_raises
-        return Verified(self._fact, self._incomplete)
+        return Verified(self._fact, self._incomplete, last=self._last)
 
 
 def red(

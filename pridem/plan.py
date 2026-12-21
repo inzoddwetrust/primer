@@ -17,7 +17,9 @@ started the ``act`` of a point-of-no-return step, the caller's ``restore``
 steps run; after that point nothing automatic is done and the outcome says a
 restore is needed.
 ``finally`` steps run every time, after everything else; nothing stops them --
-a failed ``finally`` step never stops the others.
+a failed ``finally`` step never stops the others. A green step whose
+``verify`` says ``last`` ends ``main`` there, green: the rest is ``skipped``
+with ``nothing-new`` (package 21.12: an update with nothing new to do).
 ``doctor`` runs only ``check`` of the ``deploy`` steps and reports what would be
 done; a step that refuses in ``check`` is recorded by its own code, as in a run.
 What a step ``for_the_run`` would do -- a pause of the host a run gives back in
@@ -73,6 +75,7 @@ from pridem.events import (
     AFTER_INTERRUPT,
     INTERRUPTED,
     NO_FACT,
+    NOTHING_NEW,
     Attachable,
     Code,
     DoctorItem,
@@ -300,6 +303,9 @@ class _Run:
     ones (DM-250: none -- nothing changed, nothing stopped)."""
     warnings: list[Warned] = field(default_factory=list)
     """What the green steps found out of step (DM-291), in the order they ran."""
+    last: bool = False
+    """A green step said the run ends with it (``Verified.last``, package
+    21.12): the rest of ``main`` is skipped with ``nothing-new``."""
 
 
 SINK_FAILED = Incomplete("journal", Code("write-failed"))
@@ -656,6 +662,8 @@ class Plan:
             records.append(record)
             if record.status == "failed":
                 stopped = after_failure(phase, stack, step.name)
+            elif phase == "main" and self._run.last:
+                stopped = NOTHING_NEW  # the rest has nothing new to do
         return records, stopped
 
     def _finally_ladder(self) -> list[StepRecord]:
@@ -733,6 +741,7 @@ class Plan:
                     Warned(stack, step.name, _qualified(step, code))
                     for code in verified.warnings
                 ]
+                state.last = state.last or verified.last
         except StepFailed as error:
             reason, fact = _qualified(step, error.reason), dict(error.fact)
         except Interrupted:

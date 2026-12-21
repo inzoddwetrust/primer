@@ -120,6 +120,7 @@ from pridem.steps.identity import HttpTransport, Requests
 from pridem.steps.keys import DeployKey, WriteKey
 from pridem.steps.migrate import Migrate, StartStopped, StopForMigrate, Stopped
 from pridem.steps.nginx import Nginx, dependency_entries
+from pridem.steps.nothing_new import NothingNew
 from pridem.steps.packages import Packages
 from pridem.steps.passport import (
     BOX_HOME,
@@ -236,6 +237,9 @@ class Wanted:
     the Panel: its secrets are the Panel's, DM-241)."""
     requests: Callable[[], Requests] = panel_requests
     """How ``fetch_passport`` reaches the Panel."""
+    nothing_new: bool = False
+    """``update`` by the passport -- no component, no ``--try`` (package
+    21.12): it ends green at ``nothing_new`` when nothing is new."""
 
 
 def _derives(stack: Product | Service) -> bool:
@@ -857,9 +861,38 @@ def deploy_plan(
             )
         ]
 
-    def finalize() -> Sequence[StackSteps] | None:
+    def composition() -> dict[str, str] | None:
+        """What ``finalize`` writes in ``state.json``: the product's release,
+        each installed service's, the machine's version; ``nothing_new``
+        holds it against the last one (package 21.12)."""
         found = target()
         if found is None or known.fetch_root is None or known.fetch_root.target is None:
+            return None
+        product = found[0]
+        resolved, passport = known.resolved, _passport(fetched)
+        edition = None if passport is None else passport.edition
+        on = frozenset[str]() if passport is None else switched_on(passport)
+        made = {known.fetch_root.stack: known.fetch_root.target.release}
+        for name in installed(product, edition, on=on):
+            if resolved is not None and name in resolved.releases:
+                made[name] = resolved.releases[name].name
+        made["pridem"] = __version__
+        return made
+
+    def same() -> Sequence[StackSteps] | None:
+        def packages() -> list[str]:
+            resolved = known.resolved
+            return [] if resolved is None else list(resolved.packages_new)
+
+        step = NothingNew(
+            box=box, fetched=fetched, composition=composition, packages=packages
+        )
+        return [StackSteps(machine.SAME, [step])]
+
+    def finalize() -> Sequence[StackSteps] | None:
+        found = target()
+        made = composition()
+        if found is None or made is None or known.fetch_root is None:
             return None
         product, release, _, _ = found
         resolved, passport = known.resolved, _passport(fetched)
@@ -867,13 +900,10 @@ def deploy_plan(
         on = frozenset[str]() if passport is None else switched_on(passport)
         releases = {known.fetch_root.stack: release}
         entries = {known.fetch_root.stack: list(product.stacks)}
-        composition = {known.fetch_root.stack: known.fetch_root.target.release}
         for name in installed(product, edition, on=on):
             if resolved is not None and name in resolved.releases:
                 releases[name] = resolved.releases[name]
                 entries[name] = list(resolved.services[name].stacks)
-                composition[name] = resolved.releases[name].name
-        composition["pridem"] = __version__
         return [
             StackSteps(
                 machine.FINALIZE,
@@ -881,7 +911,7 @@ def deploy_plan(
                     Finalize(
                         releases=releases,
                         entries=entries,
-                        composition=composition,
+                        composition=made,
                         box=box,
                         fetched=fetched,
                         root=root,
@@ -934,6 +964,13 @@ def deploy_plan(
         StackSteps(machine.TIMERS, timer_steps(root, fetched=fetched)),
         Deferred(machine.SOURCES, sources, after="fetch_passport"),
         Deferred(machine.DEPENDENCIES, dependencies, after="fetch_root"),
+        # an update with nothing new ends here, before anything is built,
+        # stopped or tested (package 21.12)
+        *(
+            [Deferred(machine.SAME, same, after="fetch_services")]
+            if wanted.nothing_new
+            else []
+        ),
         # the passport against the commit before anything is built (DM-325)
         Deferred(machine.FIT, fit, after="fetch_services"),
         *(
