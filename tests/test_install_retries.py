@@ -13,6 +13,10 @@ for the test) and run under ``bash`` through ``SubprocessRunner``:
   refusal names the repository and the tag.
 
 How ``apt-get`` retries (``Acquire::Retries=5``) is read by the probe of DM-25.
+
+Changed by the FIX of the package 21.12: ``apt_update`` -- a failed update of
+apt tried once more -- is cut out the same way, ``apt-get`` and ``sleep``
+stubbed; ``_bash`` takes the exit 100 of ``apt-get`` as an answer too.
 """
 
 import http.server
@@ -56,7 +60,7 @@ def _bash(script: str, path: str | None = None) -> tuple[int, list[str]]:
     env = {"PATH": path or os.environ["PATH"], "HOME": os.environ.get("HOME", "/")}
     done = SubprocessRunner().run(
         ["bash", "-c", _definitions() + script],
-        expect=(0, 1),
+        expect=(0, 1, 100),  # 100: apt-get's own exit (apt_update)
         timeout=120,
         env=env,
         on_line=keep,
@@ -218,3 +222,68 @@ def test_every_download_and_clone_goes_through_the_retries() -> None:
     assert not [line for line in commands if re.search(r"\bgit\s+clone\b", line)]
     assert len([line for line in commands if line.lstrip().startswith("fetch ")]) == 2
     assert len([line for line in commands if line.lstrip().startswith("clone ")]) == 1
+
+
+APT_STUB = """#!{python}
+import json, os, pathlib, sys
+name = pathlib.Path(sys.argv[0]).name
+with open(os.environ["STUB_LOG"], "a") as log:
+    log.write(json.dumps([name, *sys.argv[1:]]) + "\\n")
+if name == "apt-get":
+    calls = sum(1 for line in open(os.environ["STUB_LOG"]) if '"apt-get"' in line)
+    if calls <= int(os.environ["STUB_FAILS"]):
+        sys.exit(100)
+"""
+
+
+def _apt_update(tmp_path: Path, fails: int) -> tuple[int, list[str], list[list[str]]]:
+    """``apt_update`` as ``install.sh`` has it, with ``apt-get`` and ``sleep``
+    stubbed: ``apt-get`` exits 100 for its first ``fails`` calls."""
+    found = re.search(
+        r"^apt_update\(\) \{.*?^\}\n", INSTALL.read_text(encoding="utf-8"), re.M | re.S
+    )
+    assert found is not None, "install.sh lost apt_update"
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    for name in ("apt-get", "sleep"):
+        stub = stubs / name
+        stub.write_text(APT_STUB.format(python=sys.executable))
+        stub.chmod(0o755)
+    log = tmp_path / "calls"
+    script = f'export STUB_LOG="{log}" STUB_FAILS={fails}\n{found.group(0)}apt_update\n'
+    code, said = _bash(script, path=f"{stubs}:{os.environ['PATH']}")
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    return code, said, calls
+
+
+UPDATE = [
+    "apt-get",
+    "-o",
+    "DPkg::Lock::Timeout=600",
+    "-o",
+    "Acquire::Retries=5",
+    "update",
+]
+
+
+def test_an_apt_update_that_fails_once_is_tried_once_more(tmp_path: Path) -> None:
+    """FIX of the package 21.12 (group r: a source of the runner answered 403,
+    ``apt-get update`` exit 100 before any probe): a failed ``apt-get update``
+    is tried once more, 30 s later, and said in the log."""
+    code, said, calls = _apt_update(tmp_path, fails=1)
+    assert code == 0, said
+    assert calls == [UPDATE, ["sleep", "30"], UPDATE]
+    assert "the update of apt failed: once more in 30 s" in said, said
+
+
+def test_two_failed_apt_updates_stop_the_install(tmp_path: Path) -> None:
+    """The pair: a second failure is the exit of ``apt-get`` -- no third try."""
+    code, said, calls = _apt_update(tmp_path, fails=2)
+    assert code == 100, said
+    assert calls == [UPDATE, ["sleep", "30"], UPDATE]
+
+
+def test_an_apt_update_that_works_is_called_once(tmp_path: Path) -> None:
+    code, said, calls = _apt_update(tmp_path, fails=0)
+    assert code == 0, said
+    assert calls == [UPDATE]

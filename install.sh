@@ -89,6 +89,18 @@ fetch() { # <url> <file>
     "${curl_get[@]}" -o "$2" "$1" || fail "cannot download $1"
 }
 
+apt_update() { # the update of apt; a failed one is tried once more, 30 s later:
+    # a source of the host that refused once (FIX 21.12: 403 of a mirror on
+    # the runner) refuses no install; a second failure stops it as before
+    if ! DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a \
+        apt-get -o DPkg::Lock::Timeout=600 -o Acquire::Retries=5 update; then
+        echo "the update of apt failed: once more in 30 s"
+        sleep 30
+        DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a \
+            apt-get -o DPkg::Lock::Timeout=600 -o Acquire::Retries=5 update
+    fi
+}
+
 clone() { # <tag> <repository> <directory>: 5 tries, 2 s apart
     local try
     for try in 1 2 3 4 5; do
@@ -137,8 +149,7 @@ else
     #    nothing (no debconf dialog, needrestart restarts by itself) -- the two
     #    variables are for the apt calls alone; sops is not in apt on 24.04 and
     #    comes from its release by version and sha256.
-    DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a \
-        apt-get -o DPkg::Lock::Timeout=600 -o Acquire::Retries=5 update
+    apt_update
     DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a \
         apt-get -o DPkg::Lock::Timeout=600 -o Acquire::Retries=5 \
         install -y python3 python3-venv git curl age

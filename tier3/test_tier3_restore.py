@@ -31,6 +31,7 @@ from test_tier3_whole_install import (  # noqa: F401 -- fixtures, by name
     _group_box,
     _group_elapsed_s,
     _mirror_back_at_the_pin,
+    _nothing_new,
     _passport,
     _pridem,
     _psql,
@@ -201,7 +202,11 @@ def test_probe_DM_87_a_move_keeps_data_and_files(tmp_path: Path) -> None:
     Measured first (par0 14.3, the dispatcher's word on B): ``update`` with
     nothing changed -- ``/health.alembic_head`` of the app, the code's head,
     the fact ``migrate.acted`` and the lines ``alembic upgrade`` of its
-    journal: ``acted`` on a database at the head is a defect, asked about."""
+    journal: ``acted`` on a database at the head is a defect, asked about.
+
+    Changed by the FIX of the package 21.12 (the dispatcher's word): that
+    ``update`` ends at ``nothing_new`` -- ``migrate`` is skipped, nothing
+    acts."""
     assert (OPT / "current").is_symlink(), "the group's box is installed"
     started = time.monotonic()
     steps: dict[str, float] = {}
@@ -234,10 +239,10 @@ def test_probe_DM_87_a_move_keeps_data_and_files(tmp_path: Path) -> None:
         "alembic upgrade lines": len(upgrades),
     }
     warnings.warn(f"DM-87 B measure: {measured}", stacklevel=1)
-    assert verdict.result in ("green", "incomplete"), printed
-    assert [m.verify and m.verify.get("acted") for m in migrate] == [False], (
-        "migrate acted on a database at the head: stop, ask"
-    )
+    _nothing_new(verdict, printed)
+    assert [(m.status, m.reason and m.reason.code) for m in migrate] == [
+        ("skipped", "nothing-new")
+    ], printed
 
     _psql("CREATE TABLE dm87_moved (v text)")
     _psql("INSERT INTO dm87_moved VALUES ('moved')")

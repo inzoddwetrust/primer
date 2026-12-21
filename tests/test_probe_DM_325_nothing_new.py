@@ -5,7 +5,7 @@ passport and the machine as the last green deploy left them -- ends green at
 runs. 20.12 on GooDo a second such ``update`` ran two minutes."""
 
 import io
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import pytest
@@ -84,7 +84,6 @@ def _run(
     ran (the journal), each step's status and reason, the run's code and
     what ``nothing_new`` found new; ``kept`` -- the outcome appended."""
     journal = Journal()
-    made: list[str] = []
     step = NothingNew(
         box=box,
         fetched=fetched or _fetched(),
@@ -92,17 +91,21 @@ def _run(
         packages=lambda: list(packages),
     )
 
-    def entries() -> list[StackSteps]:
-        made.append("entries")
-        return [StackSteps("entry-a", [ScriptedStep("migrate", 1, journal)])]
+    def made(name: str, step: str) -> Callable[[], list[StackSteps]]:
+        return lambda: [StackSteps(name, [ScriptedStep(step, 1, journal)])]
 
+    # every stack after the compare deferred, as in the plan of a deploy (FIX
+    # of the package 21.12: the twin had whole stacks, the box deferred ones)
     plan = Plan(
         [
             StackSteps(machine.SAME, [step]),
-            StackSteps("build-a", [ScriptedStep("build", 1, journal)]),
-            Deferred("entry-a", entries, after="nothing_new"),
-            StackSteps(
-                machine.FINALIZE, [ScriptedStep("finalize", 1, journal)], root=True
+            Deferred("build-a", made("build-a", "build"), after="nothing_new"),
+            Deferred("entry-a", made("entry-a", "migrate"), after="nothing_new"),
+            Deferred(
+                machine.FINALIZE,
+                made(machine.FINALIZE, "finalize"),
+                after="nothing_new",
+                root=True,
             ),
         ],
         mode="deploy",
@@ -121,15 +124,18 @@ def _run(
     [same] = [r for r in outcome.steps if r.name == "nothing_new"]
     new = same.verify.get("new", []) if same.verify else []
     assert isinstance(new, list)
-    return [*journal, *made], status, outcome.code, [str(n) for n in new]
+    return list(journal), status, outcome.code, [str(n) for n in new]
 
 
 def test_probe_DM_325_a_second_update_of_the_same_passport_ends_at_the_compare(
     tmp_path: Path,
 ) -> None:
     """Nothing new: green, no step after the compare ran -- the journal holds
-    none of them, the deferred entries were never made, each is skipped with
-    ``nothing-new`` -- and ``finally`` ran."""
+    none of them, each is skipped with ``nothing-new`` -- and ``finally`` ran.
+
+    Changed by the FIX of the package 21.12: every stack after the compare is
+    deferred, as on the box; each is made and its steps are skipped by name
+    (before, the deferred ones were not made and the verdict had none)."""
     ran, status, code, new = _run(_box(tmp_path))
     assert code is ExitCode.OK
     assert new == []
@@ -137,7 +143,7 @@ def test_probe_DM_325_a_second_update_of_the_same_passport_ends_at_the_compare(
     assert status["nothing_new"] == ("ok", None)
     assert status["build"] == ("skipped", "nothing-new")
     assert status["finalize"] == ("skipped", "nothing-new")
-    assert "migrate" not in status  # the deferred stack is not made
+    assert status["migrate"] == ("skipped", "nothing-new")
 
 
 def test_probe_DM_325_the_report_of_nothing_new_is_green(tmp_path: Path) -> None:

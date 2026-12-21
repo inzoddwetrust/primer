@@ -379,6 +379,21 @@ def _install(passport: Path, verb: str = "install") -> tuple[Verdict, str]:
     return _verdict_of(verb, "--passport", str(passport))
 
 
+def _nothing_new(verdict: Verdict, printed: str) -> None:
+    """An update with nothing new (package 21.12, the dispatcher's word): green,
+    ``report.acted`` empty, ``nothing_new`` found nothing, and every step of
+    ``main`` after it is skipped with ``nothing-new`` -- no step of a stack of
+    the box acts after it."""
+    assert verdict.result == "green", printed
+    assert verdict.report.acted == [], printed
+    main = [s for s in verdict.steps if s.phase == "main"]
+    [same] = [s for s in main if s.name == "nothing_new"]
+    assert same.status == "ok" and (same.verify or {}).get("new") == [], printed
+    rest = main[main.index(same) + 1 :]
+    reasons = {(s.status, s.reason.code if s.reason else None) for s in rest}
+    assert rest and reasons == {("skipped", "nothing-new")}, printed
+
+
 def _doctor(passport: Path) -> tuple[object, object, Verdict]:
     """``(diff, failed, verdict)`` of ``pridem doctor``: the codes of what it
     would do and of the checks that are red."""
@@ -1265,7 +1280,10 @@ def test_tier3_build_mode_of_the_blank(tmp_path: Path, mirror: Path) -> None:
     runtime) since ``BLANK_COMMIT`` f164903, so the copy turns the slot
     ``skin`` it has into one built into frontend -- ``RUNTIME_SKIN`` replaced
     by ``BUILD_SKIN``, once -- instead of adding a second ``packages``; the
-    passports here give no texts, so that slot mounts nothing."""
+    passports here give no texts, so that slot mounts nothing.
+
+    Changed by the FIX of the package 21.12 (the dispatcher's word): the same
+    version again ends at ``nothing_new`` -- no build, nothing acts."""
     assert (OPT / "current").is_symlink(), "the whole install runs first"
     skin = _skin_repository(tmp_path)
 
@@ -1325,12 +1343,10 @@ def test_tier3_build_mode_of_the_blank(tmp_path: Path, mirror: Path) -> None:
     assert again["app"] == images["app"], (images, again)
     assert _body("/skin/skin.css", FRONTEND) == "two"
 
-    # the same version again: no build (the step has nothing to do)
+    # the same version again: nothing new -- no build, nothing acts
     same, printed = _install(passport(3, "1.1.0"), "update")
-    assert same.result == "green", printed
-    [build] = [s for s in same.steps if (s.stack, s.name) == (STACK, "build")]
-    assert build.status == "ok" and build.verify is not None, build
-    assert build.verify["images"] == again, (again, build.verify)
+    _nothing_new(same, printed)
+    assert _body("/skin/skin.css", FRONTEND) == "two"
 
     # version 1.2.0 has no skin.css: the build is red, version 1.1.0 stays
     bad, printed = _install(passport(4, "1.2.0"), "update")
@@ -3767,7 +3783,10 @@ def test_tier3_a_job_runs_before_its_dependent_on_every_deploy(
     2). The pair: the job exits 1 -- red ``up``, the app the same container.
     Measured into the journal of the run (par0 14.3): when ``postgres``, the
     job and the app started -- compose 2.40 under
-    ``--no-deps --wait`` and ``run --rm``."""
+    ``--no-deps --wait`` and ``run --rm``.
+
+    Changed by the FIX of the package 21.12 (the dispatcher's word): the update
+    with nothing changed ends at ``nothing_new`` -- no ``up``, no job."""
     assert (OPT / "current").is_symlink(), "the whole install runs first"
     _blank_with_a_job(tmp_path, mirror, "job", JOB_RUN)
     first = _passport(tmp_path, version=40)
@@ -3792,8 +3811,7 @@ def test_tier3_a_job_runs_before_its_dependent_on_every_deploy(
     assert len(_runs()) == 2
 
     verdict, printed = _install(second, "update")  # nothing changed
-    assert verdict.result == "green", printed
-    assert "jobs" not in _up_fact(verdict), verdict.steps
+    _nothing_new(verdict, printed)
     assert len(_runs()) == 2
     diff, failed, doctor = _doctor(second)
     assert (diff, failed) == ([], []), doctor.model_dump_json()
@@ -5125,7 +5143,10 @@ def test_tier3_a_failed_job_runs_on_the_repeat(tmp_path: Path, mirror: Path) -> 
 
     Changed by DM-309 (the owner's word 14.12): no update runs the tests --
     the command ``test`` runs them, after the green repeat, on the release it
-    put in place."""
+    put in place.
+
+    Changed by the FIX of the package 21.12 (the dispatcher's word): the last
+    update with nothing changed ends at ``nothing_new`` -- no ``up``, no job."""
     assert (OPT / "current").is_symlink(), "the whole install runs first"
     _blank_with_a_job_that_fails_once(tmp_path, mirror)
     passport = _passport(tmp_path, version=48)
@@ -5175,8 +5196,7 @@ def test_tier3_a_failed_job_runs_on_the_repeat(tmp_path: Path, mirror: Path) -> 
     )
     # the pair: the job ended well -- nothing to run, nothing to say
     idle, printed = _install(passport, "update")
-    assert idle.result == "green", printed
-    assert "jobs" not in _files_up(idle), idle.steps
+    _nothing_new(idle, printed)
     diff, failed_checks, doctor = _doctor(passport)
     assert (diff, failed_checks) == ([], []), doctor.model_dump_json()
 

@@ -602,7 +602,10 @@ class Plan:
 
     def _main(self) -> list[StepRecord]:
         """The main ladder, stack by stack; a deferred stack is made when it is
-        reached and not made at all once the ladder has stopped."""
+        reached and not made at all once the ladder has stopped -- but after a
+        step that said ``last`` (``nothing-new``): what it read is all there, so
+        the stack is made and each of its steps is skipped by name (FIX of the
+        package 21.12)."""
         records: list[StepRecord] = []
         stopped: Code | None = None
         begin = 0  # a signal since the command began, the plan's start too (B3)
@@ -615,7 +618,11 @@ class Plan:
                 # a stack not made yet is not made after a signal: no step of
                 # it to name -- the run says it (run/interrupted)
                 stopped = AFTER_INTERRUPT
-            if stopped is not None and isinstance(stack, Deferred):
+            if (
+                stopped is not None
+                and stopped != NOTHING_NEW
+                and isinstance(stack, Deferred)
+            ):
                 continue  # its steps are not known: nothing to skip by name
             part, stopped = self._steps("main", self._made(stack), stopped, begin)
             records.extend(part)
