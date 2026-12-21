@@ -780,7 +780,8 @@ def deploy_plan(
     def types() -> list[Step]:
         """``write_key`` and ``types``: in the root stack after ``finalize``
         (DM-63) -- the ladder puts the root last, and the types go after the
-        gate."""
+        gate. ``write_key`` only on a test box deploying a branch: a tag or a
+        commit has no branch the types are pushed to (v0.1.31)."""
         found = target()
         passport = _passport(fetched)
         if found is None or passport is None or known.fetch_root is None:
@@ -789,8 +790,12 @@ def deploy_plan(
         declared = [name for name, stage in product.stacks.items() if stage.types]
         entry = declared[0] if declared else own_entry(product)
         bare = known.fetch_root.checkout.bare
+        target_of = known.fetch_root.target
+        # a tag or a commit is no branch: nothing to push the types to, so no
+        # key to push with either (v0.1.31: write_key on a branch alone)
+        tag = target_of is not None and (target_of.tag or target_of.pinned)
         made: list[Step] = []
-        if declared and passport.server.role == "test":  # only a test box writes
+        if declared and passport.server.role == "test" and not tag:
             others = [  # every read key of the box: no write alias among them
                 passport.product.repo,
                 *(d.repo for d in product.dependencies.values()),
@@ -805,9 +810,6 @@ def deploy_plan(
                     others=others,
                 )
             )
-        target_of = known.fetch_root.target
-        # a tag or a commit is no branch: nothing to push the types to
-        tag = target_of is not None and (target_of.tag or target_of.pinned)
         made.append(
             Types(
                 product,

@@ -7,7 +7,9 @@ the commit's lock) into one form, ``Declared`` -- the fact of ``declared
 with its option, ``when``, or ``null``), the options and which of them the
 product needs, the ``asked`` and the ``params`` of every stack with their
 option, and the product's verbs. Names are the stacks' own, as the passport
-keys them; nothing of the machine's is in it.
+keys them; nothing of the machine's is in it. ``services`` (v0.1.31, DM-344):
+each service of the lock the box installs, the version the lock pins and the
+one the box runs -- the Panel says "0.9.0 -> 0.9.1" and warns of a step back.
 
 ``lacking`` is the same reading held against a passport (``product_fit``,
 DM-325): what the commit needs that the passport does not hold -- a domain
@@ -92,10 +94,36 @@ class DeclaredVerb(_Form):
     destructive: bool
 
 
+class DeclaredService(_Form):
+    NULLABLE: ClassVar[frozenset[str]] = frozenset({"installed"})
+    stack: str
+    locked: str
+    """The release the lock of the ref pins, ``X.Y.Z`` without ``v``."""
+    installed: Annotated[str | None, OrNull]
+    """The release the box runs (``state.json``), ``X.Y.Z`` without ``v``;
+    ``null`` -- the box does not run the service."""
+
+
+_SERVICES = WithJsonSchema(
+    {
+        "anyOf": [
+            {
+                "items": DeclaredService.model_json_schema(
+                    schema_generator=ContractSchema
+                ),
+                "type": "array",
+            },
+            {"type": "null"},
+        ]
+    }
+)
+
+
 class Declared(Strict):
     """What a commit of the product declares (DM-324): the fact of
     ``declared``."""
 
+    NULLABLE: ClassVar[frozenset[str]] = frozenset({"services"})
     ref: str
     commit: str
     domains: list[DeclaredDomain]
@@ -103,9 +131,19 @@ class Declared(Strict):
     asked: list[DeclaredVar]
     params: list[DeclaredVar]
     verbs: list[DeclaredVerb]
+    services: Annotated[list[DeclaredService] | None, _SERVICES] = None
+    """v0.1.31 (DM-344): the services of the lock the box installs, in the
+    lock's order; ``[]`` -- no lock. A machine before 0.1.31 says nothing:
+    absent or ``null`` -- the Panel shows no block. Optional, so that a Panel
+    pinned on 0.1.31 reads an older box (the rule of releases, 24.11)."""
 
 
 DECLARED: TypeAdapter[Declared] = TypeAdapter(Declared)
+
+
+def bare_version(tag: str) -> str:
+    """A release as the Panel shows it: ``X.Y.Z`` without its ``v``."""
+    return tag.removeprefix("v")
 
 
 def _vars(
@@ -119,10 +157,15 @@ def _vars(
 
 
 def declared_of(
-    product: Product, services: Sequence[Service], *, ref: str, commit: str
+    product: Product,
+    services: Sequence[Service],
+    *,
+    ref: str,
+    commit: str,
+    versions: Sequence[DeclaredService] = (),
 ) -> Declared:
     """The form of ``product`` at ``commit`` with ``services`` -- every one of
-    its lock, in the lock's order."""
+    its lock, in the lock's order -- and their ``versions``."""
     stacks: list[Product | Service] = [product, *services]
     domains = [
         DeclaredDomain(name=name, stack=stack.name, when=when)
@@ -151,6 +194,7 @@ def declared_of(
         asked=[v for stack in stacks for v in _vars(stack, Asked)],
         params=[v for stack in stacks for v in _vars(stack, Param)],
         verbs=verbs,
+        services=list(versions),
     )
 
 

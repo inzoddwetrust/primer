@@ -12,7 +12,10 @@ of it). A service the box does not install is neither read nor fetched
 (package 21.12: its repository may be closed to the box); its fields show
 once the passport switches it on. No ref -- the release ``current`` names. Its fact is
 ``Declared`` whole (``contract/schema/declared.v1.json``). A ref neither the
-remote nor the bare repository has is red, in words.
+remote nor the bare repository has is red, in words. ``services`` (v0.1.31):
+each service read, the lock's release and the one ``state.json`` says the box
+runs (``null`` -- none), both without ``v``; a ``state.json`` the machine
+cannot read is red (``state-unread``), never a guess.
 
 ``product_fit`` (DM-325) stands in the deploy plan after ``fetch_services``,
 before ``seams_check`` -- before anything is built, stopped or started: what
@@ -30,13 +33,19 @@ from pathlib import Path
 from typing import ClassVar
 
 from pridem.events import Json
-from pridem.stacks.declared import declared_of, lacking
+from pridem.stacks.declared import (
+    DeclaredService,
+    bare_version,
+    declared_of,
+    lacking,
+)
 from pridem.stacks.loader import ContractError
 from pridem.stacks.lock import parse_primer_lock
 from pridem.stacks.options import switched_on
 from pridem.stacks.passport import Passport
 from pridem.stacks.schema import Product, Service, parse_primer_yaml
 from pridem.stacks.seams import installed
+from pridem.state import Box, StateDamaged, StateSchema
 from pridem.steps.base import (
     CheckResult,
     Mode,
@@ -97,14 +106,33 @@ class Declared(Step):
         "service-missing": "the lock of {ref} names {service} at {tag}, which "
         "its repository {repo} does not have",
         "service-not-a-service": "primer.yaml of {service} at {tag} is not a service",
+        "state-unread": "the state of the box cannot be read ({why}): the "
+        "releases it runs are not known",
     }
 
     def __init__(
-        self, *, fetched: Fetched, ref: str | None, root: Path = Path("/")
+        self,
+        *,
+        fetched: Fetched,
+        ref: str | None,
+        root: Path = Path("/"),
     ) -> None:
         self.fetched = fetched
         self.ref = ref
         self.root = root
+        self.box = Box(root / "opt" / "pridem", quarantine=False)
+        """Its ``state.json`` says the release of each service the box runs;
+        read alone -- a damaged one is never put aside by ``declared``."""
+
+    def _running(self) -> dict[str, str]:
+        """What ``state.json`` says the box runs, by stack; none -- empty."""
+        try:
+            state = self.box.read_state()
+        except StateDamaged:
+            raise StepFailed("state-unread", {"why": "damaged"}) from None
+        except StateSchema:
+            raise StepFailed("state-unread", {"why": "another schema"}) from None
+        return {} if state is None else dict(state.composition)
 
     def check(self, ctx: StepContext) -> CheckResult:
         return CheckResult(False)  # it reads; the answer is verify's
@@ -162,7 +190,9 @@ class Declared(Step):
                 "codes": list[Json](codes),
             }
             raise StepFailed("invalid-config", params) from None
+        running = self._running()
         services: list[Service] = []
+        versions: list[DeclaredService] = []
         here = set(installed(product, passport.edition, on=switched_on(passport)))
         for name, dependency in product.dependencies.items():
             entry = None if lock is None else lock.dependencies.get(name)
@@ -179,7 +209,15 @@ class Declared(Step):
             if not isinstance(service, Service):
                 raise StepFailed("service-not-a-service", said)
             services.append(service)
-        form = declared_of(product, services, ref=ref, commit=commit)
+            now = running.get(name)
+            versions.append(
+                DeclaredService(
+                    stack=name,
+                    locked=bare_version(entry.tag),
+                    installed=None if now is None else bare_version(now),
+                )
+            )
+        form = declared_of(product, services, ref=ref, commit=commit, versions=versions)
         fact: dict[str, Json] = form.model_dump(mode="json")
         return Verified(fact)
 

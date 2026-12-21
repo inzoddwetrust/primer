@@ -169,6 +169,48 @@
       "title": "Ref",
       "type": "string"
     },
+    "services": {
+      "anyOf": [
+        {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "installed": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Installed"
+              },
+              "locked": {
+                "title": "Locked",
+                "type": "string"
+              },
+              "stack": {
+                "title": "Stack",
+                "type": "string"
+              }
+            },
+            "required": [
+              "stack",
+              "locked",
+              "installed"
+            ],
+            "title": "DeclaredService",
+            "type": "object"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Services"
+    },
     "verbs": {
       "items": {
         "$ref": "#/$defs/DeclaredVerb"
