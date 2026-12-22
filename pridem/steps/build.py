@@ -80,7 +80,7 @@ from pridem.stacks.options import open_hosts, switched_on
 from pridem.stacks.passport import Passport
 from pridem.stacks.schema import Product, Service
 from pridem.stacks.seams import Pair
-from pridem.steps import secret_files
+from pridem.steps import release_files, secret_files
 from pridem.steps.base import (
     NO_NETWORK,
     THROWAWAY,
@@ -151,6 +151,10 @@ class Rendered:
     with its value yet (DM-145)."""
     document: Mapping[str, Json] = field(default_factory=dict)
     """``config`` of the entry, for the users of its services."""
+    placed: dict[str, release_files.Placed] = field(default_factory=dict)
+    """The binds of the release that go by their copies (DM-350)."""
+    kept: list[release_files.Kept] = field(default_factory=list)
+    """The binds of the release that stay bound from it, with why."""
 
 
 def copied_dockerfile(context: Path, dockerfile: str) -> str:
@@ -183,6 +187,11 @@ class Build(Step):
         "no-image": "no image of {service} at {commit} after the build",
         "file-owner": "the user {service} runs as is not one its image knows",
         "secret-file": "the secret file {key} of {service} is not as written",
+        "release-file": "a copy of a bind of the release of {entry} is not there",
+        "release-bind-kept": (
+            "{service} binds {source} from the release ({why}): a new release "
+            "recreates it"
+        ),
         "two-images": "{count} images of {service} at {commit}",
         "secret-file-check": "the new value of {key} fails the product's "
         "check in {service} (exit {exit}): the running service keeps its file",
@@ -362,6 +371,9 @@ class Build(Step):
         placed = {item: path for item, path in chosen.items() if path is not None}
         for service, more in secret_files.binds(placed).items():
             binds[service] = [*binds.get(service, []), *more]
+        copies, kept = release_files.placed(
+            compose.root, compose.stack.name, compose.release, document
+        )
         text = override_text(
             compose,
             document,
@@ -372,8 +384,11 @@ class Build(Step):
             points=self.points,
             references=raw,  # ${VAR} lives in --no-interpolate only (DM-62 FIX 2)
             routed=self.routed,
+            placed={source: item.target for source, item in copies.items()},
         )
-        return Rendered(built_services(document), text, contexts, chosen, document)
+        return Rendered(
+            built_services(document), text, contexts, chosen, document, copies, kept
+        )
 
     def _key(self, service: str) -> dict[str, str]:
         return image_key(
@@ -417,10 +432,42 @@ class Build(Step):
             self.app_image = app_ids[0]
         if any(file is None for file in rendered.files.values()):
             return needed
+        if not self._release_files_placed(rendered):  # DM-350
+            return needed
         for item, file in rendered.files.items():
             if file is not None and not self._owned(ctx, rendered, item, file):
                 return needed
         return CheckResult(False)
+
+    def _release_files_placed(self, rendered: Rendered) -> bool:
+        """Every copy of a bind of the release is there, and the release's
+        record of its entry names them (DM-350)."""
+        compose = self.compose
+        prints = [item.fingerprint for item in rendered.placed.values()]
+        return all(item.target.exists() for item in rendered.placed.values()) and (
+            not prints
+            or release_files.is_recorded(
+                compose.root,
+                compose.stack.name,
+                compose.release.name,
+                compose.entry,
+                prints,
+            )
+        )
+
+    def _place(self, rendered: Rendered) -> None:
+        """The copies of the release's binds and the record of them, before
+        any override names them (DM-350)."""
+        compose = self.compose
+        for item in rendered.placed.values():
+            release_files.place(item)
+        release_files.record(
+            compose.root,
+            compose.stack.name,
+            compose.release.name,
+            compose.entry,
+            [item.fingerprint for item in rendered.placed.values()],
+        )
 
     def _image(self, ctx: StepContext, rendered: Rendered, service: str) -> str:
         """The image ``service`` runs: built by its labels, else ``image``."""
@@ -460,6 +507,7 @@ class Build(Step):
         unchecked = self._unchecked(ctx, rendered)
         for source, target, places in rendered.contexts.values():
             write_context(source, target, places)
+        self._place(rendered)  # the release's binds, by their copies (DM-350)
         # a new file to check: build with the running release's file (DM-351)
         before = self._rendered(ctx, raw, held=True).text if unchecked else None
         write_override(self.compose, before or rendered.text)
@@ -586,4 +634,18 @@ class Build(Step):
             )
         if read:
             fact["secret_files"] = read
-        return Verified(fact)
+        if not self._release_files_placed(rendered):
+            raise StepFailed("release-file", {"entry": self.compose.entry})
+        if rendered.placed:  # DM-350: what each bind of the release is bound from
+            fact["release_files"] = [
+                {"source": source, "bound": str(item.target)}
+                for source, item in sorted(rendered.placed.items())
+            ]
+        warnings = tuple(
+            local_code(
+                "release-bind-kept",
+                {"service": item.service, "source": item.source, "why": item.why},
+            )
+            for item in rendered.kept
+        )
+        return Verified(fact, warnings=warnings)

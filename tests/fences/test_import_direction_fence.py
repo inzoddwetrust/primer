@@ -119,6 +119,7 @@ LAYERS: Layers = (
             "pridem.steps.packages",
             "pridem.steps.passport",
             "pridem.steps.points",
+            "pridem.steps.release_files",  # DM-350
             "pridem.steps.secret_files",
             "pridem.steps.services",
             "pridem.steps.sources",

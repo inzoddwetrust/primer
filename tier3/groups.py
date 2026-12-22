@@ -224,6 +224,8 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("test_probe_DM_351_a_broken_file_leaves_the_app_as_it_was", "q"),
     ("test_probe_DM_352_db_restore_runs_the_product_s_command", "q"),
     ("test_probe_DM_166_udp_to_a_published_port_of_the_box_answers", "q"),
+    # DM-350: a deploy recreates only what changed; gc takes the old copies
+    ("test_probe_DM_350_a_deploy_recreates_only_what_changed", "q"),
 )
 
 NEEDS_BOX = frozenset({"c", "h", "i", "j", "q"})

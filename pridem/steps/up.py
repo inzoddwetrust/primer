@@ -33,8 +33,9 @@ is red and nothing after it runs; last, every service but the jobs ``up
 the order is the machine's, and compose would run the job again as a
 dependency -- under ``--no-deps`` too, and in ``run --rm <app>`` of
 ``migrate`` (DM-22 FIX, measured on tier 3). A job runs whenever ``up`` of
-its entry acts -- on a deploy that changes the entry: every service carries
-``pridem.commit`` in its configuration, so a new commit acts, and so does a
+its entry acts -- on a deploy that changes the entry: a job and every
+service the machine builds carry ``pridem.commit`` in their configuration
+(the other services do not, DM-350), so a new commit acts, and so does a
 changed environment (a value the passport puts in it), new data or a package;
 the passport's number alone changes nothing in the entry (FIX 2). An update
 with nothing changed does not act, and ``doctor`` has nothing to say.

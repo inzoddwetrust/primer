@@ -19,8 +19,13 @@ product's file and carries what the machine adds:
   bind of it, a named volume bound to it), again with ``read_only: true``:
   no container writes the release it runs from (DM-81);
 - labels ``pridem.stack``, ``pridem.release``, ``pridem.commit`` on every
-  service (its containers) and on every ``build`` (its image, plus
-  ``pridem.service``): ``gc`` cleans by them;
+  service the machine builds and every job (its containers) and on every
+  ``build`` (its image, plus ``pridem.service``): ``gc`` cleans by them; any
+  other service has ``pridem.stack`` alone -- a new commit changes nothing
+  of it, and compose leaves it running (DM-350);
+- a bind of a file or a directory of the release, from its copy
+  ``/opt/<stack>/binds/<fingerprint>/<name>`` (``steps/release_files.py``,
+  DM-350): a new release with the same file does not recreate its service;
 - on every service with a ``build``, the name of the release's image
   (``release_image``: ``<entry>-<service>:<commit12>``, with ``-<key12>`` for
   an image keyed by an edition and packages built into it) and
@@ -1187,7 +1192,10 @@ def _names(value: str, reference: str, variable: str) -> bool:
 
 
 def _release_binds(
-    body: Mapping[str, Json], document: Mapping[str, Json], release: Path
+    body: Mapping[str, Json],
+    document: Mapping[str, Json],
+    release: Path,
+    placed: Mapping[str, Path],
 ) -> list[Json]:
     """The entries of ``volumes`` of a service that reach into the release --
     a bind of it, or a named volume whose ``driver_opts`` bind it -- and are
@@ -1195,11 +1203,22 @@ def _release_binds(
     an override's entry with the file's by ``target``: the release is never
     written from a container (TZ 7.3, immutable checkouts), so its files --
     the compose, the ``Dockerfile``, the context, the data a service takes --
-    are the ones ``forbidden`` and ``drift`` read, not a container's (DM-81)."""
+    are the ones ``forbidden`` and ``drift`` read, not a container's (DM-81).
+    A bind of the release ``placed`` names goes by its copy, read-only
+    (DM-350, ``steps/release_files.py``): its path changes with what it
+    holds, never with the release alone."""
     tops = _mapping(document.get("volumes"))
     found: list[Json] = []
     for entry in as_list(body.get("volumes")):
         volume = _mapping(entry)
+        copy = (
+            placed.get(str(volume.get("source")))
+            if volume.get("type") == "bind"
+            else None
+        )
+        if copy is not None:
+            found.append({**volume, "source": str(copy), "read_only": True})
+            continue
         if volume.get("read_only") is True:
             continue
         kind = volume.get("type")
@@ -1249,6 +1268,7 @@ def override_text(
     points: Sequence[Pair] = (),
     references: Mapping[str, Json],
     routed: Collection[str] = (),
+    placed: Mapping[str, Path] | None = None,
 ) -> str:
     """The machine's override for the product's compose ``document``;
     ``mounts`` -- read-only binds of the instance's packages, and of the data a
@@ -1258,7 +1278,16 @@ def override_text(
     its ``build`` gets beside the labels: the context with the package, the
     ``Dockerfile`` in it, ``PRIMER_EDITION`` and the labels of the image's key
     (``steps/packages.py``); ``proxy`` -- the product has a host of ``egress``
-    open (``open_hosts``): every service gets the proxy's variables."""
+    open (``open_hosts``): every service gets the proxy's variables;
+    ``placed`` -- the binds of the release bound by their copies (DM-350),
+    by their source as ``config`` prints it.
+
+    The release's labels (``pridem.release``, ``pridem.commit``) are on the
+    services the machine builds and on the entry's jobs alone (DM-350); every
+    other service has ``pridem.stack``: a label of the release on a service
+    of a registry image changed its configuration with every commit, and
+    compose recreated it -- the database too. A job keeps them: it runs again
+    on every deploy (``steps/up.py``)."""
     services: dict[str, Json] = {}
     joins, networks_of_pairs = _pair_networks(compose, references, points)
     app = compose.app_service
@@ -1277,8 +1306,11 @@ def override_text(
     # a route of the product into this dependency (DM-264): its service gets
     # the alias <entry>-<service> on pridem -- one of this entry's compose
     aliased |= set(routed) & set(_mapping(document.get("services")))
+    jobs = job_services(compose)
     for name, body in sorted(_mapping(document.get("services")).items()):
-        part: dict[str, Json] = {"labels": dict[str, Json](compose.release_labels())}
+        released = "build" in _mapping(body) or name in jobs
+        own_labels = compose.release_labels() if released else compose.stack_labels()
+        part: dict[str, Json] = {"labels": dict[str, Json](own_labels)}
         if "build" in _mapping(body):
             labels: dict[str, Json] = {
                 **compose.release_labels(),
@@ -1308,7 +1340,7 @@ def override_text(
         variables.update((environment or {}).get(name, {}))
         if variables:
             part["environment"] = variables
-        own = _release_binds(_mapping(body), document, compose.release)
+        own = _release_binds(_mapping(body), document, compose.release, placed or {})
         binds = (mounts or {}).get(name)
         if own or binds:
             part["volumes"] = [*own, *list[Json](binds or [])]

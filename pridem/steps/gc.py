@@ -56,6 +56,10 @@ releases of every stack in ``/opt/<stack>/releases`` and the size of
   one that stays, a copy ``<kind>@<digest>`` stays while a container mounts it
   or it is the newest of its kind by mtime (the copy of this run, validated
   or not); the other copies of the kind are removed (DM-81);
+- the copies of the binds of releases (DM-350, ``steps/release_files.py``):
+  ``/opt/<stack>/binds/<fingerprint>`` stays while the current or the previous
+  release of the stack records it or a container mounts it; the rest goes
+  whole, and so does the record of any other release;
 - journals: ``Box.evict_journals`` down to ``policies.gc.journal_budget``; the
   journal of the current run is never evicted;
 - volumes: never. ``gc`` runs no volume command, and fewer volumes after than
@@ -115,7 +119,7 @@ from pridem.stacks.loader import ContractError
 from pridem.stacks.passport import Gc as GcPolicy
 from pridem.stacks.passport import Passport, load_passport, size_bytes
 from pridem.state import Box
-from pridem.steps import engine
+from pridem.steps import engine, release_files
 from pridem.steps.base import (
     CheckResult,
     Mode,
@@ -636,7 +640,10 @@ class Gc(Step):
         copies: list[Json] = [
             str(path)
             for stack in stacks
-            for path in self._data_gone(stack, policy, known, mounts)
+            for path in [
+                *self._data_gone(stack, policy, known, mounts),
+                *self._binds_gone(stack, known, mounts),
+            ]
         ]
         for stack in stacks:
             held = [*mounts, *packages]  # mounted, or a package of the passport
@@ -793,6 +800,41 @@ class Gc(Step):
         others.sort(key=lambda p: (-p.stat().st_mtime, p.name))
         room = max(policy.keep_releases - len(stay), 0)
         return [*others[room:], *(c for p in stay for c in _copies_gone(p, mounts))]
+
+    def _binds_gone(
+        self, stack: str, known: _Known, mounts: Sequence[Path]
+    ) -> list[Path]:
+        """The copies of the release's binds under ``/opt/<stack>/binds`` to
+        remove (DM-350): a fingerprint neither the current nor the previous
+        release of the stack records, that no container mounts; and the
+        record of any other release."""
+        home = release_files.home(self.root, stack)
+        if not home.is_dir():
+            return []
+        current = known.current.get(stack)
+        releases = {
+            name
+            for name in (
+                None if current is None else current.name,
+                known.previous.get(stack),
+            )
+            if name is not None
+        }
+        keep: set[str] = set()
+        for name in releases:
+            keep |= release_files.recorded(self.root, stack, name)
+        gone = [
+            path
+            for path in sorted(home.iterdir())
+            if path.is_dir()
+            and path.name != release_files.RECORDS
+            and path.name not in keep
+            and not any(m.is_relative_to(path) for m in mounts)
+        ]
+        records = home / release_files.RECORDS
+        if records.is_dir():
+            gone += [p for p in sorted(records.iterdir()) if p.name not in releases]
+        return gone
 
     def _alive(self, ctx: StepContext, ident: str) -> bool:
         """Is the image ``ident`` still on the box: asked by its ID, since a

@@ -8630,3 +8630,103 @@ def test_probe_DM_374_the_edge_comes_up_with_127_0_0_2_443_taken(
     assert _listens(after) - {taken} == {f"{SITE}:80", f"{SITE}:443"}, after
     status, _ = _curl(tmp_path, f"https://{SITE}/", FRONTEND)
     assert status.startswith("200"), status
+
+
+MOD_TARGET = "/etc/prosody/mod_meet.lua"
+"""Where the service ``mod`` of the DM-350 copy sees the file of its release."""
+
+
+def _blank_with_a_module(tmp: Path, mirror: Path, lua: str, mark: str) -> None:
+    """A copy of the blank with ``mod``: a service of a registry image (the
+    blank's ``postgres`` image, idle) binding ``./mod/mod_meet.lua`` of the
+    release -- meet's ``prosody`` in small. ``lua`` -- the file; ``mark`` -- a
+    line of ``app``'s code: a new one changes ``app`` alone."""
+    copy = _copy_of_blank(tmp, mirror, f"module-{mark}")
+    (copy / "mod").mkdir()
+    (copy / "mod" / "mod_meet.lua").write_text(lua, encoding="utf-8")
+    main = copy / "backend" / "app" / "main.py"
+    main.write_text(
+        main.read_text(encoding="utf-8") + f"# DM-350: {mark}\n", encoding="utf-8"
+    )
+    compose = copy / "docker-compose.yml"
+    [image] = [
+        line.split("image:", 1)[1].strip()
+        for line in compose.read_text(encoding="utf-8").splitlines()
+        if line.strip().startswith("image: postgres")
+    ]
+    _replace_once(
+        compose,
+        "\n  postgres:\n",
+        "\n  mod:\n"
+        f"    image: {image}\n"
+        '    command: ["sleep", "infinity"]\n'
+        "    volumes:\n"
+        f"      - ./mod/mod_meet.lua:{MOD_TARGET}:ro\n"
+        "    healthcheck:\n"
+        f'      test: ["CMD", "test", "-f", "{MOD_TARGET}"]\n'
+        "      interval: 5s\n"
+        "    restart: unless-stopped\n"
+        "\n  postgres:\n",
+    )
+    _push(copy, mirror, f"DM-350: a module bound from the release, {mark}")
+
+
+def _ids() -> dict[str, str]:
+    return {
+        s: _container(STACK, s)[:12] for s in ("app", "frontend", "postgres", "mod")
+    }
+
+
+def _mod_source() -> str:
+    [line] = _stdout(
+        ["docker", "inspect", "-f",
+         f'{{{{range .Mounts}}}}{{{{if eq .Destination "{MOD_TARGET}"}}}}'
+         "{{.Source}}{{end}}{{end}}",
+         _container(STACK, "mod")]
+    )  # fmt: skip
+    return line.strip()
+
+
+def test_probe_DM_350_a_deploy_recreates_only_what_changed(
+    tmp_path: Path, mirror: Path
+) -> None:
+    """DM-350, group q, on the box its group left: a copy of the blank with
+    ``mod`` (a registry image binding a file of the release), four updates --
+    v1; v2: ``app``'s code alone; v3: the file alone; v4: ``app`` alone again.
+    The container IDs measured before and after each, with the compose of the
+    box. v2: ``postgres`` and ``mod`` the same containers, ``app`` a new one.
+    v3: ``mod`` a new one, bound from the copy of the new file; ``postgres``
+    the same. v4: ``gc`` in the run's ``finally`` took the copy of the first
+    file -- neither the current nor the previous release has it -- and kept
+    the second's."""
+    assert (OPT / "current").is_symlink(), "the group's box is installed"
+    seen: dict[str, object] = {"compose": _stdout(["docker", "compose", "version"])}
+    ids: dict[str, dict[str, str]] = {}
+    results: dict[str, str] = {}
+    printed: dict[str, str] = {}
+    steps = [("v1", "one\n", "a"), ("v2", "one\n", "b"), ("v3", "two\n", "b"),
+             ("v4", "two\n", "c")]  # fmt: skip
+    sources: dict[str, str] = {}
+    binds = OPT / "binds"
+    for number, (name, lua, mark) in enumerate(steps):
+        _blank_with_a_module(tmp_path / name, mirror, f"-- module {lua}", mark)
+        verdict, out = _install(_passport(tmp_path, version=350 + number), "update")
+        results[name], printed[name] = verdict.result, out
+        ids[name] = _ids() if verdict.result == "green" else {}
+        sources[name] = _mod_source() if verdict.result == "green" else ""
+    left = sorted(p.name for p in binds.iterdir()) if binds.is_dir() else []
+    seen.update({"results": results, "ids": ids, "sources": sources, "binds": left})
+    print("DM-350 measure:", json.dumps(seen))
+    for name in ("v1", "v2", "v3", "v4"):
+        assert results[name] == "green", printed[name]
+    v1, v2, v3, v4 = (ids[n] for n in ("v1", "v2", "v3", "v4"))
+    assert v2["postgres"] == v1["postgres"] and v2["mod"] == v1["mod"], ids
+    assert v2["app"] != v1["app"], ids
+    assert v3["mod"] != v2["mod"] and v3["postgres"] == v2["postgres"], ids
+    assert v4["mod"] == v3["mod"] and v4["postgres"] == v3["postgres"], ids
+    first, second = Path(sources["v1"]), Path(sources["v3"])
+    assert first == Path(sources["v2"]) and second == Path(sources["v4"]), sources
+    assert first.parent.parent == binds and second.parent.parent == binds, sources
+    assert first != second, sources
+    assert not first.parent.exists(), left  # gc: of no release it keeps
+    assert second.read_text(encoding="utf-8") == "-- module two\n"

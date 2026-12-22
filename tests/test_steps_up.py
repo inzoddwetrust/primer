@@ -212,12 +212,17 @@ def test_probe_DM_18_every_created_object_has_labels(tmp_path: Path) -> None:
 
     DM-64: the project's network of a product is also internal (protocol 4.1),
     so its rendered entry holds ``internal: true`` next to the label; the label
-    stays the stack's alone."""
+    stays the stack's alone.
+
+    Changed by DM-350 (gate decision R11, the Master's word): the release's
+    labels are on the services the machine builds alone -- ``postgres``, of a
+    registry image, has the stack's: a new commit no longer recreates it."""
     cs = compose(tmp_path)
     rendered = json.loads(override_text(cs, CONFIG, proxy=False, references=CONFIG))
     release = {"pridem.stack": "blank", "pridem.release": "main", "pridem.commit": SHA}
-    for name in ("app", "frontend", "postgres"):  # every container
+    for name in ("app", "frontend"):  # every container of a built service
         assert rendered["services"][name]["labels"] == release, name
+    assert rendered["services"]["postgres"]["labels"] == {"pridem.stack": "blank"}
     for name in ("app", "frontend"):  # every built image
         assert rendered["services"][name]["build"]["labels"] == {
             **release,
