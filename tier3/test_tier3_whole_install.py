@@ -1770,7 +1770,7 @@ def test_probe_DM_354_a_test_server_stands_its_parts_on_commits(
         lock = facts[(machine.DEPENDENCIES, "check_lock")]
         assert {"service": SERVICE, "commit": fix} in lock["services"], lock  # type: ignore[operator]
         assert lock["by_passport"] == [SERVICE], lock
-        assert os.readlink(running) == f"releases/{fix}", printed
+        assert os.readlink(running) == f"/opt/{SERVICE}/releases/{fix}", printed
         assert code == 0, err
         brand = {b["slot"]: b for b in state["components"]["brand"]}
         assert (brand["skin"]["kind"], brand["skin"]["ref"]) == ("commit", green)
