@@ -70,6 +70,7 @@ from pridem.steps.base import (
 )
 from pridem.steps.base import Step as _Step
 from pridem.steps.compose import EGRESS_NETWORK, NETWORK
+from pridem.steps.edge import ADDRESS_CODES, published_address
 
 HOST_PACKAGES = (
     "docker.io",
@@ -303,6 +304,7 @@ class Preflight(_HostStep):
         "not-root": "needs root, runs as uid {uid}",
         "disk-low": "{free_bytes} bytes free on {path}, needs {needs_bytes}",
         "docker-dead": "docker is installed and does not answer",
+        **ADDRESS_CODES,
     }
 
     def __init__(self, root: Path = Path("/"), *, min_free: int = 0) -> None:
@@ -332,6 +334,7 @@ class Preflight(_HostStep):
         _, uid = _out(ctx, ["id", "-u"])
         if uid != ["0"]:
             raise StepFailed("not-root", {"uid": uid[0] if uid else "?"})
+        published_address(self.root)  # refused here, before anything changes (DM-374)
         disk = os.statvfs(self.root)
         free = disk.f_bavail * disk.f_frsize
         free_gib = round(free / 2**30, 1)  # said, never compared (DM-309)

@@ -20,7 +20,7 @@ check of it lives here (DM-50), against what that one install left:
 - the build, migrations, up: labels on every container, volume, network and
   image, ``release``/``commit`` in ``/health``, nothing recreated by the
   second run, conformance, a planted ``max_body: 2M`` -- exactly ``max-body``;
-- the routes: by ``Host`` on localhost, 301 to https, HSTS and ``nosniff``, a
+- the routes: by ``Host`` on 127.0.0.1, 301 to https, HSTS and ``nosniff``, a
   stranger ``Host`` gets no page;
 - the tests in ``blank_test`` from the test target -- by the command
   ``test`` after the install (DM-309: no deploy runs them) --, ``current``,
@@ -73,6 +73,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import threading
 import time
 import warnings
@@ -120,7 +121,7 @@ from pridem.runner import (
 )
 from pridem.stacks import names as machine
 from pridem.steps.compose import PROXY_URL as PROXY
-from pridem.steps.edge import CERTBOT_IMAGE, live_config
+from pridem.steps.edge import ADDRESS_FILE, CERTBOT_IMAGE, live_config
 from pridem.steps.egress import SQUID_IMAGE
 from pridem.steps.engine import build_cache
 from pridem.steps.gc import reclaimable_size
@@ -171,8 +172,14 @@ JOURNAL_TAIL = 120
 PLANTED_COMMIT = "f" * 40
 PLANTED_IMAGE = "pridem-planted:dm20"
 URL_SAFE = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
-EGRESS_HOST = "api.github.com"
-"""The blank's row of the list agreed with Primer (DM-64)."""
+SITE = "127.0.0.1"
+"""Where every probe asks nginx of the box: the one address it holds here
+(DM-374, ``/opt/pridem/host/edge.json``, written before ``install.sh``)."""
+EGRESS_HOST = "api.ipify.org"
+"""A row of the blank in the list agreed with Primer (DM-64). It was
+``api.github.com`` until DM-374: on the runners with GitHub's
+``outbound-proxy`` that name inside a container is ``127.0.0.2``, and the
+machine's proxy refuses it, rightly (DM-84)."""
 OTHER_HOST = "github.com"
 """A host the runner reaches directly and the blank's list does not name."""
 GIT_ENV = {
@@ -801,7 +808,7 @@ def test_tier3_the_whole_install_of_the_blank(tmp_path: Path, mirror: Path) -> N
     ], shown
 
     # the routes by Host (W2-W5)
-    front, front_headers = _curl(tmp_path, "https://localhost/", FRONTEND)
+    front, front_headers = _curl(tmp_path, f"https://{SITE}/", FRONTEND)
     assert front.startswith("200"), front
     assert "strict-transport-security: max-age=31536000" in front_headers
     assert "x-content-type-options: nosniff" in front_headers
@@ -809,13 +816,13 @@ def test_tier3_the_whole_install_of_the_blank(tmp_path: Path, mirror: Path) -> N
     # DM-55): nginx answers 404 itself -- the app answers /health 200 -- and
     # the rest of the route is proxied (FastAPI's /openapi.json of the blank)
     for closed in ("/health", "/ready"):
-        api, _ = _curl(tmp_path, f"https://localhost{closed}", API)
+        api, _ = _curl(tmp_path, f"https://{SITE}{closed}", API)
         assert api.startswith("404"), (closed, api)
-    api, _ = _curl(tmp_path, "https://localhost/openapi.json", API)
+    api, _ = _curl(tmp_path, f"https://{SITE}/openapi.json", API)
     assert api.startswith("200"), api
-    plain, _ = _curl(tmp_path, "http://localhost/", FRONTEND)
+    plain, _ = _curl(tmp_path, f"http://{SITE}/", FRONTEND)
     assert plain == f"301 https://{FRONTEND}/", plain
-    stranger, _ = _curl(tmp_path, "https://localhost/", "nobody.example.org")
+    stranger, _ = _curl(tmp_path, f"https://{SITE}/", "nobody.example.org")
     assert not stranger.startswith("200"), stranger
 
     # the live database kept its head; the tests had their own
@@ -1090,10 +1097,14 @@ def test_probe_DM_64_product_reaches_only_its_egress_hosts(
     tmp_path: Path, mirror: Path
 ) -> None:
     """The blank -- on the box the whole install left -- reaches nothing outside
-    the box; a release of it with ``egress: [api.github.com]`` reaches that host
+    the box; a release of it with ``egress: [api.ipify.org]`` reaches that host
     through the machine's proxy and not ``github.com``, and still nothing
     directly; the release after it, without ``egress``, has no proxy left
-    (protocol 4.1, 4.2). The pair: the host of ``egress`` is reached."""
+    (protocol 4.1, 4.2). The pair: the host of ``egress`` is reached.
+
+    Changed by DM-374 (the dispatcher's word, 22.12): the host is
+    ``api.ipify.org``, it was ``api.github.com`` (``EGRESS_HOST`` says why);
+    the assertions are as they were."""
     assert (OPT / "current").is_symlink(), "the whole install runs first"
     passport = _passport(tmp_path)
     # the blank without egress: every network internal, no proxy, no way out
@@ -1143,7 +1154,7 @@ def test_probe_DM_64_product_reaches_only_its_egress_hosts(
     diff, red, doctor = _doctor(passport)
     assert (diff, red) == ([], []), doctor.model_dump_json()
     # the routes still answer: nginx publishes through its own network
-    api, _ = _curl(tmp_path, "https://localhost/openapi.json", API)
+    api, _ = _curl(tmp_path, f"https://{SITE}/openapi.json", API)
     assert api.startswith("200"), api
 
     # the release after it, without egress: the proxy is gone, no way out still
@@ -1230,7 +1241,7 @@ def _body(path: str, host: str) -> str:
             "10",
             "-H",
             f"Host: {host}",
-            f"https://localhost{path}",
+            f"https://{SITE}{path}",
         ]
     )
     return "\n".join(lines)
@@ -3182,7 +3193,10 @@ def test_tier3_product_derive_reaches_nothing(tmp_path: Path, mirror: Path) -> N
     ``egress`` so that the proxy runs. The confinement of nginx and the proxy
     is read off docker (``HostConfig``) and goes to the run's output (par0
     14.3): no capability but nginx's four, ``no-new-privileges``, a limit on
-    processes, the host's ``local`` log driver. ``doctor`` is empty."""
+    processes, the host's ``local`` log driver. ``doctor`` is empty.
+
+    Changed by DM-374 (the dispatcher's word, 22.12): the host of ``egress`` is
+    ``api.ipify.org``, it was ``api.github.com`` (``EGRESS_HOST`` says why)."""
     assert (OPT / "current").is_symlink(), "the whole install runs first"
     copy = _copy_of_blank(tmp_path, mirror, "isolation")
     primer = copy / "primer.yaml"
@@ -4957,7 +4971,7 @@ def test_probe_DM_264_a_route_of_the_product_into_its_dependency(
         target = f"set $upstream http://{entry}-{app['service']}:{app['port']};"
         assert target in config, config
         through = _fetch(
-            ["python3", "-c", FETCH_CLIENT, "localhost", "443", "tls",
+            ["python3", "-c", FETCH_CLIENT, SITE, "443", "tls",
              SERVICE_DOMAIN, "/"]
         )  # fmt: skip
         inside = _fetch(
@@ -4966,7 +4980,7 @@ def test_probe_DM_264_a_route_of_the_product_into_its_dependency(
              f"{entry}-{app['service']}", "/"]
         )  # fmt: skip
         closed = _fetch(
-            ["python3", "-c", FETCH_CLIENT, "localhost", "443", "tls",
+            ["python3", "-c", FETCH_CLIENT, SITE, "443", "tls",
              SERVICE_DOMAIN, str(app["health"])]
         )  # fmt: skip
         warnings.warn(
@@ -6708,7 +6722,7 @@ def test_probe_DM_147_sse_arrives_in_parts_through_the_path(
     sse = sse[: sse.index("  }")]
     assert "proxy_buffering off;" in sse and "proxy_read_timeout 120s;" in sse, sse
 
-    host = ["python3", "-c", SSE_CLIENT, "localhost", "443", "tls", API]
+    host = ["python3", "-c", SSE_CLIENT, SITE, "443", "tls", API]
     app = ["docker", "exec", _app(), "python", "-c", SSE_CLIENT]
     legs = {
         "app": _sse_times([*app, "127.0.0.1", "8000", "plain", API, "/events"]),
@@ -6799,7 +6813,7 @@ says what came back and whether the app got the body whole."""
 
 
 def _body_leg(path: str, size: int, mode: str) -> dict[str, object]:
-    argv = ["python3", "-c", BODY_CLIENT, "localhost", API, path, str(size), mode]
+    argv = ["python3", "-c", BODY_CLIENT, SITE, API, path, str(size), mode]
     [line] = [x for x in _stdout(argv, timeout=300) if x.startswith("{")]
     found = json.loads(line)
     assert isinstance(found, dict), line
@@ -6929,7 +6943,7 @@ redirect, whether the body is nginx's own page and whether HSTS came."""
 
 
 def _only_get(paths: list[str]) -> dict[str, dict[str, object]]:
-    argv = ["python3", "-c", ONLY_CLIENT, "localhost", API, *paths]
+    argv = ["python3", "-c", ONLY_CLIENT, SITE, API, *paths]
     [line] = [x for x in _stdout(argv, timeout=120) if x.startswith("{")]
     found = json.loads(line)
     assert isinstance(found, dict), line
@@ -8413,7 +8427,7 @@ def _consumer_call(tmp: Path, key: str) -> str:
     lines = _run(
         ["curl", "-k", "-sS", "--max-time", "10", "-H", f"Host: {API}", *header,
          "-o", str(tmp / "consumer-body"), "-w", "%{http_code}",
-         "https://localhost/v1/consumer"],
+         f"https://{SITE}/v1/consumer"],
         expect=(0, 52, 35, 56),
     )  # fmt: skip
     return lines[-1] if lines else "000"
@@ -8544,3 +8558,75 @@ def test_probe_DM_296_the_client_reaches_the_provider_under_its_option(
     assert called_bare["said"] != 200 and called_bare["key"] is True, called_bare
     for verdict in (on, off, bare):
         assert CONSUMER_KEY not in verdict.model_dump_json()
+
+
+TAKEN = ("127.0.0.2", 443)
+"""What GitHub's ``outbound-proxy`` holds on some runners (DM-374)."""
+
+
+def _site_ports() -> list[str]:
+    """Who listens on 80 and 443 of the host, by ``ss``: a line each."""
+    return _stdout(["ss", "-ltnpH", "sport = :443 or sport = :80"])
+
+
+def _listens(lines: list[str]) -> set[str]:
+    """The local addresses of ``ss -ltnpH``: its fourth column."""
+    return {line.split()[3] for line in lines if line.strip()}
+
+
+def test_probe_DM_374_the_edge_comes_up_with_127_0_0_2_443_taken(
+    tmp_path: Path,
+) -> None:
+    """DM-374, the last of group ``d``, on the box the tests before it left:
+    ``127.0.0.2:443`` is taken -- by GitHub's ``outbound-proxy`` where the
+    runner has it, by this test where it is free -- and the machine's own run
+    makes nginx of the box anew and is green; on 80 and 443 docker listens on
+    ``127.0.0.1`` alone, and the site answers there. The pair: the same box
+    without the host's setting -- nginx on every address -- is red at
+    ``nginx``; it is also what makes the next run create the container anew.
+    Who held the port, both runs and the listeners go to the log first."""
+    assert (OPT / "current").is_symlink(), "the group's box is installed"
+    setting = Path("/") / ADDRESS_FILE
+    said = setting.read_text(encoding="utf-8")
+    assert json.loads(said) == {"address": SITE}, said
+    was = _edge_nginx()
+    holder = socket.socket()
+    try:
+        try:
+            holder.bind(TAKEN)
+            holder.listen()
+            held_by = "this test"
+        except OSError as error:
+            held_by = f"the runner: {error}"
+        before = _site_ports()
+        try:
+            setting.unlink()
+            red, red_printed = _install(_passport(tmp_path, version=460), "update")
+        finally:
+            setting.write_text(said, encoding="utf-8")
+        green, printed = _install(_passport(tmp_path, version=461), "update")
+        after = _site_ports()
+    finally:
+        holder.close()
+    failed = [
+        (s.stack, s.name, s.reason.model_dump() if s.reason else None)
+        for s in red.steps
+        if s.status == "failed"
+    ]
+    print("DM-374 measure:", json.dumps({
+        "127.0.0.2:443 held by": held_by, "before": before,
+        "every address": [red.result, failed], "127.0.0.1": green.result,
+        "after": after}, default=str))  # fmt: skip
+    taken = f"{TAKEN[0]}:{TAKEN[1]}"
+    assert taken in _listens(before), before  # taken before nginx came up
+    assert taken in _listens(after), after  # and still when it was up
+    # the pair: on every address nginx does not come up beside it
+    assert red.result == "red", red_printed
+    assert [(stack, name) for stack, name, _ in failed] == [("pridem-edge", "nginx")], (
+        red_printed
+    )
+    assert green.result == "green", printed
+    assert _edge_nginx() != was, "nginx is the container it was"
+    assert _listens(after) - {taken} == {f"{SITE}:80", f"{SITE}:443"}, after
+    status, _ = _curl(tmp_path, f"https://{SITE}/", FRONTEND)
+    assert status.startswith("200"), status

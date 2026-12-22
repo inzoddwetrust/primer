@@ -268,6 +268,12 @@ jobs:
             echo "a pin was not substituted"
             exit 1
           fi
+          # nginx of the box on 127.0.0.1 alone (DM-374), the host's setting of
+          # the machine before its first run: on some runners GitHub's
+          # outbound-proxy holds 127.0.0.2:443, and nginx on every address does
+          # not come up there
+          sudo install -d -m 0700 /opt/pridem /opt/pridem/host
+          echo '{"address": "127.0.0.1"}' | sudo tee /opt/pridem/host/edge.json
           # the screen of the install, for the probe of DM-112: its own lines alone
           set -o pipefail
           sudo bash /tmp/tier3/install.sh | tee /tmp/tier3/install.out

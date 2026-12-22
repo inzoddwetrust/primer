@@ -51,6 +51,7 @@ from pridem.steps.base import (
 )
 from pridem.steps.compose import NETWORK, out
 from pridem.steps.edge import (
+    ADDRESS_CODES,
     NGINX_IMAGE,
     PROJECT,
     STACK_LABEL,
@@ -102,6 +103,7 @@ class Nginx(Step):
             "the nginx container is on {image} and {networks}, hash {hash}; "
             "the edge wants {want_image} and {want_networks}, hash {want_hash}"
         ),
+        **ADDRESS_CODES,
     }
 
     def __init__(

@@ -5,7 +5,9 @@ The compose project ``pridem-edge`` from the machine's file
 reaches the applications, and on the project's own network ``default``, an
 ordinary bridge: ``pridem`` is internal (protocol 4.1), and the host's ports 80
 and 443 nginx holds are published through ``default`` (no application has a
-port of its own). certbot runs on ``default`` alone, its way to the ACME
+port of its own). The address of the host nginx holds them on is a setting of
+the host, ``/opt/pridem/host/edge.json`` (DM-374, ``published_address``): no
+file -- every address. certbot runs on ``default`` alone, its way to the ACME
 server. nginx reads its
 config from ``/opt/pridem/edge/nginx`` and the certificate from
 ``/opt/pridem/edge/certs``; the ACME webroot is the volume ``acme`` it shares
@@ -28,6 +30,7 @@ from pathlib import Path
 from pridem.events import Json
 from pridem.files import atomic_write, private_dir
 from pridem.stacks import names as machine
+from pridem.steps.base import StepFailed
 from pridem.steps.compose import NETWORK
 
 PROJECT = "pridem-edge"
@@ -48,6 +51,15 @@ CERTBOT_IMAGE = (
 ``--version`` said ``certbot 5.9.0`` -- the tag named here. docker pulls by the
 digest; the tag is for people. Tier 3 checks on every run that this tag names
 this digest (``tier3/test_tier3_whole_install.py``)."""
+
+ADDRESS_FILE = Path("opt/pridem/host/edge.json")
+"""The host's setting, beside the machine's other files of the host: written by
+hand -- by tier 3 before ``install.sh`` -- and kept by ``destroy``. It is no
+part of the passport, so ``update`` with nothing new ends before nginx is
+looked at: the setting is applied by the next run that has something new."""
+LOOPBACK = "127.0.0.1"
+ADDRESS_CODES = {"edge-address": "{path} does not name the address of nginx: {problem}"}
+"""The code of a setting that cannot be used; both steps that read it say it."""
 
 NGINX_CAPS = ("CHOWN", "NET_BIND_SERVICE", "SETGID", "SETUID")
 """The capabilities nginx of the image gets back after ``cap_drop: [ALL]``."""
@@ -101,16 +113,46 @@ def argv(root: Path, *args: str) -> list[str]:
     return ["docker", "compose", "-p", PROJECT, "-f", str(compose_file(root)), *args]
 
 
+def published_address(root: Path) -> str | None:
+    """The address of the host nginx publishes 80 and 443 on, from
+    ``ADDRESS_FILE``; ``None`` -- no file, every address. The machine reads the
+    file and never writes it. Anything but ``{"address": "127.0.0.1"}`` is
+    refused ``edge-address`` with the path and why: ``LOOPBACK`` is where the
+    machine's own checks look (``frontend``, ``ssl``), and every address is
+    said by no file, in no second way."""
+    path = root / ADDRESS_FILE
+    try:
+        found = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise _bad_address(path, error.strerror or type(error).__name__) from None
+    except ValueError:  # not UTF-8, not JSON
+        raise _bad_address(path, "not JSON") from None
+    if not isinstance(found, dict) or set(found) != {"address"}:
+        raise _bad_address(path, "not an object of the one key address")
+    if found["address"] != LOOPBACK:
+        raise _bad_address(path, f"address is not {LOOPBACK}")
+    return LOOPBACK
+
+
+def _bad_address(path: Path, problem: str) -> StepFailed:
+    return StepFailed("edge-address", {"path": str(path), "problem": problem})
+
+
 def compose_text(root: Path) -> str:
-    """The edge compose file: nginx, certbot (run only), the webroot volume."""
+    """The edge compose file: nginx, certbot (run only), the webroot volume.
+    nginx's ports are on ``published_address``."""
     labels: dict[str, Json] = dict[str, Json](STACK_LABEL)
+    address = published_address(root)
+    at = "" if address is None else f"{address}:"
     document: dict[str, Json] = {
         "services": {
             "nginx": {
                 **confined(NGINX_CAPS),
                 "image": NGINX_IMAGE,
                 "restart": "unless-stopped",
-                "ports": ["80:80", "443:443"],
+                "ports": [f"{at}80:80", f"{at}443:443"],
                 "networks": [NETWORK, "default"],
                 "labels": labels,
                 "volumes": [
