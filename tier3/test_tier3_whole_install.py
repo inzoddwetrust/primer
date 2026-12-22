@@ -617,7 +617,14 @@ def test_tier3_the_whole_install_of_the_blank(tmp_path: Path, mirror: Path) -> N
     FIX of DM-309: the image of the tests is the command ``test``'s now, built on
     the release ``current`` -- its labels are the install's (``pridem.release`` the
     release's name, ``REF``), as every image of the install; the probe of the labels
-    holds it, red on a test image labelled with the commit."""
+    holds it, red on a test image labelled with the commit.
+
+    Changed by FIX DM-350 (the Master's word, 22.12): the release's labels
+    (``pridem.release``, ``pridem.commit``) are on the containers of the
+    services the machine builds -- ``app``, ``frontend`` -- and not on
+    ``postgres``, of a registry image: it has ``pridem.stack`` alone, so a new
+    commit does not recreate the database (R11). Each container is read by
+    its ``com.docker.compose.service``, not by the order of ``docker ps``."""
     checkout, passport = _blank(tmp_path), _passport(tmp_path)
 
     verdict, printed = _install(passport)
@@ -744,19 +751,32 @@ def test_tier3_the_whole_install_of_the_blank(tmp_path: Path, mirror: Path) -> N
     assert config["frontend"]["DEFAULT_LANGUAGE"] == "en"
     assert config["postgres"]["POSTGRES_PASSWORD"] == password
 
-    # labels (U5-U8)
+    # labels (U5-U8); FIX DM-350: the release's labels on the services the
+    # machine builds alone -- postgres, of a registry image, has the stack's
     release = {
         "pridem.stack": STACK,
         "pridem.release": REF,
         "pridem.commit": BLANK_COMMIT,
     }
+    wanted = {
+        "app": release,
+        "frontend": release,
+        "postgres": {
+            "pridem.stack": STACK,
+            "pridem.release": None,
+            "pridem.commit": None,
+        },
+    }
     project = f"label=com.docker.compose.project={STACK}"
     containers = _stdout(["docker", "ps", "-a", "-q", "--filter", project])
     assert len(containers) == 3  # app, frontend, postgres; throwaways are gone
+    of_containers: dict[str, dict[str, str | None]] = {}
     for name in containers:
         [text] = _stdout(["docker", "inspect", "-f", "{{json .Config.Labels}}", name])
         labels = json.loads(text)
-        assert {k: labels.get(k) for k in release} == release, name
+        service = labels["com.docker.compose.service"]
+        of_containers[service] = {k: labels.get(k) for k in release}
+    assert of_containers == wanted, of_containers
     volumes = _stdout(["docker", "volume", "ls", "-q", "--filter", project])
     assert volumes
     for name in volumes:
