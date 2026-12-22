@@ -216,11 +216,16 @@
     },
     "Package": {
       "additionalProperties": false,
-      "description": "A package of the instance (rule 9): exactly one of ``version`` -- the tag\n``v<version>`` -- and ``branch`` -- the newest commit of the branch, on roles\ntest and preview alone (TZ 0.7.47 R, DM-237: the brand of a test server is\nthe last commit of its branch).",
+      "description": "A package of the instance (rule 9): exactly one of ``version`` -- the tag\n``v<version>`` --, ``branch`` -- the newest commit of the branch -- and\n``commit`` -- that commit (DM-354); a branch and a commit on roles test and\npreview alone (TZ 0.7.47 R, DM-237: the brand of a test server is the last\ncommit of its branch).",
       "properties": {
         "branch": {
           "minLength": 1,
           "title": "Branch",
+          "type": "string"
+        },
+        "commit": {
+          "pattern": "^[0-9a-f]{40}$",
+          "title": "Commit",
           "type": "string"
         },
         "repo": {
@@ -355,17 +360,19 @@
     },
     "ServicePin": {
       "additionalProperties": false,
-      "description": "A service's version on a test server (rule 20, DM-326): the deploy runs\nit in place of the lock's until the lock reaches it. The Panel's update of\na service writes it; the machine never edits the passport.",
+      "description": "A service's version on a test server (rule 20, DM-326): the deploy runs\nit in place of the lock's until the lock reaches it -- or a commit of the\nservice (DM-354): the deploy runs it whatever the lock says, the product's\nrange not asked. Exactly one of the two. The Panel's update of a service\nwrites it; the machine never edits the passport.",
       "properties": {
+        "commit": {
+          "pattern": "^[0-9a-f]{40}$",
+          "title": "Commit",
+          "type": "string"
+        },
         "version": {
           "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
           "title": "Version",
           "type": "string"
         }
       },
-      "required": [
-        "version"
-      ],
       "title": "ServicePin",
       "type": "object"
     },
