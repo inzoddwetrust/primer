@@ -133,6 +133,9 @@ GROUPS: tuple[tuple[str, str], ...] = (
         "e",
     ),
     ("test_tier3_a_command_runs_and_a_busy_box_names_it", "r"),
+    # meet's pack 2: a secret file's check, the command after a restore
+    ("test_probe_DM_351_a_broken_file_leaves_the_app_as_it_was", "r"),
+    ("test_probe_DM_352_db_restore_runs_the_product_s_command", "r"),
     ("test_probe_DM_166_udp_to_a_published_port_of_the_box_answers", "r"),
     ("test_tier3_a_skin_built_into_a_frontend_built_from_the_root", "e"),
     ("test_probe_DM_147_sse_arrives_in_parts_through_the_path", "s"),

@@ -1,5 +1,6 @@
 """The steps of the data verbs (DM-86, TZ 9.1, 12): ``db_dump``, and for
-``db restore`` -- ``stop_for_restore``, ``db_restore``, ``start_restored``.
+``db restore`` -- ``stop_for_restore``, ``db_restore``, ``db_swap``,
+``db_migrate``, ``restored``, ``start_restored``.
 
 The database of an entry is the one ``DATABASE_URL`` of its app names in
 ``config`` (``steps/tests.py``: its host is the compose service, its user and
@@ -39,8 +40,10 @@ point of no return). ``db_swap`` is the point of no return: no session in the
 live database (``database-busy`` before it), one transaction renames the live
 one ``pridem_restore_old`` and the new one the live name, the old one is
 dropped (``restore-old-left`` when it stays) -- the database is the dump,
-not the dump over what newer migrations made (DM-186, S9). ``start_restored``
-starts again what was stopped. A red step before ``db_swap`` acted --
+not the dump over what newer migrations made (DM-186, S9). Past it, the
+database to its release: ``db_migrate``, then the product's command after a
+restore (``restored``, DM-352), each when the entry declares it; then
+``start_restored`` starts again what was stopped. A red step before ``db_swap`` acted --
 ``start_stopped`` of ``finally`` starts them; once it acted, they stay stopped
 (the KNOWN CEILING of ``StartStopped``, ``steps/migrate.py``).
 
@@ -1851,6 +1854,46 @@ class DbMigrate(Step):
             }
             refuse(ctx, "database", "not-at-head", params)
         return Verified({"stack": self.compose.entry, "alembic_head": now or "none"})
+
+
+class Restored(Step):
+    """The product's command after a restore (DM-352, ``stacks.<entry>.
+    restored``): after the swap and the migrate, before the product starts --
+    in ``db restore``, ``restore`` and ``install --restore``. It runs on the
+    image of the release whose compose it is given, with the app's
+    environment, as ``migrate``. Red -- nothing starts the product: the swap
+    has acted, ``start_stopped`` starts nothing past it."""
+
+    name = "restored"
+    title = "Run the product's command after the restore"
+    said = "ran {command}"
+    modes: frozenset[Mode] = COMMAND | ALL_MODES
+    codes: ClassVar[dict[str, str]] = {
+        "restored": "run {command} of {entry} on its restored database",
+    }
+
+    def __init__(self, compose: ComposeStack, *, order: int) -> None:
+        self.compose = compose
+        self.order = order
+        stage = compose.stack.stacks[compose.entry]
+        if stage.restored is None or compose.app_service is None:
+            raise ValueError(f"{compose.entry} has no restored to run in its app")
+        self.command = stage.restored
+
+    def check(self, ctx: StepContext) -> CheckResult:
+        params: dict[str, Json] = {"entry": self.compose.entry, "command": self.command}
+        return CheckResult(True, local_code("restored", params))
+
+    def act(self, ctx: StepContext, check: CheckResult) -> None:
+        app = self.compose.app_service or ""
+        argv = self.compose.argv(
+            "run", "--rm", operands=(app, *shlex.split(self.command))
+        )
+        out(ctx, argv, timeout=ctx.limits.dump)
+
+    def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
+        # the command's own word is its exit code: 0, or act was red
+        return Verified({"stack": self.compose.entry, "command": self.command})
 
 
 def _seed_argv(compose: ComposeStack, run: str) -> list[str]:

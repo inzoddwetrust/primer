@@ -61,6 +61,7 @@ from pridem.steps.data import (
     DbRestore,
     DbSwap,
     ProjectVerb,
+    Restored,
     SeedPlan,
     SeedReset,
     SeedRun,
@@ -163,6 +164,19 @@ def _target(ctx: Context, entry: str) -> ComposeStack:
     raise Refused("no-entry", {"verb": "db", "entry": entry})
 
 
+def after_swap(compose: ComposeStack) -> list[Step]:
+    """What a restore runs past its swap, before the product starts (DM-352):
+    ``migrate`` -- the database to its release's head -- then the product's
+    command after a restore, each when the entry declares it."""
+    stage = compose.stack.stacks[compose.entry]
+    steps: list[Step] = []
+    if stage.migrate is not None:
+        steps.append(DbMigrate(compose))  # order 12
+    if stage.restored is not None and compose.app_service is not None:
+        steps.append(Restored(compose, order=13))
+    return steps
+
+
 def _confirmed(ctx: Context, verb: str, confirm: str | None) -> None:
     """A verb that wipes data names the server on prod and preview; a test
     box needs no name -- one given is still the server's (DM-248)."""
@@ -255,7 +269,8 @@ def _db(args: Strict, ctx: Context) -> int:
             StopForRestore(restoring, stopped, acting=swap),
             restoring,
             swap,
-            StartRestored(compose, stopped, order=4),
+            *after_swap(compose),
+            StartRestored(compose, stopped, order=14),
         ]
         return Planned(
             [StackSteps(compose.entry, steps, root=True)],
@@ -451,7 +466,8 @@ def _restore(args: Strict, ctx: Context) -> int:
     run. Every database the manifest names: the entry's services stopped,
     the dump into a new database and in place of the live one (``db_swap``:
     the point of no return), the migrations of the entry's current release
-    (``db_migrate``: an older copy brought to the code), the services
+    (``db_migrate``: an older copy brought to the code), the product's
+    command after a restore (``restored``, DM-352), the services
     started -- no dump of the live one first (package 21.12, the owner's law:
     a loss of data is better than a safety copy); every volume it names:
     the entry stopped, the volume emptied, the archive unpacked, the entry
@@ -494,9 +510,8 @@ def _restore(args: Strict, ctx: Context) -> int:
                 restoring,
                 swap,
             ]
-            if made.stacks[item.entry].migrate is not None:
-                steps.append(DbMigrate(compose))  # the copy to the code's head
-            steps.append(StartRestored(compose, stopped_all, order=13))
+            steps += after_swap(compose)
+            steps.append(StartRestored(compose, stopped_all, order=14))
             found.append(StackSteps(item.entry, steps))
         for entry in sorted({v.entry for v in manifest.volumes} & set(entries)):
             stack, made = entries[entry]

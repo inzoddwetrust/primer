@@ -551,6 +551,9 @@ def _install_at_pin(tmp: Path) -> None:
     # where the preparation of a group goes, step by step (DM-125, par0 14.3)
     spent = [(s.stack, s.name, round(s.duration_s or 0.0, 1)) for s in verdict.steps]
     print("DM-125 measure:", sorted(spent, key=lambda step: -step[2]))
+    if verdict.result != "green":  # who holds 80 and 443 now (FIX "port 443 taken")
+        held = _stdout(["ss", "-ltnp", "sport = :443 or sport = :80"])
+        print("FIX 443 measure:", json.dumps(held))
     assert verdict.result == "green", printed
 
 
@@ -8029,6 +8032,124 @@ def _networks_of(service: str) -> list[str]:
     found = json.loads(line)
     assert isinstance(found, dict), line
     return sorted(found)
+
+
+GOOD_KEY = "AGE-SECRET-KEY-PRIDEM-TIER3-351"  # noqa: S105 -- a planted value
+"""A value the product's check takes (DM-351): it starts with ``AGE-``."""
+
+KEY_CHECK = (
+    "python -c 'import sys; "
+    f'sys.exit(0 if open("{SECRET_FILE_PATH}").read().startswith("AGE-") else 3)\''
+)
+"""The product's check of the secret file: ``3`` -- not a key."""
+
+
+def test_probe_DM_351_a_broken_file_leaves_the_app_as_it_was(
+    tmp_path: Path, mirror: Path
+) -> None:
+    """DM-351, group r: a copy of the blank whose ``AGE_KEY`` is a secret file
+    of ``app`` with a ``check``. A good value installs green; then a value the
+    check refuses -- red ``build:secret-file-check`` with the exit ``3``, and
+    ``app`` is the same container, reading the good value. Measured into the
+    log first: the containers, the file each sees, the reason."""
+    import hashlib
+
+    assert (OPT / "current").is_symlink(), "the group's box is installed"
+    copy = _copy_of_blank(tmp_path, mirror, "secret-file-check")
+    check = KEY_CHECK.replace("\\", "\\\\").replace('"', '\\"')
+    _replace_once(
+        copy / "primer.yaml",
+        "env:\n",
+        "env:\n  AGE_KEY: { source: asked, file: { path: "
+        f'{SECRET_FILE_PATH}, services: [app], check: "{check}" }} }}\n',
+    )
+    _push(copy, mirror, "DM-351: a secret file with the product's check")
+
+    def seen() -> dict[str, object]:
+        running = _container(STACK, "app")
+        return {
+            "container": running,
+            "sha256": _run(
+                ["docker", "exec", running, "sha256sum", SECRET_FILE_PATH],
+                expect=tuple(range(256)),
+            ),
+        }
+
+    good = _passport(tmp_path, version=401, asked={STACK: {"AGE_KEY": GOOD_KEY}})
+    verdict, printed = _install(good, "update")
+    before = seen()
+    bad = _passport(tmp_path, version=402, asked={STACK: {"AGE_KEY": "not a key"}})
+    red, red_printed = _install(bad, "update")
+    after = seen()
+    failed = [s for s in red.steps if s.status == "failed"]
+    print(
+        "DM-351 measure:",
+        json.dumps(
+            {
+                "good": verdict.result,
+                "before": before,
+                "after": after,
+                "red": [
+                    (s.name, s.reason.model_dump() if s.reason else None)
+                    for s in failed
+                ],
+            }
+        ),
+    )
+    assert verdict.result == "green", printed
+    assert red.result == "red", red_printed
+    [build] = failed
+    assert build.reason is not None
+    assert build.reason.code == "build:secret-file-check", build.reason
+    said = build.reason.model_dump()
+    assert (said["exit"], said["service"], said["key"]) == (3, "app", "AGE_KEY"), said
+    assert after["container"] == before["container"], (before, after)
+    wanted = hashlib.sha256(GOOD_KEY.encode()).hexdigest()
+    sha = after["sha256"]
+    assert isinstance(sha, list) and sha[0].split()[0] == wanted, after
+    assert "not a key" not in red.model_dump_json()
+
+
+def test_probe_DM_352_db_restore_runs_the_product_s_command(
+    tmp_path: Path, mirror: Path
+) -> None:
+    """DM-352, group r: a copy of the blank with ``restored`` -- a row of
+    ``app_settings`` written by the blank's own verb. A dump with no such row,
+    then ``db restore`` of it: ``restored`` runs past ``db_migrate``, before
+    ``start_restored``, and the row is in the restored database -- the
+    command ran on it, after the swap; the app runs."""
+    assert (OPT / "current").is_symlink(), "the group's box is installed"
+    copy = _copy_of_blank(tmp_path, mirror, "restored")
+    _replace_once(
+        copy / "primer.yaml",
+        "    migrate:  python -m alembic upgrade head\n",
+        "    migrate:  python -m alembic upgrade head\n"
+        "    restored: python -m app.cli set-setting dm352 restored\n",
+    )
+    _push(copy, mirror, "DM-352: the product's command after a restore")
+    verdict, printed = _install(_passport(tmp_path, version=403), "update")
+    assert verdict.result == "green", printed
+    _psql("DELETE FROM app_settings WHERE key = 'dm352'")
+    dumped, dumped_printed = _verdict_of("db", "dump", STACK)
+    assert dumped.result == "green", dumped_printed
+    [dump] = [s for s in dumped.steps if s.name == "db_dump"]
+    path = str((dump.verify or {})["path"])
+    restored, restored_printed = _verdict_of(
+        "db", "restore", STACK, path, "--confirm", "tier3-env"
+    )
+    names = [(s.name, s.status) for s in restored.steps]
+    row = _psql("SELECT value FROM app_settings WHERE key = 'dm352'")
+    print("DM-352 measure:", json.dumps({"steps": names, "row": row}))
+    assert restored.result == "green", restored_printed
+    order = [name for name, _ in names]
+    assert (
+        order.index("db_swap")
+        < order.index("db_migrate")
+        < order.index("restored")
+        < order.index("start_restored")
+    ), names
+    assert row == ["restored"], row
+    assert _container(STACK, "app")
 
 
 def test_probe_DM_166_udp_to_a_published_port_of_the_box_answers(

@@ -411,6 +411,11 @@ jobs:
           echo "the mirror of Docker Hub at 127.0.0.1:5000, cache $(sudo du -sh /var/tmp/docker-mirror | cut -f1)"
       - name: the start of the measure of image pulls (DM-233)
         run: date -u +%s > "$RUNNER_TEMP/pulls-since"
+      # who holds 80 and 443 of the runner before any box takes them -- on
+      # every run, the green ones too: twice the edge's nginx found 443 taken
+      # in a group's preparation (FIX "port 443 taken", pack 2 of 22.12)
+      - name: the ports 80 and 443 of the runner, before the probes (a measure)
+        run: sudo ss -ltnp 'sport = :443 or sport = :80'
       - name: tier 3 probes
         env:
           TIER3_GROUP: ${{ matrix.group }}

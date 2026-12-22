@@ -977,6 +977,11 @@
       "additionalProperties": false,
       "description": "``asked`` that reaches its container as a file, not a variable (DM-145):\na multi-line value -- an age key, an ssh key -- byte for byte. ``path`` --\nwhere the file is in the container; ``services`` -- the compose services\nof the stack's own entry that get it, ``app`` without the field. The value\nis still the stack's ``asked`` in the passport; it is never in the env\nfile, the container's environment, the verdict or the journal.",
       "properties": {
+        "check": {
+          "minLength": 1,
+          "title": "Check",
+          "type": "string"
+        },
         "path": {
           "title": "Path",
           "type": "string"
@@ -1257,6 +1262,11 @@
         "repo": {
           "minLength": 1,
           "title": "Repo",
+          "type": "string"
+        },
+        "restored": {
+          "minLength": 1,
+          "title": "Restored",
           "type": "string"
         },
         "seeds": {

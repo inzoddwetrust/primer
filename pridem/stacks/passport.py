@@ -488,6 +488,8 @@ NO_LIMITS = Limits()
 
 CHECKS: dict[str, str] = {
     "dns": "every domain resolves to the box before certbot is asked (ssl)",
+    "secret_file": "a new value of a secret file passes the product's check "
+    "command before any service takes it (build, DM-351)",
     "product_fit": "the passport holds what the commit to deploy declares -- "
     "its domains, the options it needs, and with nobody to ask its asked and "
     "params -- before anything is built or stopped (product_fit, DM-325)",

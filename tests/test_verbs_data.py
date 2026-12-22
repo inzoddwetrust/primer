@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 from compose_support import current_lines
-from data_support import SHA, STACK, blank_box, recorded
+from data_support import APP_IMAGE, SHA, STACK, blank_box, recorded
 from plan_support import ListSink
 from refusal_support import no_verdict
 
@@ -440,12 +440,37 @@ def _started(cs: ComposeStack) -> list[FakeCall]:
     ]
 
 
+IMAGE_LABEL = '{{index .Config.Labels "pridem.commit"}}'
+
+
+def migrate_at_head(cs: ComposeStack) -> list[FakeCall]:
+    """``db_migrate``'s check on a database at its code's head: the image of
+    the current release, its one head, the database's -- nothing to do."""
+    heads = cs.argv(
+        "run",
+        "--rm",
+        "--no-deps",
+        operands=("app", "python", "-m", "alembic", "heads"),
+    )
+    inspect = ("docker", "image", "inspect", "-f", IMAGE_LABEL, "--", APP_IMAGE)
+    return [
+        config_call(cs),
+        FakeCall(inspect, lines=lines(SHA)),
+        git_call(cs),
+        FakeCall(tuple(heads), lines=lines(f"{HEAD} (head)")),
+        head_call(cs, HEAD),
+        head_call(cs, HEAD),  # verify reads the head back, nothing done or not
+    ]
+
+
 def _restore_calls(
     cs: ComposeStack, path: Path, *, stop_code: int = 0, head: str = HEAD
 ) -> list[FakeCall]:
     """The ladder of ``db restore`` (DM-186): ``stop_for_restore``,
-    ``db_restore`` into ``pridem_restore_new``, ``db_swap``, ``start_restored``.
-    ``head`` -- the revision the new database holds after ``pg_restore``."""
+    ``db_restore`` into ``pridem_restore_new``, ``db_swap``, ``db_migrate``
+    (DM-352: the database to its code's head past the swap -- at it here,
+    nothing to do), ``start_restored``. ``head`` -- the revision the new
+    database holds after ``pg_restore``."""
     restore_inside = f"/tmp/pridem-restore-{STACK}.dump"  # noqa: S108 -- the container
     calls = [
         config_call(cs),  # db_restore's check, before anything is stopped
@@ -510,6 +535,7 @@ def _restore_calls(
         psql_call(cs, "DROP DATABASE IF EXISTS pridem_restore_old WITH (FORCE)"),
         psql_call(cs, NAMES_SQL, "blank", "postgres"),
         psql_call(cs, REVISION_SQL, HEAD, database="blank"),
+        *migrate_at_head(cs),
         FakeCall(tuple(cs.argv("start", operands=("app", "frontend")))),
         running_call(cs, "app", "c-app"),
         running_call(cs, "frontend", "c-front"),
@@ -537,7 +563,10 @@ def test_db_restore_asks_the_server_s_name_on_any_role(
 
     Changed by the package 21.12 (the dispatcher's word, DM-94): no dump of
     the live database first -- no ``db_dump``, no ``insurance`` in the fact
-    of ``db_restore``; the steps move one place back."""
+    of ``db_restore``; the steps move one place back.
+
+    Changed by DM-352 (pack 2 of meet): ``db_migrate`` past the swap -- the
+    steps after it move one place on."""
     blank_box(tmp_path, role=role, name="box-1")
     path = _a_dump(tmp_path)
     # DM-248: a test box asks no name; another server's name is refused on all
@@ -561,6 +590,7 @@ def test_db_restore_asks_the_server_s_name_on_any_role(
         ("stop_for_restore", "ok"),
         ("db_restore", "ok"),
         ("db_swap", "ok"),
+        ("db_migrate", "ok"),
         ("start_restored", "ok"),
         ("start_stopped", "ok"),
     ]
@@ -575,7 +605,7 @@ def test_db_restore_asks_the_server_s_name_on_any_role(
         "database": "blank",
         "alembic_head": HEAD,
     }
-    assert verdict.steps[4].verify == {"started": {}}
+    assert verdict.steps[5].verify == {"started": {}}
 
 
 def _a_dump(fs_root: Path, entry: str = STACK, run_id: str = RUN_ID) -> Path:
@@ -670,7 +700,10 @@ def test_a_restored_head_other_than_the_dump_s_is_red_past_the_point(
     name stays the test's.
 
     Changed by the package 21.12 (the dispatcher's word, DM-94): no dump of
-    the live database first; the steps move one place back."""
+    the live database first; the steps move one place back.
+
+    Changed by DM-352 (pack 2 of meet): ``db_migrate`` past the swap -- the
+    steps after it move one place on."""
     blank_box(tmp_path, name="box-1")
     path = _a_dump(tmp_path)
     cs = compose(tmp_path)
@@ -691,7 +724,7 @@ def test_a_restored_head_other_than_the_dump_s_is_red_past_the_point(
     }
     assert not verdict.report.incomplete  # the live database untouched
     assert verdict.steps[2].status == "skipped"  # db_swap: the point not crossed
-    assert verdict.steps[4].verify == {"started": {STACK: ["app", "frontend"]}}
+    assert verdict.steps[5].verify == {"started": {STACK: ["app", "frontend"]}}
 
 
 def test_a_red_stop_crosses_no_point_and_finally_starts_what_it_stopped(
@@ -700,7 +733,10 @@ def test_a_red_stop_crosses_no_point_and_finally_starts_what_it_stopped(
     """Changed by DM-94: the insurance dump comes first.
 
     Changed by the package 21.12 (the dispatcher's word, DM-94): no dump of
-    the live database first -- the stop is the first step."""
+    the live database first -- the stop is the first step.
+
+    Changed by DM-352 (pack 2 of meet): ``db_migrate`` past the swap -- the
+    steps after it move one place on."""
     blank_box(tmp_path, name="box-1")
     path = _a_dump(tmp_path)
     cs = compose(tmp_path)
@@ -713,9 +749,9 @@ def test_a_red_stop_crosses_no_point_and_finally_starts_what_it_stopped(
     assert code == 1
     assert verdict.steps[0].reason is not None
     assert verdict.steps[0].reason.code == "command-failed"
-    assert [s.status for s in verdict.steps[1:4]] == ["skipped"] * 3  # DM-186: db_swap
+    assert [s.status for s in verdict.steps[1:5]] == ["skipped"] * 4  # DM-186: db_swap
     assert not verdict.report.incomplete
-    assert verdict.steps[4].verify == {"started": {STACK: ["app", "frontend"]}}
+    assert verdict.steps[5].verify == {"started": {STACK: ["app", "frontend"]}}
 
 
 def test_a_dump_changed_since_its_manifest_is_red_before_the_restore(
@@ -731,7 +767,10 @@ def test_a_dump_changed_since_its_manifest_is_red_before_the_restore(
 
     Changed by the package 21.12 (the dispatcher's word, DM-94): no dump of
     the live database first -- the script is empty; the steps move one
-    place back."""
+    place back.
+
+    Changed by DM-352 (pack 2 of meet): ``db_migrate`` past the swap -- the
+    steps after it move one place on."""
     blank_box(tmp_path, name="box-1")
     path = _a_dump(tmp_path)
     path.write_bytes(b"PGDMP\x00changed")
@@ -742,9 +781,9 @@ def test_a_dump_changed_since_its_manifest_is_red_before_the_restore(
     verdict = _verdict(out)
     assert verdict.steps[0].reason is not None
     assert verdict.steps[0].reason.code == "stop_for_restore:dump-drift"
-    assert [s.status for s in verdict.steps[1:4]] == ["skipped"] * 3  # DM-186: db_swap
+    assert [s.status for s in verdict.steps[1:5]] == ["skipped"] * 4  # DM-186: db_swap
     assert not verdict.report.incomplete
-    assert verdict.steps[4].verify == {"started": {}}
+    assert verdict.steps[5].verify == {"started": {}}
 
 
 # --- backup and the entries of the box ------------------------------------------

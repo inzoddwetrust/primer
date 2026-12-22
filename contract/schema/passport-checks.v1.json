@@ -256,6 +256,14 @@
       ],
       "type": "string"
     },
+    "secret_file": {
+      "description": "a new value of a secret file passes the product's check command before any service takes it (build, DM-351)",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
     "self_update": {
       "description": "the machine's release in place is what it says, its state schema is the release's, the switch is read back",
       "enum": [

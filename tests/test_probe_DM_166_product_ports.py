@@ -136,3 +136,19 @@ def test_host_ports_of_a_product_both_ways(tmp_path: Path) -> None:
     assert host_ports(stack, {"blank": BLANK}) == [
         "host.ports: 10000/udp not published"
     ]
+
+
+def test_a_service_with_a_port_and_no_networks_keeps_default(tmp_path: Path) -> None:
+    """A service publishing a port with no ``networks`` key of its own -- the
+    media bridge of meet: it stays on ``default`` and joins ``pridem-open``
+    (the remark of the acceptance of pack 1: the promise to meet is not to
+    live on tier 3 alone)."""
+    root = repo(tmp_path)
+    _ports(root, [{"proto": "udp", "port": 10000}])
+    stack = load_primer_yaml(root / "primer.yaml")
+    compose = ComposeStack(stack, "blank", root, "check", "", root)
+    document = json.loads(json.dumps(_published(BLANK)))
+    document["services"][BRIDGE].pop("networks", None)
+    found = json.loads(override_text(compose, document, proxy=False, references=RAW))
+    assert set(found["services"][BRIDGE]["networks"]) == {"default", OPEN_NETWORK}
+    assert found["networks"]["default"]["internal"] is True, found["networks"]

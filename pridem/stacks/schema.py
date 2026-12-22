@@ -529,6 +529,12 @@ class Stack(Strict):
     app: App | None = None
     frontend: Frontend | None = None
     migrate: Command | None = None
+    restored: Command | None = None
+    """The product's command after a restore of its database (DM-352): run
+    after the swap and ``migrate`` -- the database in its release's schema --
+    and before the product starts, in a throwaway container of the app's
+    image with the app's environment, as ``migrate``. Red -- the product is
+    not started on the database."""
     test: (
         Annotated[StackTest, _object_form("R20.test-form", "{run, target}")] | None
     ) = None
@@ -605,6 +611,14 @@ class SecretFile(Strict):
 
     path: str
     services: list[Ident] | None = None
+    check: Command | None = None
+    """A command of the product that reads the file at ``path`` and says
+    whether its value is good (DM-351): the machine runs it on a **new** value
+    before any service takes it -- a throwaway container of the first
+    service's image (of ``services``; ``app`` without the field), no network,
+    the file read-only at ``path``. Not ``0`` -- the run stops with its output,
+    the running service keeps its file. The check ``secret_file`` of
+    ``policies.checks`` off -- no command."""
 
     @model_validator(mode="after")
     def _form(self) -> Self:

@@ -36,7 +36,7 @@ from pridem.stacks.options import off_keys, switched_on
 from pridem.stacks.passport import Passport
 from pridem.stacks.schema import Asked
 from pridem.steps.base import StepContext, StepFailed
-from pridem.steps.compose import ComposeStack, out
+from pridem.steps.compose import ComposeStack, out, override_file
 
 FILES_DIR = "files"
 MODE = 0o600
@@ -50,6 +50,9 @@ class Wanted:
     service: str
     path: str
     value: str
+    check: str | None = None
+    """The product's check of the file (DM-351) -- on the first service's
+    file alone: one run of it for the key."""
 
 
 def files_dir(compose: ComposeStack) -> Path:
@@ -75,8 +78,49 @@ def wanted(compose: ComposeStack, passport: Passport | None) -> list[Wanted]:
             continue
         services = var.file.services or [compose.app_service or "app"]
         value = given[key].get_secret_value()
-        out_ += [Wanted(key, service, var.file.path, value) for service in services]
+        out_ += [
+            Wanted(
+                key,
+                service,
+                var.file.path,
+                value,
+                var.file.check if index == 0 else None,
+            )
+            for index, service in enumerate(services)
+        ]
     return out_
+
+
+def _overrides_text(root: Path, stack: str, *, running: str | None = None) -> str:
+    """The text of the stack's overrides -- every one, or the running
+    release's of entry ``running`` alone."""
+    overrides = root / "opt" / stack / "compose"
+    if not overrides.is_dir():
+        return ""
+    files = sorted(overrides.glob("*.yml"))
+    if running is not None:
+        files = [override_file(root, stack, running, staged=False)]
+    return "".join(f.read_text(encoding="utf-8") for f in files if f.is_file())
+
+
+def named(compose: ComposeStack, path: Path) -> bool:
+    """Whether an override of the stack -- the running release's or the
+    deploy's -- names ``path``: a file a container holds or will (DM-351: a
+    value not named yet is a new one, its check not passed)."""
+    return str(path) in _overrides_text(compose.root, compose.stack.name)
+
+
+def held(compose: ComposeStack, item: Wanted) -> Path | None:
+    """The file of ``item``'s key and service the running release's override
+    binds -- the one its service holds now -- or ``None``."""
+    directory = files_dir(compose)
+    if not directory.is_dir():
+        return None
+    text = _overrides_text(compose.root, compose.stack.name, running=compose.entry)
+    for path in sorted(directory.glob(f"{item.key}@{item.service}@*")):
+        if str(path) in text:
+            return path
+    return None
 
 
 def matching(compose: ComposeStack, item: Wanted) -> Path | None:
@@ -190,14 +234,5 @@ def unnamed(root: Path, stack: str) -> list[Path]:
     directory = root / "opt" / stack / ENV_DIR / FILES_DIR
     if not directory.is_dir():
         return []
-    overrides = root / "opt" / stack / "compose"
-    named = (
-        "".join(
-            file.read_text(encoding="utf-8")
-            for file in sorted(overrides.glob("*.yml"))
-            if file.is_file()
-        )
-        if overrides.is_dir()
-        else ""
-    )
-    return [file for file in sorted(directory.iterdir()) if str(file) not in named]
+    text = _overrides_text(root, stack)
+    return [file for file in sorted(directory.iterdir()) if str(file) not in text]

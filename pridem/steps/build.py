@@ -49,6 +49,17 @@ image for ``derive`` from the step itself (``app_image``): from ``verify``,
 or from ``check`` when it found every image and nothing to build -- the one
 lookup of ``image_of``, so ``doctor`` knows it too.
 
+A secret file whose value is new -- no override of the stack names its file
+yet -- and whose ``file`` declares a ``check`` (DM-351) is checked before any
+service takes it: ``act`` builds with the override holding each such key's
+file the running release binds (none, on the first install), writes the new
+file, runs the product's command on it in a throwaway container of the first
+service's image -- no network, no capabilities, as the service's user, the
+file read-only at its path -- and only on ``0`` writes the override with the
+new file. Not ``0``: red ``secret-file-check`` with the command's output, the
+override left with the old file, so no ``up`` and no ``finally`` gives a
+service the bad one. The check ``secret_file`` off -- no command.
+
 On a service's entry the override also carries the product's data the service
 takes (form D, ``steps/services.py``): a read-only bind of its copy and the
 variable with its path in the container, on the service's ``app``; it goes in
@@ -56,6 +67,7 @@ place only after the service's ``validate`` of it (``data_copy``).
 """
 
 import os
+import shlex
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -70,6 +82,8 @@ from pridem.stacks.schema import Product, Service
 from pridem.stacks.seams import Pair
 from pridem.steps import secret_files
 from pridem.steps.base import (
+    NO_NETWORK,
+    THROWAWAY,
     CheckResult,
     Mode,
     Step,
@@ -77,6 +91,7 @@ from pridem.steps.base import (
     StepFailed,
     Verified,
     local_code,
+    refuse,
 )
 from pridem.steps.compose import (
     REFUSAL_CODES,
@@ -156,6 +171,7 @@ class Build(Step):
     said = "release {release}"
     order = 7
     modes = ALL_MODES
+    checks: ClassVar[frozenset[str]] = frozenset({"secret_file"})
     codes: ClassVar[dict[str, str]] = {
         **NO_PASSPORT,
         **KEY_CODES,
@@ -168,6 +184,8 @@ class Build(Step):
         "file-owner": "the user {service} runs as is not one its image knows",
         "secret-file": "the secret file {key} of {service} is not as written",
         "two-images": "{count} images of {service} at {commit}",
+        "secret-file-check": "the new value of {key} fails the product's "
+        "check in {service} (exit {exit}): the running service keeps its file",
     }
 
     def __init__(
@@ -263,12 +281,15 @@ class Build(Step):
         also: Sequence[str] = (),
         *,
         fresh: bool = False,
+        held: bool = False,
     ) -> Rendered:
         """The built services, the override and the contexts; ``raw`` -- the
         product's ``config --no-interpolate``, every caller reads it (the build
         arguments are read there, ``refusal``); ``also`` -- findings of the
         caller, refused with those of ``forbidden`` and ``package_places`` in
-        one code."""
+        one code; ``held`` -- a file no override names yet is replaced by the
+        one the running release binds (DM-351: the override to build with
+        while the new file is unchecked)."""
         compose = self.compose
         document = config(ctx, compose)
         documents = self._documents(ctx, document)
@@ -335,6 +356,8 @@ class Build(Step):
             on_disk = secret_files.matching(compose, item)
             if on_disk is None and fresh:
                 on_disk = secret_files.new_path(compose, item)
+            if held and (on_disk is None or not secret_files.named(compose, on_disk)):
+                on_disk = secret_files.held(compose, item)
             chosen[item] = on_disk
         placed = {item: path for item, path in chosen.items() if path is not None}
         for service, more in secret_files.binds(placed).items():
@@ -432,12 +455,14 @@ class Build(Step):
         return secret_files.as_owned(path) == (uid, gid, secret_files.MODE)
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:
-        rendered = self._rendered(
-            ctx, config(ctx, self.compose, interpolate=False), fresh=True
-        )
+        raw = config(ctx, self.compose, interpolate=False)
+        rendered = self._rendered(ctx, raw, fresh=True)
+        unchecked = self._unchecked(ctx, rendered)
         for source, target, places in rendered.contexts.values():
             write_context(source, target, places)
-        write_override(self.compose, rendered.text)
+        # a new file to check: build with the running release's file (DM-351)
+        before = self._rendered(ctx, raw, held=True).text if unchecked else None
+        write_override(self.compose, before or rendered.text)
         out(
             ctx,
             self.compose.argv("build", *build_args(self.compose)),
@@ -449,6 +474,61 @@ class Build(Step):
                 raise RuntimeError("act names every secret file (fresh)")
             uid, gid = self._owner(ctx, rendered, item)
             secret_files.write(self.compose, path, item.value, uid, gid)
+        for item, path in unchecked:
+            self._check_file(ctx, rendered, item, path)
+        if before is not None:  # every new file passed: the override takes it
+            write_override(self.compose, rendered.text)
+
+    def _unchecked(
+        self, ctx: StepContext, rendered: Rendered
+    ) -> list[tuple[secret_files.Wanted, Path]]:
+        """The files ``act`` checks (DM-351): a ``check`` declared, a value no
+        override names yet -- a new one -- and the check ``secret_file`` on."""
+        if "secret_file" in ctx.off:
+            return []
+        return [
+            (item, path)
+            for item, path in rendered.files.items()
+            if item.check is not None
+            and path is not None
+            and not secret_files.named(self.compose, path)
+        ]
+
+    def _check_file(
+        self,
+        ctx: StepContext,
+        rendered: Rendered,
+        item: secret_files.Wanted,
+        path: Path,
+    ) -> None:
+        """The product's ``check`` of the new file at ``path``: a throwaway
+        container of the service's image, no network, no capabilities, as the
+        service's user, the file read-only where the service reads it."""
+        if item.check is None:
+            raise RuntimeError("_unchecked gives a file with its check alone")
+        image = self._image(ctx, rendered, item.service)
+        uid, gid = self._owner(ctx, rendered, item)
+        mount = f"type=bind,source={path},target={item.path},readonly"
+        code, lines = out(
+            ctx,
+            ["docker", "run", "--rm", *NO_NETWORK, *THROWAWAY,
+             "--user", f"{uid}:{gid}", "--mount", mount,
+             "--", image, *shlex.split(item.check)],
+            expect=tuple(range(256)),
+            timeout=ctx.limits.command,
+        )  # fmt: skip
+        if code != 0:  # off, the command was never run (_unchecked)
+            refuse(
+                ctx,
+                "secret_file",
+                "secret-file-check",
+                {
+                    "key": item.key,
+                    "service": item.service,
+                    "exit": code,
+                    "output": list[Json](lines[-20:]),
+                },
+            )
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         # the same fact as check: the build arguments read where they show

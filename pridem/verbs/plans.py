@@ -101,6 +101,7 @@ from pridem.steps.data import (
     DbRestore,
     DbSwap,
     DumpBeforeMigrate,
+    Restored,
     Seeds,
     VolumeRestore,
     manifest_of_dump,
@@ -707,6 +708,7 @@ def deploy_plan(
             ]
             made.append(StackSteps(entry, steps))
             steps = restoring(product, entry, release, ref, commit)
+            restores = any(isinstance(step, DbSwap) for step in steps)  # a database
             if stage.migrate is not None and stage.app is not None:
                 migrate = Migrate(
                     product,
@@ -722,6 +724,18 @@ def deploy_plan(
                     dump_before(migrate),
                     migrate,
                 ]
+            if restores and stage.restored is not None and stage.app is not None:
+                # the product's command after the restore, past migrate and
+                # before anything starts the product (DM-352): a stack of its
+                # own, the ladder's orders kept
+                staged = ComposeStack(
+                    product, entry, release, ref, commit, root, staged=True
+                )
+                after += [
+                    StackSteps(entry, steps),
+                    StackSteps(entry, [Restored(staged, order=1)]),
+                ]
+                steps = []
             if index == 0:
                 steps.append(Egress(product, fetched=fetched, root=root))
             steps.append(
