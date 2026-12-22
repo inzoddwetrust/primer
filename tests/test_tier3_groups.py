@@ -123,13 +123,13 @@ def test_the_table_is_whole_and_its_selftest_catches_each_defect() -> None:
     alone; named by equality as before.
 
     Changed by the package 21.12: seventeen groups -- r, s cut out of e and t,
-    u out of g, each with its install; named by equality as before."""
+    u out of g, each with its install; named by equality as before.
+
+    Changed by DM-367 (the owner's word of 22.12): eight groups -- fewer runners
+    a run; e, f, g, n, p, r, s, t, u gone, their tests in the eight kept; named
+    by equality as before."""
     assert groups.check() == 0
     assert groups.selftest() == 0
     assert len(groups.DEFECTS) == 12
-    assert (
-        set(groups.matrix())
-        == {g for _, g in groups.GROUPS}
-        == set("abcdefghijnpqrstu")
-    )
-    assert groups.NEEDS_BOX == set("cefghijnpqrstu")
+    assert set(groups.matrix()) == {g for _, g in groups.GROUPS} == set("abcdhijq")
+    assert groups.NEEDS_BOX == set("chijq")

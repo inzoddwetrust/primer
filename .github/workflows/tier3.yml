@@ -35,9 +35,9 @@ name: tier3
 # that needs the blank installed gets it from a fixture. A red group does not
 # stop the others (fail-fast: false): one red hides no state of another. Tier
 # 3 is green when every group is. A run lasts as long as its longest group.
-# Seventeen groups (package 21.12; thirteen since DM-233): e and g, the worst
-# of three runs 15.9 and 18.1 minutes, cut so the longest takes 10 minutes at
-# most -- the jobs at once are the account's 20, shared with CI and the
+# Eight groups (DM-367; seventeen before it), the longest up to 16 minutes: a
+# group is a runner, and fewer runners meet less often one whose port 443 is
+# taken -- the jobs at once are the account's 20, shared with CI and the
 # Panel's.
 
 # A push runs the groups its files touch (DM-125): the job plan maps the files
@@ -70,10 +70,11 @@ on:
 permissions:
   contents: read
 
-# One run of tier 3 at a time, of any event (DM-233): two runs at once are 26
-# jobs, over the account's 20. No run in progress is ever cancelled -- a full
-# run is what the gate of a release waits for; one run waits, and a newer run
-# takes its place (of a train of pushes the last one runs).
+# One run of tier 3 at a time, of any event (DM-233): two runs at once are 16
+# boxes of the account's 20 jobs, shared with CI and the Panel's. No run in
+# progress is ever cancelled -- a full run is what the gate of a release waits
+# for; one run waits, and a newer run takes its place (of a train of pushes the
+# last one runs).
 concurrency:
   group: tier3
 
@@ -549,7 +550,7 @@ jobs:
     needs: [plan, box]
     if: >-
       github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-      && needs.plan.outputs.groups == '["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "n", "p", "q", "r", "s", "t", "u"]'
+      && needs.plan.outputs.groups == '["a", "b", "c", "d", "h", "i", "j", "q"]'
     runs-on: ubuntu-24.04
     defaults: {run: {working-directory: "${{ github.workspace }}"}}
     steps:

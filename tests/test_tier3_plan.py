@@ -135,13 +135,18 @@ def test_a_full_run_of_the_new_groups_is_a_release() -> None:
     these, and is one.
 
     Changed by the package 21.12: seventeen -- r, s cut out of e and t, u out
-    of g; a run of the thirteen of before lacks them, and is none."""
-    assert ALL == list("abcdefghijnpqrstu")
+    of g; a run of the thirteen of before lacks them, and is none.
+
+    Changed by DM-367: eight, the letters of eight groups of before -- a run
+    without any one of them is not a release; a run of the thirteen or of the
+    seventeen of before held every one of these letters, and is one, as it was
+    at DM-233. No commit has both: a run is of its commit's own groups."""
+    assert ALL == list("abcdhijq")
     full = _run(1, 10)
     assert groups.full_run([full], {1: _jobs(*ALL)})[0] is True
     assert groups.full_run([full], {1: _jobs(*"abcdefghij")})[0] is False
     before = _jobs(*"abcdefghijnpq")
-    assert groups.full_run([full], {1: before})[0] is False  # r, s, t, u did not run
+    assert groups.full_run([full], {1: before})[0] is True  # it holds all eight
     for missing in ALL:
         some = [group for group in ALL if group != missing]
         assert groups.full_run([full], {1: _jobs(*some)})[0] is False, missing
@@ -170,7 +175,13 @@ def test_the_pairs_that_stand_on_each_other_stay_in_one_group_in_order() -> None
     ``tier3/groups.py`` (``CHAINS``, ``LAST``, ``FIRST``), which its check
     reads -- not a list of this test's own. What N4 named is in them, held
     here by name; the order is the files', which a group runs in -- not the
-    order of the rows of ``GROUPS``."""
+    order of the rows of ``GROUPS``.
+
+    Changed by DM-367 (the dispatcher's word, 22.12): eight groups have eight
+    last tests at most, and ``LAST`` had eleven. It keeps the five whose box no
+    other test may stand on, named here by equality. The budget of the build
+    cache and the apt timers leave a working box: they are last of their chain,
+    not of b and d."""
     order = _order()
     group = dict(groups.GROUPS)
     chained = {(one, two) for chain in groups.CHAINS for one, two in pairs(chain)}
@@ -187,13 +198,18 @@ def test_the_pairs_that_stand_on_each_other_stay_in_one_group_in_order() -> None
         and chain[-1] == "test_tier3_destroy_all_wipes_the_persistent_volume"
         for chain in groups.CHAINS
     )
-    for last in (
-        "test_tier3_destroy_all_wipes_the_persistent_volume",
+    assert set(groups.LAST) == {
         "test_probe_DM_24_sigkill_leaves_the_lock_to_the_grandchild",
+        "test_probe_DM_141_no_verdict_lost_on_the_runner",
+        "test_tier3_destroy_all_wipes_the_persistent_volume",
+        "test_probe_DM_185_renew_leaves_a_ca_certificate",
+        "test_probe_DM_242_reconnect_after_destroy_all",
+    }
+    for last in (
         "test_tier3_gc_trims_the_build_cache_to_the_budget",
         "test_tier3_doctor_is_empty_with_the_apt_timers_on",
     ):
-        assert last in groups.LAST
+        assert last in {chain[-1] for chain in groups.CHAINS}
     # the tables hold on the real cut, read here apart from the check itself
     for chain in groups.CHAINS:
         assert len({group[test] for test in chain}) == 1, chain
@@ -275,8 +291,9 @@ def test_every_part_of_an_installed_group_installs_its_box() -> None:
     first test (``FIRST``), and a has none. Changed by DM-163: p too. Changed
     by DM-233: thirteen groups -- every one but a, b, d installs by its fixture.
     Changed by the package 21.12: r, s cut out of e and t, u out of g install
-    by their fixture too."""
-    assert set("cefghijnpqrstu") == groups.NEEDS_BOX
+    by their fixture too. Changed by DM-367: eight groups -- c, h, i, j, q
+    install by their fixture; a, b, d as before."""
+    assert set("chijq") == groups.NEEDS_BOX
     assert {"a", "b", "d"}.isdisjoint(groups.NEEDS_BOX)
     group = dict(groups.GROUPS)
     assert {group[first] for first in groups.FIRST} == {"b", "d"}
@@ -314,12 +331,13 @@ def _ran(
 def test_the_night_runs_only_when_the_head_moved() -> None:
     """DM-233: the nightly run asks whether its commit ran in full already --
     an ended run of ``FULL_EVENTS`` with every group, green or red, not the
-    night's own run. Then it runs no group. Twins: a run still going, a run
+    night's own run (its red group is d since DM-367: e is gone). Then it runs
+    no group. Twins: a run still going, a run
     of some groups, a pull request's, the night's own -- each is none, and
     the night runs. The pair: a full push of the commit is one."""
     full = _jobs(*ALL)
     assert groups.ran_full([_ran(1)], {1: full}, this_run=9) is True
-    red = _jobs(*ALL, red="e")
+    red = _jobs(*ALL, red="d")
     assert groups.ran_full([_ran(1, "schedule")], {1: red}, this_run=9) is True
     assert groups.ran_full([_ran(1, "workflow_dispatch")], {1: full}, this_run=9)
     nights_own = [_ran(9, "schedule", status="in_progress")]

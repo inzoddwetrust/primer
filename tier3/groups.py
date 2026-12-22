@@ -13,10 +13,11 @@ and the groups of the table are exactly the ``matrix.group`` of the job in
 ``tier3.yml``; ``--selftest`` plants each defect it must catch. A test without
 a group is not skipped quietly: tier 3 refuses to collect it (``select``).
 
-The groups are cut by what a group costs (DM-208): the preparation of its job
-and the install of its box -- about three and a half minutes before its first
-test -- and the durations of its tests, the worst of three full runs each; the
-sum of the worst of every group is under ten minutes. What a cut must keep is
+The groups are eight (DM-367, the owner's word of 22.12): each is a runner of
+its own, and fewer runners meet less often one whose port 443 is taken. They
+are cut by what a group costs (DM-208): the preparation of its job, the install
+of its box and its tests -- the longest group up to 16 minutes. No check holds
+that number: it is read from the run. What a cut must keep is
 in three tables the same check reads (``stands``): ``FIRST`` and ``LAST`` --
 the tests that open and close their group -- and ``CHAINS`` -- the tests that
 stand on each other, together and one after another. A test moved to another
@@ -85,23 +86,36 @@ GROUPS: tuple[tuple[str, str], ...] = (
     # it leaves the box half installed
     ("test_probe_DM_24_sigkill_leaves_the_lock_to_the_grandchild", "a"),
     # b -- the whole install and tests on the box it leaves: the proxy of DM-64,
-    # both slots from one package (DM-233: back from l), reinstall, and last a
-    # budget of the build cache the box is over (FIX DM-126)
+    # the build mode of packages with the build mode of the blank, the brand by a
+    # branch (DM-237), both slots from one package, reinstall, a budget of the
+    # build cache the box is over (FIX DM-126); then the machine updates itself
+    # from the Panel (DM-163) -- it registers the box, so not in one group with
+    # c, j or the two of DM-144, and no test runs after it: the machine is
+    # another version
     ("test_tier3_the_whole_install_of_the_blank", "b"),
     ("test_tier3_the_new_health_of_the_blank_and_its_service", "b"),
     ("test_probe_DM_64_product_reaches_only_its_egress_hosts", "b"),
+    ("test_tier3_build_mode_of_the_blank", "b"),
+    ("test_probe_DM_237_brand_by_branch_and_update_brand_alone", "b"),
     ("test_tier3_both_slots_from_one_brand_package_by_subpath", "b"),
     ("test_probe_DM_237_fix_one_brand_by_branch_on_two_slots_switches_once", "b"),
     ("test_tier3_reinstall_keeps_the_persistent_volume", "b"),
     ("test_tier3_gc_trims_the_build_cache_to_the_budget", "b"),
+    ("test_probe_DM_163_self_update_from_the_panel", "b"),
     # c, and every group after d -- an install of their own each, by a fixture
-    # (NEEDS_BOX). c: a service of the edition (DM-233: back from n), languages,
-    # a stop for migrate and what stands on the head it
+    # (NEEDS_BOX). c: runtime packages, a service of the edition, languages,
+    # options, derive with no network, a point, the state of the box with its
+    # lock held (DM-136); then a stop for migrate and what stands on the head it
     # leaves the database at -- a dump, its restore half-way, a reset -- then the
     # box registers in a Panel on the loopback, its agent, the Panel away and back
     # (DM-139, DM-141)
+    ("test_probe_DM_58_skin_version_switch_needs_no_rebuild", "c"),
     ("test_tier3_a_service_of_the_edition_goes_up_before_the_product", "c"),
     ("test_tier3_two_instances_with_their_own_languages", "c"),
+    ("test_tier3_an_option_off_is_the_literal_and_on_the_value", "c"),
+    ("test_tier3_product_derive_reaches_nothing", "c"),
+    ("test_tier3_only_the_declared_consumer_reaches_a_point", "c"),
+    ("test_tier3_state_of_the_box_with_its_lock_held", "c"),
     ("test_tier3_services_stopped_for_migrate_come_back", "c"),
     ("test_tier3_a_dump_of_the_blank_restores_what_was_in_it", "c"),
     ("test_tier3_a_restore_that_fails_half_way_leaves_the_database_as_it_was", "c"),
@@ -114,71 +128,37 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("test_probe_DM_141_no_verdict_lost_on_the_runner", "c"),
     # d -- a clean box: a first install stopped by stop-run (DM-309) and its
     # destroy (DM-126), the blank with its service (DM-59), every journal of the
-    # group (DM-137), and last the apt timers on (DM-105)
+    # group so far (DM-137), the apt timers on, stopped again by the test
+    # (DM-105)
     ("test_tier3_a_run_stopped_by_stop_run_runs_its_finally", "d"),
     ("test_tier3_destroy_after_an_interrupted_install", "d"),
     ("test_probe_DM_59_product_gets_the_seams_of_its_service_after_health", "d"),
     ("test_tier3_every_journal_has_its_seq_and_its_end", "d"),
     ("test_tier3_doctor_is_empty_with_the_apt_timers_on", "d"),
-    # e -- the build mode of packages with the build mode of the blank (DM-233:
-    # back from m); r -- a command of the Panel's queue and a busy box that
-    # names it (DM-138), then the blank with ports of its own and the server's
-    # IP (DM-166, DM-348); s -- a stream through a path of a route (DM-147), a
-    # body over the route's limit through a path (DM-267), a route that opens
-    # its paths alone (DM-271): e cut in three (package 21.12, the worst of
-    # three runs -- e 15.9 min)
-    ("test_tier3_build_mode_of_the_blank", "e"),
-    (
-        "test_tier3_optional_build_slot_without_a_package_serves_the_repository_s_front",
-        "e",
-    ),
-    ("test_tier3_a_command_runs_and_a_busy_box_names_it", "r"),
-    # meet's pack 2: a secret file's check, the command after a restore
-    ("test_probe_DM_351_a_broken_file_leaves_the_app_as_it_was", "r"),
-    ("test_probe_DM_352_db_restore_runs_the_product_s_command", "r"),
-    ("test_probe_DM_166_udp_to_a_published_port_of_the_box_answers", "r"),
-    ("test_tier3_a_skin_built_into_a_frontend_built_from_the_root", "e"),
-    # meet's pack 3: the clock of the runner said as it is; the provider's half
-    ("test_probe_DM_353_the_clock_of_the_runner_is_said_as_it_is", "e"),
-    ("test_probe_DM_296_the_provider_answers_its_consumer_s_key_alone", "e"),
-    ("test_probe_DM_147_sse_arrives_in_parts_through_the_path", "s"),
-    ("test_probe_DM_267_a_body_over_the_route_s_limit_streams_through_the_path", "s"),
-    ("test_probe_DM_271_only_the_paths_of_the_route_reach_the_app", "s"),
-    # f -- options, derive with no network (DM-233: back from o), a point; last
-    # the state of the box with its lock held (DM-136)
-    ("test_tier3_an_option_off_is_the_literal_and_on_the_value", "f"),
-    ("test_tier3_product_derive_reaches_nothing", "f"),
-    ("test_tier3_only_the_declared_consumer_reaches_a_point", "f"),
-    ("test_tier3_state_of_the_box_with_its_lock_held", "f"),
-    # g -- runtime packages, a job on every deploy (DM-233: back from k); t --
-    # the project's verbs, logs and a session, an update with nothing changed,
-    # a route into the dependency; u -- the passport the commit does not fit, a
-    # test box on a tag, last a command plan that prints no secret of the box
-    # (DM-183): g cut in three (package 21.12, the worst of three runs -- g
-    # 15.8 min)
-    ("test_probe_DM_58_skin_version_switch_needs_no_rebuild", "g"),
-    # DM-237: the brand by a branch, update brand alone, the instance named
-    ("test_probe_DM_237_brand_by_branch_and_update_brand_alone", "g"),
-    ("test_tier3_a_job_runs_before_its_dependent_on_every_deploy", "g"),
-    # meet's pack 3: the client's half, under its option, through the proxy
-    ("test_probe_DM_296_the_client_reaches_the_provider_under_its_option", "g"),
-    ("test_tier3_a_project_verb_runs_in_its_service", "t"),
-    ("test_tier3_logs_restart_stop_start_and_a_read_only_session", "t"),
-    # DM-264: a domain of the product routed into its dependency
-    ("test_probe_DM_264_a_route_of_the_product_into_its_dependency", "t"),
-    # DM-325: a commit the passport does not fit -- refused before any stop
+    # d, on the box these leave: a skin in a frontend built from the root, the
+    # agent's checks with their planted defects and the Panel away in the middle
+    # of a run (DM-144; not in q: a backup q leaves waiting is given to their
+    # Panel, which has no place for it), a package out of step (DM-291)
+    ("test_tier3_a_skin_built_into_a_frontend_built_from_the_root", "d"),
+    ("test_probe_DM_144_a_planted_defect_reddens_the_agent_s_checks", "d"),
+    ("test_probe_DM_144_the_panel_away_in_the_middle_of_a_run", "d"),
+    ("test_probe_DM_291_a_package_out_of_step_warns_and_the_run_is_green", "d"),
+    # meet's pack 3: the clock of the runner said as it is; the provider's half;
+    # the client's half, under its option, through the proxy
+    ("test_probe_DM_353_the_clock_of_the_runner_is_said_as_it_is", "d"),
+    ("test_probe_DM_296_the_provider_answers_its_consumer_s_key_alone", "d"),
+    ("test_probe_DM_296_the_client_reaches_the_provider_under_its_option", "d"),
+    # h -- a job on every deploy, the passport the commit does not fit (DM-325:
+    # refused before any stop), a test box on a tag and back to the branch
+    # (DM-248), a failed job on the repeat (DM-126), seeds, a verb on a job and a
+    # seam, gc of dangling images (DM-207), a privileged service behind a profile
+    # (DM-182), then destroy and destroy --all
+    ("test_tier3_a_job_runs_before_its_dependent_on_every_deploy", "h"),
     (
         "test_probe_DM_325_update_refused_by_product_fit_keeps_the_release_answering",
-        "u",
+        "h",
     ),
-    # DM-250: an update with nothing changed stops nothing
-    ("test_probe_DM_250_an_update_with_nothing_changed_stops_nothing", "t"),
-    # DM-248: a test box on a tag, back to the branch after it
-    ("test_probe_DM_248_a_test_box_stands_on_a_tag", "u"),
-    ("test_tier3_a_command_plan_prints_no_secret_of_the_box", "u"),
-    # h -- a failed job on the repeat (DM-126, DM-233: back from n), seeds, a verb
-    # on a job and a seam, gc of dangling images (DM-207), a privileged service
-    # behind a profile (DM-182), then destroy and destroy --all
+    ("test_probe_DM_248_a_test_box_stands_on_a_tag", "h"),
     ("test_tier3_a_failed_job_runs_on_the_repeat", "h"),  # DM-126
     ("test_tier3_seed_resets_run_the_products_commands", "h"),  # DM-133
     ("test_tier3_a_verb_on_a_job_of_another_entry_and_a_seam_from_asked", "h"),
@@ -186,19 +166,38 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("test_tier3_a_privileged_service_behind_a_profile_never_comes_up", "h"),
     ("test_tier3_destroy_takes_the_blank_off_the_box", "h"),
     ("test_tier3_destroy_all_wipes_the_persistent_volume", "h"),
-    # i -- the types (DM-63, DM-233: back from l), alembic, a point of the
-    # product, then what nginx serves (DM-185)
+    # i -- the types (DM-63), alembic, a point of the product, a command of the
+    # Panel's queue and a busy box that names it (DM-138), a stream through a path
+    # of a route (DM-147), a body over the route's limit through a path (DM-267),
+    # a route that opens its paths alone (DM-271), then what nginx serves (DM-185)
     ("test_tier3_types_are_made_by_the_products_commands", "i"),  # DM-63
     ("test_tier3_alembic_runs_with_the_apps_environment", "i"),  # DM-124
     ("test_tier3_a_service_takes_a_point_of_the_product", "i"),  # DM-23
+    ("test_tier3_a_command_runs_and_a_busy_box_names_it", "i"),
+    ("test_probe_DM_147_sse_arrives_in_parts_through_the_path", "i"),
+    ("test_probe_DM_267_a_body_over_the_route_s_limit_streams_through_the_path", "i"),
+    ("test_probe_DM_271_only_the_paths_of_the_route_reach_the_app", "i"),
     ("test_probe_DM_185_served_is_the_file_after_renew", "i"),
     ("test_probe_DM_185_served_is_the_file_after_provided_changes", "i"),
     ("test_probe_DM_185_a_bad_provided_pair_leaves_the_working_one", "i"),
     ("test_probe_DM_185_renew_leaves_a_ca_certificate", "i"),
-    # j -- a secret file, the data of a service, an entry named frontend, and
-    # after it -- no deploy follows that entry -- first contact (DM-143)
+    # j -- a secret file, the data of a service, the project's verbs, logs and a
+    # session, an update with nothing changed (DM-250), a domain of the product
+    # routed into its dependency (DM-264), a command plan that prints no secret
+    # of the box (DM-183), a build slot without a package, an entry named
+    # frontend, and after it -- no deploy follows that entry -- first contact
+    # (DM-143)
     ("test_tier3_a_secret_file_in_the_live_container", "j"),  # DM-145
     ("test_tier3_every_listed_service_reads_the_data", "j"),  # DM-100
+    ("test_tier3_a_project_verb_runs_in_its_service", "j"),
+    ("test_tier3_logs_restart_stop_start_and_a_read_only_session", "j"),
+    ("test_probe_DM_250_an_update_with_nothing_changed_stops_nothing", "j"),
+    ("test_probe_DM_264_a_route_of_the_product_into_its_dependency", "j"),
+    ("test_tier3_a_command_plan_prints_no_secret_of_the_box", "j"),
+    (
+        "test_tier3_optional_build_slot_without_a_package_serves_the_repository_s_front",
+        "j",
+    ),
     ("test_tier3_an_entry_named_frontend_is_the_product_s_own", "j"),  # DM-102
     ("test_probe_DM_143_no_token_installs_the_machine_and_says_why", "j"),
     ("test_probe_DM_143_one_command_installs_registers_and_runs_the_agent", "j"),
@@ -206,18 +205,8 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("test_probe_DM_241_one_command_and_the_panel_s_passport", "j"),
     ("test_probe_DM_143_a_used_token_is_refused", "j"),
     ("test_probe_DM_242_reconnect_after_destroy_all", "j"),
-    # n -- the agent's checks with their planted defects, the Panel away in the
-    # middle of a run (DM-144): after every last test in the files, a group of
-    # its own (DM-233) -- the box it registers is no box for DM-163
-    ("test_probe_DM_144_a_planted_defect_reddens_the_agent_s_checks", "n"),
-    ("test_probe_DM_144_the_panel_away_in_the_middle_of_a_run", "n"),
-    ("test_probe_DM_291_a_package_out_of_step_warns_and_the_run_is_green", "n"),
-    # the machine updates itself from the Panel (DM-163): a release made in the
-    # run, the agent a service -- a group of its own
-    ("test_probe_DM_163_self_update_from_the_panel", "p"),
-    # install --restore: a dump of the old schema, migrate, the data (DM-87 A);
-    # alone (DM-233): the box it leaves is restored from a dump, and its file
-    # (test_tier3_restore.py) prepares a box of its own
+    # q -- install --restore: a dump of the old schema, migrate, the data (DM-87
+    # A); its file (test_tier3_restore.py) runs before the others of the group
     ("test_probe_DM_87_an_old_schema_restores_and_migrates", "q"),
     # the move: data and files through backup and install --restore (DM-87 C)
     ("test_probe_DM_87_a_move_keeps_data_and_files", "q"),
@@ -225,11 +214,15 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("test_probe_DM_228_a_move_through_the_panel", "q"),
     # a server without the machine: its dumps sealed, restored (DM-228 B4)
     ("test_probe_DM_228_a_backup_of_a_server_without_the_machine", "q"),
+    # q, on the box restored: a secret file's check, the command after a restore
+    # (meet's pack 2), the blank with ports of its own and the server's IP
+    # (DM-166, DM-348)
+    ("test_probe_DM_351_a_broken_file_leaves_the_app_as_it_was", "q"),
+    ("test_probe_DM_352_db_restore_runs_the_product_s_command", "q"),
+    ("test_probe_DM_166_udp_to_a_published_port_of_the_box_answers", "q"),
 )
 
-NEEDS_BOX = frozenset(
-    {"c", "e", "f", "g", "h", "i", "j", "n", "p", "q", "r", "s", "t", "u"}
-)
+NEEDS_BOX = frozenset({"c", "h", "i", "j", "q"})
 """Groups whose tests need the blank installed by a fixture first."""
 
 FIRST: tuple[str, ...] = (
@@ -242,22 +235,18 @@ and its group has no install of a fixture."""
 LAST: tuple[str, ...] = (
     # it leaves the box half installed
     "test_probe_DM_24_sigkill_leaves_the_lock_to_the_grandchild",
-    "test_tier3_gc_trims_the_build_cache_to_the_budget",
+    # the database at a head the blank at its pin does not know
     "test_probe_DM_141_no_verdict_lost_on_the_runner",
-    # apt may hold dpkg after it
-    "test_tier3_doctor_is_empty_with_the_apt_timers_on",
-    "test_probe_DM_271_only_the_paths_of_the_route_reach_the_app",
-    "test_probe_DM_291_a_package_out_of_step_warns_and_the_run_is_green",
-    "test_tier3_state_of_the_box_with_its_lock_held",
-    "test_tier3_a_command_plan_prints_no_secret_of_the_box",
     "test_tier3_destroy_all_wipes_the_persistent_volume",
+    # a CA's certificate, and a passport's copy that says letsencrypt
     "test_probe_DM_185_renew_leaves_a_ca_certificate",
     # it leaves the box destroyed and connected anew (DM-242; after the used
     # token of DM-143, which leaves the machine installed anew)
     "test_probe_DM_242_reconnect_after_destroy_all",
 )
 """The tests that are the last of their group: no test of the group runs on
-the box they leave."""
+the box they leave. Since DM-367 only those whose box no other test may stand
+on: a test that leaves a working box is followed by others."""
 
 CHAINS: tuple[tuple[str, ...], ...] = (
     ("test_tier3_the_whole_install_of_the_blank",
@@ -303,7 +292,7 @@ CHAINS: tuple[tuple[str, ...], ...] = (
      "test_probe_DM_241_one_command_and_the_panel_s_passport",
      "test_probe_DM_143_a_used_token_is_refused",
      "test_probe_DM_242_reconnect_after_destroy_all"),
-    # each leaves the box on a copy of the blank: the group ends with both
+    # each leaves the box on a copy of the blank
     ("test_probe_DM_147_sse_arrives_in_parts_through_the_path",
      "test_probe_DM_267_a_body_over_the_route_s_limit_streams_through_the_path",
      "test_probe_DM_271_only_the_paths_of_the_route_reach_the_app"),
@@ -365,25 +354,7 @@ def test_functions(directory: Path = HERE) -> list[str]:
     return out
 
 
-ALL = (
-    "a",
-    "b",
-    "c",
-    "d",
-    "e",
-    "f",
-    "g",
-    "h",
-    "i",
-    "j",
-    "n",
-    "p",
-    "q",
-    "r",
-    "s",
-    "t",
-    "u",
-)
+ALL = ("a", "b", "c", "d", "h", "i", "j", "q")
 """Every group: the jobs of a full run of tier 3."""
 
 FULL_EVENTS = ("push", "workflow_dispatch", "schedule")
