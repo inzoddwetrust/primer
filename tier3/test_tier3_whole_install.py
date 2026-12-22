@@ -8230,16 +8230,23 @@ def test_probe_DM_353_the_clock_of_the_runner_is_said_as_it_is(
     ``yes``: no warning and ``clock_synced`` true; anything else: the warning
     ``preflight:clock-not-synced`` with why, the run green all the same. The
     pair: ``time_sync`` off -- no ``clock_synced`` in the fact, the warning
-    ``check-off`` alone."""
+    ``check-off`` alone.
+
+    Changed by FIX DM-353 (the Master's word, 22.12): ``preflight`` runs
+    before ``fetch_passport`` and goes by the box's copy -- the passport of the
+    run before (``run_passport``). The run that brings ``time_sync: off`` still
+    asks the clock; the next run on the same passport does not: the pair is
+    read on that one. Tier 1: ``test_time_sync_off_in_a_new_passport_holds_
+    from_the_next_run``."""
     assert (OPT / "current").is_symlink(), "the group's box is installed"
     said = _run(
         ["timedatectl", "show", "-p", "NTPSynchronized", "--value"],
         expect=tuple(range(256)),
     )
     on, printed = _install(_passport(tmp_path, version=430), "update")
-    off, off_printed = _install(
-        _passport(tmp_path, version=431, checks={"time_sync": "off"}), "update"
-    )
+    switched = _passport(tmp_path, version=431, checks={"time_sync": "off"})
+    brings, brings_printed = _install(switched, "update")
+    off, off_printed = _install(switched, "update")  # the copy is it now
 
     def seen(verdict: Verdict) -> dict[str, object]:
         [preflight] = [s for s in verdict.steps if s.name == "preflight"]
@@ -8254,8 +8261,10 @@ def test_probe_DM_353_the_clock_of_the_runner_is_said_as_it_is(
         }
 
     print("DM-353 measure:", json.dumps({"timedatectl": said, "on": seen(on),
+                                         "brings off": seen(brings),
                                          "off": seen(off)}))  # fmt: skip
     assert on.result == "green", printed
+    assert brings.result == "green", brings_printed
     assert off.result == "green", off_printed
     synced = said[-1:] == ["yes"]
     found = seen(on)
@@ -8263,6 +8272,9 @@ def test_probe_DM_353_the_clock_of_the_runner_is_said_as_it_is(
     assert isinstance(fact, dict) and fact["clock_synced"] is synced, found
     codes = [w["code"] for w in found["warnings"]]  # type: ignore[attr-defined]
     assert codes == ([] if synced else ["preflight:clock-not-synced"]), found
+    found = seen(brings)  # by the copy of the run before: time_sync on
+    fact = found["fact"]
+    assert isinstance(fact, dict) and fact["clock_synced"] is synced, found
     found = seen(off)
     fact = found["fact"]
     assert isinstance(fact, dict) and "clock_synced" not in fact, found
