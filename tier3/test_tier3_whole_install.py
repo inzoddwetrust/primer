@@ -8037,6 +8037,11 @@ def _networks_of(service: str) -> list[str]:
 GOOD_KEY = "AGE-SECRET-KEY-PRIDEM-TIER3-351"  # noqa: S105 -- a planted value
 """A value the product's check takes (DM-351): it starts with ``AGE-``."""
 
+BAD_KEY = "not-an-age-key-value-dm351"  # noqa: S105 -- a planted value
+"""A value the passport takes (rule 12: 16 characters and more) and the
+product's check refuses: no ``AGE-`` (FIX DM-351 -- the 9 characters of the
+first value were refused by rule 12, before any step)."""
+
 KEY_CHECK = (
     "python -c 'import sys; "
     f'sys.exit(0 if open("{SECRET_FILE_PATH}").read().startswith("AGE-") else 3)\''
@@ -8051,7 +8056,11 @@ def test_probe_DM_351_a_broken_file_leaves_the_app_as_it_was(
     of ``app`` with a ``check``. A good value installs green; then a value the
     check refuses -- red ``build:secret-file-check`` with the exit ``3``, and
     ``app`` is the same container, reading the good value. Measured into the
-    log first: the containers, the file each sees, the reason."""
+    log first: the containers, the file each sees, the reason.
+
+    Changed by FIX DM-351 (the Master's word, 22.12): the bad value is one
+    rule 12 of the passport takes, and the verdict has the step ``build`` --
+    a passport refused before any step is not the check of the file."""
     import hashlib
 
     assert (OPT / "current").is_symlink(), "the group's box is installed"
@@ -8078,7 +8087,7 @@ def test_probe_DM_351_a_broken_file_leaves_the_app_as_it_was(
     good = _passport(tmp_path, version=401, asked={STACK: {"AGE_KEY": GOOD_KEY}})
     verdict, printed = _install(good, "update")
     before = seen()
-    bad = _passport(tmp_path, version=402, asked={STACK: {"AGE_KEY": "not a key"}})
+    bad = _passport(tmp_path, version=402, asked={STACK: {"AGE_KEY": BAD_KEY}})
     red, red_printed = _install(bad, "update")
     after = seen()
     failed = [s for s in red.steps if s.status == "failed"]
@@ -8098,6 +8107,7 @@ def test_probe_DM_351_a_broken_file_leaves_the_app_as_it_was(
     )
     assert verdict.result == "green", printed
     assert red.result == "red", red_printed
+    assert "build" in [s.name for s in red.steps], red_printed
     [build] = failed
     assert build.reason is not None
     assert build.reason.code == "build:secret-file-check", build.reason
@@ -8107,7 +8117,7 @@ def test_probe_DM_351_a_broken_file_leaves_the_app_as_it_was(
     wanted = hashlib.sha256(GOOD_KEY.encode()).hexdigest()
     sha = after["sha256"]
     assert isinstance(sha, list) and sha[0].split()[0] == wanted, after
-    assert "not a key" not in red.model_dump_json()
+    assert BAD_KEY not in red.model_dump_json()
 
 
 def test_probe_DM_352_db_restore_runs_the_product_s_command(
