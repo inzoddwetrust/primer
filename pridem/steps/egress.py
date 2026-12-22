@@ -1,8 +1,10 @@
 """``egress``: the machine's proxy for a product's ``egress`` (protocol 4.1,
 4.2; DM-64).
 
-No container of a product has a route out of the box: the networks of its
-stacks are internal (the override, ``steps/compose.py``), and so are
+No container of a product has a route out of the box but a service
+publishing a port of ``host.ports`` (DM-166: on ``pridem-open`` too): the
+networks of its stacks are internal (the override, ``steps/compose.py``), and
+so are
 ``pridem`` and ``pridem-egress`` (``ensure_network``). A product that declares
 ``egress`` reaches exactly those hosts through this proxy: squid, from the
 image ``SQUID_IMAGE`` pinned by digest, in the compose project

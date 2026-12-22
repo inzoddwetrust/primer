@@ -1,11 +1,13 @@
 """The list of external hosts agreed with Primer (protocol 4.2; DM-64).
 
 A product has no way out to the internet: the networks of its stacks are
-internal (protocol 4.1). In transition it declares ``egress`` -- the hosts it
-still reaches itself -- and the machine's proxy lets it reach exactly those. A
-host of ``egress`` must be a row of this list for that product: ``pridem
-check`` and the box (``build``, before anything is built) refuse any other by
-the same function, ``unlisted`` (protocol 10.1).
+internal (protocol 4.1) -- but for a service publishing a port of its
+``host.ports``, which joins the open network too (DM-166). In transition it
+declares ``egress`` -- the hosts it still reaches itself -- and the machine's
+proxy lets it reach exactly those. A host of ``egress`` must be a row of this
+list for that product: ``pridem check`` and the box (``build``, before
+anything is built) refuse any other by the same function, ``unlisted``
+(protocol 10.1).
 
 The list is the machine's data, one for every instance, changed by a release of
 the machine: a new host is a row by the owner's word, a channel that moved to

@@ -85,7 +85,7 @@ from pridem.stacks.env import (
 from pridem.stacks.options import LITERAL, off_keys, switched_on
 from pridem.stacks.passport import PLACEHOLDER, Passport
 from pridem.stacks.routes import route_problems
-from pridem.stacks.schema import Derived, Minted, Product, Service
+from pridem.stacks.schema import Derived, FromHost, Minted, Product, Service
 from pridem.stacks.schema import Passport as FromPassport
 from pridem.stacks.seams import (
     SeamMemory,
@@ -120,6 +120,7 @@ from pridem.steps.compose import (
     executable,
     running_image,
 )
+from pridem.steps.host import public_ip
 from pridem.steps.passport import (
     NO_PASSPORT,
     Ask,
@@ -380,6 +381,10 @@ class RenderEnv(Step):
         "address-no-app": "{stack} has no app of its own to give an address of",
         "seam-before-health": SEAM_EARLY,
         "derive-no-image": NO_IMAGE,
+        "host-ip-unknown": (
+            "{key} is the server's public IP, and it is not known: the echo "
+            "services gave none, or two different ones"
+        ),
         **OPTION_CODES,
     }
 
@@ -402,6 +407,8 @@ class RenderEnv(Step):
         self.root = root
         self.ask = ask
         self.rendered: dict[str, str] = {}
+        self._server_ip: tuple[str | None] | None = None
+        """The server's public IPv4, asked once by the step (DM-348)."""
         self.changed = True
         """Whether ``check`` found the file behind the schema, the passport,
         the minted values or the seams -- the inputs of ``derive``."""
@@ -476,8 +483,26 @@ class RenderEnv(Step):
         self._lengths_held(minted)
         unminted = {key: "" for key in self._minted_keys() if key not in minted}
         return minted, resolve(
-            self.stack, self.product, passport, {**minted, **unminted}, self.memory
+            self.stack,
+            self.product,
+            passport,
+            {**minted, **unminted},
+            self.memory,
+            server_ip=self._ip(ctx, passport),
         )
+
+    def _ip(self, ctx: StepContext, passport: Passport) -> str | None:
+        """The server's public IPv4 when a key on takes it (``source: host``,
+        DM-348) -- the echo services asked once; no such key -- none asked."""
+        off = set(off_keys(self.stack, switched_on(passport)))
+        if not any(
+            isinstance(var, FromHost) and key not in off
+            for key, var in self.stack.env.items()
+        ):
+            return None
+        if self._server_ip is None:
+            self._server_ip = (public_ip(ctx),)
+        return self._server_ip[0]
 
     def _on_disk(self) -> dict[str, str] | None:
         """The values of the deploy's file as they are; ``None`` when there is

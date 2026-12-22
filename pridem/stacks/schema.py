@@ -671,6 +671,17 @@ class Address(_Var):
     stack: Ident | None = None
 
 
+class FromHost(_Var):
+    """A value of the server the machine knows itself (DM-348): ``ip`` -- the
+    public IPv4 clients reach the server at, as the echo services give it
+    (``steps.host.public_ip``), the address the domains of the passport are
+    checked against. Not a secret; the passport never holds it (contract 1
+    rule 1: the box's IP is derived)."""
+
+    source: Literal["host"]
+    key: Literal["ip"]
+
+
 def _no_values(value: object) -> object:
     """Rule 1 and rule 5 name fields that must not exist; say so with the rule."""
     if isinstance(value, dict):
@@ -685,7 +696,7 @@ def _no_values(value: object) -> object:
 
 EnvVar = Annotated[
     Annotated[
-        Minted | Asked | Derived | Param | Passport | Seam | Address,
+        Minted | Asked | Derived | Param | Passport | Seam | Address | FromHost,
         Field(discriminator="source"),
     ],
     BeforeValidator(_no_values),
@@ -873,11 +884,21 @@ def route_target(route: Route) -> tuple[str | None, str, int]:
     return dependency or None, service, int(port)
 
 
+class HostPort(Strict):
+    proto: Literal["tcp", "udp"]
+    port: Port
+
+
 class ProductHost(Strict):
     domains: list[Ident | OptionalDomain] = []
     """A name, or ``{name, when}`` -- a domain of an option (DM-264)."""
     routes: dict[Ident, Route] = {}
     headers: Headers | None = None
+    ports: list[HostPort] = []
+    """Ports of the host the product publishes itself (DM-166: a product on
+    its own server -- a media bridge, TURN): the form of a service's; the
+    services publishing them get the machine's open network beside their
+    internal ones, every other service stays shut."""
 
 
 def domain_names(host: "ProductHost | ServiceHost | None") -> list[str]:
@@ -895,11 +916,6 @@ def domain_when(host: "ProductHost | ServiceHost | None") -> dict[str, str | Non
         d if isinstance(d, str) else d.name: None if isinstance(d, str) else d.when
         for d in host.domains
     }
-
-
-class HostPort(Strict):
-    proto: Literal["tcp", "udp"]
-    port: Port
 
 
 class ServiceHost(Strict):

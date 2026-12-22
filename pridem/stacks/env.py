@@ -57,6 +57,7 @@ from pridem.stacks.schema import (
     Address,
     Asked,
     Derived,
+    FromHost,
     Minted,
     Param,
     Product,
@@ -310,8 +311,11 @@ def resolve(
     passport: Passport,
     minted: Mapping[str, str],
     memory: SeamMemory,
+    server_ip: str | None = None,
 ) -> Resolved:
-    """Every source of ``stack`` but ``derived``, in schema order.
+    """Every source of ``stack`` but ``derived``, in schema order;
+    ``server_ip`` -- the server's public IPv4 (``source: host``, DM-348),
+    ``None`` -- not known: a key that needs it is red, never a guess.
 
     A key under an option that is off is the literal, its source unread
     (contract 3 rules 38-39): what the passport gives for it must be the
@@ -372,6 +376,10 @@ def resolve(
                 if var.endpoint is None
                 else point_address(stack, var.stack or stack.name, var.endpoint)
             )
+        elif isinstance(var, FromHost):
+            if server_ip is None:
+                raise StepFailed("host-ip-unknown", {"key": key})
+            out.values[key] = server_ip
         elif isinstance(var, Derived):
             out.derived[key] = var.run
             out.values[key] = ""  # its place in the order; filled by the step

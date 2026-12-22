@@ -271,6 +271,32 @@
       "title": "Expose",
       "type": "object"
     },
+    "FromHost": {
+      "additionalProperties": false,
+      "description": "A value of the server the machine knows itself (DM-348): ``ip`` -- the\npublic IPv4 clients reach the server at, as the echo services give it\n(``steps.host.public_ip``), the address the domains of the passport are\nchecked against. Not a secret; the passport never holds it (contract 1\nrule 1: the box's IP is derived).",
+      "properties": {
+        "key": {
+          "const": "ip",
+          "title": "Key",
+          "type": "string"
+        },
+        "source": {
+          "const": "host",
+          "title": "Source",
+          "type": "string"
+        },
+        "when": {
+          "title": "When",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "key"
+      ],
+      "title": "FromHost",
+      "type": "object"
+    },
     "Frontend": {
       "additionalProperties": false,
       "properties": {
@@ -568,6 +594,7 @@
                   "address": "#/$defs/Address",
                   "asked": "#/$defs/Asked",
                   "derived": "#/$defs/Derived",
+                  "host": "#/$defs/FromHost",
                   "minted": "#/$defs/Minted",
                   "param": "#/$defs/Param",
                   "passport": "#/$defs/Passport",
@@ -596,6 +623,9 @@
                 },
                 {
                   "$ref": "#/$defs/Address"
+                },
+                {
+                  "$ref": "#/$defs/FromHost"
                 }
               ]
             }
@@ -742,6 +772,14 @@
         },
         "headers": {
           "$ref": "#/$defs/Headers"
+        },
+        "ports": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/HostPort"
+          },
+          "title": "Ports",
+          "type": "array"
         },
         "routes": {
           "default": {},
@@ -1028,6 +1066,7 @@
                   "address": "#/$defs/Address",
                   "asked": "#/$defs/Asked",
                   "derived": "#/$defs/Derived",
+                  "host": "#/$defs/FromHost",
                   "minted": "#/$defs/Minted",
                   "param": "#/$defs/Param",
                   "passport": "#/$defs/Passport",
@@ -1056,6 +1095,9 @@
                 },
                 {
                   "$ref": "#/$defs/Address"
+                },
+                {
+                  "$ref": "#/$defs/FromHost"
                 }
               ]
             }

@@ -7921,3 +7921,163 @@ def test_probe_DM_291_a_package_out_of_step_warns_and_the_run_is_green(
     lacking = by_code[("packages", "packages:missing-release")]
     assert lacking["slot"] == "texts", lacking
     assert lacking["package"] == f"file://{texts}@1.0.0", lacking
+
+
+ECHO_PORT = 10000
+"""The port of the blank's UDP echo on the host (DM-166): ``bridge``."""
+SENDER_PORT = 10001
+"""The port ``turn`` publishes: what puts it on the open network beside the
+echo, as ``turn`` and the media bridge of a product with ports."""
+UDP_ECHO = (
+    "import socket\n"
+    "s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n"
+    f"s.bind(('0.0.0.0', {ECHO_PORT}))\n"
+    "while True:\n"
+    "    data, peer = s.recvfrom(512)\n"
+    "    s.sendto(b'pong ' + data, peer)\n"
+)
+IDLE = "import time\nwhile True:\n    time.sleep(60)\n"
+ALIVE = '["CMD", "python", "-c", "import socket"]'
+PING = (
+    "import socket, sys; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); "
+    "s.settimeout(5); "
+    f"s.sendto(sys.argv[1].encode(), (sys.argv[1], {ECHO_PORT})); "
+    "print(s.recvfrom(512)[0].decode())"
+)
+"""``udp-ping <address>``: the address, sent to the echo there, and back."""
+PORTS_VERBS = (
+    "  udp-ping:                           # DM-166: UDP to the echo by the host\n"
+    f"    run: \"python -c '{PING}'\"\n"
+    "    args: [address]\n"
+    "    service: turn\n"
+    "  show-ip:                            # DM-348: the server's IP in the env\n"
+    "    run: printenv PUBLIC_IP\n"
+    "    service: turn\n"
+)
+
+
+def _blank_with_ports(tmp: Path, mirror: Path) -> None:
+    """The blank as a product with ports of its own, consistent as a whole
+    (par0 14.3): ``host.ports`` -- ``10000/udp`` and ``10001/udp``; ``bridge``
+    publishes the first and answers UDP there, ``turn`` the second and idles
+    (both of the app's image, a healthcheck each, as the protocol asks); the
+    env's ``PUBLIC_IP`` from the machine (``source: host``, DM-348) in
+    ``turn``; the verbs ``udp-ping`` and ``show-ip`` in ``turn``."""
+    copy = _copy_of_blank(tmp, mirror, "ports")
+    primer = copy / "primer.yaml"
+    _replace_once(
+        primer,
+        "host:\n  domains: [frontend, api]\n",
+        "host:\n  domains: [frontend, api]\n  ports:\n"
+        f"    - {{ proto: udp, port: {ECHO_PORT} }}\n"
+        f"    - {{ proto: udp, port: {SENDER_PORT} }}\n",
+    )
+    _replace_once(
+        primer,
+        "env:\n  POSTGRES_PASSWORD: { source: minted }\n",
+        "env:\n  POSTGRES_PASSWORD: { source: minted }\n"
+        "  PUBLIC_IP:         { source: host, key: ip }\n",
+    )
+    _replace_once(
+        primer,
+        "verbs:                                # run by the machine in their "
+        "service (protocol 8.2)\n",
+        "verbs:                                # run by the machine in their "
+        "service (protocol 8.2)\n" + PORTS_VERBS,
+    )
+
+    def service(name: str, script: str, port: int, more: str = "") -> str:
+        return (
+            f"\n  {name}:\n"
+            "    build:\n      context: ./backend\n      target: runtime\n"
+            f"    command: {json.dumps(['python', '-c', script])}\n"
+            f'    ports:\n      - "{port}:{port}/udp"\n'
+            f"{more}"
+            f"    healthcheck:\n      test: {ALIVE}\n      interval: 5s\n"
+            "    restart: unless-stopped\n"
+        )
+
+    _replace_once(
+        copy / "docker-compose.yml",
+        "\n  postgres:\n",
+        service("bridge", UDP_ECHO, ECHO_PORT)
+        + service(
+            "turn",
+            IDLE,
+            SENDER_PORT,
+            "    environment:\n      PUBLIC_IP: ${PUBLIC_IP:?}\n",
+        )
+        + "\n  postgres:\n",
+    )
+    _push(copy, mirror, "DM-166, DM-348: the blank with ports of its own")
+
+
+def _host_address() -> str:
+    """The address of the runner's own interface the way out leaves by:
+    ``src`` of ``ip route get`` -- the runner's public address is Azure's
+    NAT, no loop back through it is promised (the gate's answer, P4)."""
+    [line] = _stdout(["ip", "-4", "-o", "route", "get", "1.1.1.1"])
+    words = line.split()
+    return words[words.index("src") + 1]
+
+
+def _networks_of(service: str) -> list[str]:
+    [line] = _stdout(
+        ["docker", "inspect", "-f", "{{json .NetworkSettings.Networks}}",
+         _container(STACK, service)]
+    )  # fmt: skip
+    found = json.loads(line)
+    assert isinstance(found, dict), line
+    return sorted(found)
+
+
+def test_probe_DM_166_udp_to_a_published_port_of_the_box_answers(
+    tmp_path: Path, mirror: Path
+) -> None:
+    """DM-166, DM-348 on the box the test before it left: the blank with
+    ports of its own installs green. ``bridge`` and ``turn`` are on their
+    internal network and on ``pridem-open``, the project's own, not internal;
+    ``app`` is on no open network. From ``turn``, UDP to the echo's port on
+    an address of the host comes back -- the path ``turn`` -> media bridge
+    of meet, docker's NAT measured, not assumed (par0 14.3). ``PUBLIC_IP`` in
+    ``turn`` is the address the echo services give the runner (DM-348).
+    Measured into the journal first: the networks, the address, the answers."""
+    assert (OPT / "current").is_symlink(), "the group's box is installed"
+    _blank_with_ports(tmp_path, mirror)
+    verdict, printed = _install(_passport(tmp_path, version=400), "update")
+    assert verdict.result == "green", printed
+    opened = f"{STACK}_pridem-open"
+    [internal] = _stdout(
+        ["docker", "network", "inspect", "-f", "{{.Internal}}", opened]
+    )
+    networks = {name: _networks_of(name) for name in ("bridge", "turn", "app")}
+    address = _host_address()
+    ping, ping_printed = _verdict_of("verb", "udp-ping", f"address={address}")
+    shown, shown_printed = _verdict_of("verb", "show-ip")
+    [echoed] = _stdout(["curl", "-fsS", "--max-time", "10", "https://api.ipify.org"])
+    print(
+        "DM-166 measure:",
+        json.dumps(
+            {
+                "internal": internal,
+                "networks": networks,
+                "address": address,
+                "ping": [ping.result, (ping.steps[0].verify or {}).get("output")],
+                "show-ip": [shown.result, (shown.steps[0].verify or {}).get("output")],
+                "echo": echoed,
+            }
+        ),
+    )
+    assert internal == "false", internal
+    for name in ("bridge", "turn"):
+        assert opened in networks[name], networks
+        assert f"{STACK}_default" in networks[name], networks
+    assert opened not in networks["app"], networks
+    assert ping.result == "green", ping_printed
+    output = (ping.steps[0].verify or {}).get("output")
+    assert isinstance(output, list), output
+    assert any(f"pong {address}" in str(line) for line in output), output
+    assert shown.result == "green", shown_printed
+    said = (shown.steps[0].verify or {}).get("output")
+    assert isinstance(said, list), said
+    assert any(echoed.strip() == str(line).strip() for line in said), said

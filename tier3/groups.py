@@ -122,7 +122,8 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("test_tier3_doctor_is_empty_with_the_apt_timers_on", "d"),
     # e -- the build mode of packages with the build mode of the blank (DM-233:
     # back from m); r -- a command of the Panel's queue and a busy box that
-    # names it (DM-138); s -- a stream through a path of a route (DM-147), a
+    # names it (DM-138), then the blank with ports of its own and the server's
+    # IP (DM-166, DM-348); s -- a stream through a path of a route (DM-147), a
     # body over the route's limit through a path (DM-267), a route that opens
     # its paths alone (DM-271): e cut in three (package 21.12, the worst of
     # three runs -- e 15.9 min)
@@ -132,6 +133,7 @@ GROUPS: tuple[tuple[str, str], ...] = (
         "e",
     ),
     ("test_tier3_a_command_runs_and_a_busy_box_names_it", "r"),
+    ("test_probe_DM_166_udp_to_a_published_port_of_the_box_answers", "r"),
     ("test_tier3_a_skin_built_into_a_frontend_built_from_the_root", "e"),
     ("test_probe_DM_147_sse_arrives_in_parts_through_the_path", "s"),
     ("test_probe_DM_267_a_body_over_the_route_s_limit_streams_through_the_path", "s"),

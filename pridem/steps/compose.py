@@ -47,8 +47,12 @@ product's file and carries what the machine adds:
   declares ``egress``, every service of the entry joins the external network
   ``pridem-egress``, where the machine's proxy answers at ``PROXY_URL``, and
   gets that address as ``HTTPS_PROXY`` and ``https_proxy``; with ``egress``
-  empty neither the network nor the variables are there. A service's stack
-  keeps its networks as they are: a service reaches the internet itself.
+  empty neither the network nor the variables are there. A product that
+  declares ``host.ports`` (DM-166): each service publishing one of them keeps
+  its networks and joins ``pridem-open`` too -- a network of the product's
+  compose project, labelled, not internal: its ports reach the host and it
+  reaches out; every other service stays shut. A service's stack keeps its
+  networks as they are: a service reaches the internet itself.
 
 ``down``, ``rm`` and ``--remove-orphans`` are never part of a command.
 
@@ -61,7 +65,7 @@ has only the keys of ``SERVICE_KEYS`` (protocol 3.3), its ``build`` only those
 of ``BUILD_KEYS`` and its ``volumes`` are named volumes or binds of the
 release (``realpath``: a symlink of the release counts where it leads;
 ``docker.sock`` is named as such). A port of the host is one its stack
-declares in ``host.ports`` (a product declares none). The top level is a list
+declares in ``host.ports`` (a product's too, DM-166). The top level is a list
 too: only the keys of ``TOP_KEYS`` (``x-`` ones are not read); a volume has
 only those of ``TOP_VOLUME_KEYS`` -- its ``driver`` is ``local`` or none and
 its ``driver_opts`` are exactly a bind of the release -- and a network only
@@ -105,6 +109,11 @@ from pridem.stacks.seams import Pair
 from pridem.steps.base import COMMAND, StepContext, StepFailed, _Command, limit_of
 
 NETWORK = "pridem"
+OPEN_NETWORK = "pridem-open"
+"""The open network of a product's compose project (DM-166): the services
+publishing a port of ``host.ports`` join it beside their internal networks --
+the one way out of the box a product's service has besides the proxy. The
+machine's key: a compose that names it is refused (``forbidden``)."""
 EGRESS_NETWORK = "pridem-egress"
 """The internal network of a product's services and the machine's proxy."""
 PROXY_ALIAS = "pridem-egress-proxy"
@@ -660,6 +669,8 @@ def _top_network_problems(
     key: str, body: Mapping[str, Json], project: str
 ) -> list[str]:
     found = [f"networks.{key}: {extra}" for extra in _extra(body, TOP_NETWORK_KEYS)]
+    if key == OPEN_NETWORK:  # the machine's (DM-166)
+        found.append(f"networks.{key}: the machine's")
     found += _top_name("networks", key, body, project)
     driver = body.get("driver")
     if driver not in (None, "bridge"):
@@ -894,32 +905,42 @@ def _named_problems(compose: ComposeStack, services: Mapping[str, Json]) -> list
     return found
 
 
+def declared_ports(stack: Product | Service) -> set[tuple[str, int]]:
+    """``host.ports`` of a service or a product (DM-166), as ``(proto, port)``."""
+    if stack.host is None:
+        return set()
+    return {(port.proto, int(port.port)) for port in stack.host.ports}
+
+
+def published_ports(body: Mapping[str, Json]) -> set[tuple[str, int]]:
+    """The ports of the host a compose service publishes, as ``(proto, port)``."""
+    found: set[tuple[str, int]] = set()
+    for port in as_list(body.get("ports")):
+        entry = _mapping(port)
+        given = entry.get("published")
+        if given is not None and str(given).isdigit():
+            found.add((str(entry.get("protocol", "tcp")), int(str(given))))
+    return found
+
+
 def host_ports(
     stack: Product | Service, documents: Mapping[str, Mapping[str, Json]]
 ) -> list[str]:
-    """``host.ports`` of a service against the ports the compose ``documents``
+    """``host.ports`` of a stack against the ports the compose ``documents``
     of all its entries publish (DM-220; contract 3, additions 1.42: the
     machine publishes exactly these ports): one ``host.ports: <port>/<proto>
     not published`` for a port declared and published by none of them. The
     other side -- a port published and not declared -- is each service's own
     finding (``ports=<port>/<proto>``). A port declared twice is one port.
-    One function for ``build`` and ``pridem check``."""
-    if not isinstance(stack, Service) or stack.host is None:
-        return []
+    One function for ``build`` and ``pridem check``; a product's as a
+    service's (DM-166)."""
     published: set[tuple[str, int]] = set()
     for document in documents.values():
         for body in _mapping(document.get("services")).values():
-            for port in as_list(_mapping(body).get("ports")):
-                entry = _mapping(port)
-                given = entry.get("published")
-                if given is not None and str(given).isdigit():
-                    published.add((str(entry.get("protocol", "tcp")), int(str(given))))
+            published |= published_ports(_mapping(body))
     return sorted(
-        {
-            f"host.ports: {port.port}/{port.proto} not published"
-            for port in stack.host.ports
-            if (port.proto, int(port.port)) not in published
-        }
+        f"host.ports: {port}/{proto} not published"
+        for proto, port in declared_ports(stack) - published
     )
 
 
@@ -944,9 +965,7 @@ def forbidden(compose: ComposeStack, document: Mapping[str, Json]) -> list[str]:
     per finding, sorted (``compose: <key>`` for the top level)."""
     release = compose.release
     stack = compose.stack
-    declared: set[tuple[str, int]] = set()
-    if isinstance(stack, Service) and stack.host is not None:
-        declared = {(port.proto, int(port.port)) for port in stack.host.ports}
+    declared = declared_ports(stack)
     services = _mapping(document.get("services"))
     found: list[str] = []
     jobs = job_services(compose)
@@ -1246,8 +1265,15 @@ def override_text(
     aliased = {app} if app is not None else set()
     product = isinstance(compose.stack, Product)
     egress = proxy
+    opened: set[str] = set()  # services publishing a port of host.ports (DM-166)
     if isinstance(compose.stack, Product):
         aliased |= set(routed_services(compose.stack, compose.entry))
+        ports = declared_ports(compose.stack)
+        opened = {
+            name
+            for name, body in _mapping(document.get("services")).items()
+            if published_ports(_mapping(body)) & ports
+        }
     # a route of the product into this dependency (DM-264): its service gets
     # the alias <entry>-<service> on pridem -- one of this entry's compose
     aliased |= set(routed) & set(_mapping(document.get("services")))
@@ -1264,10 +1290,12 @@ def override_text(
             part["build"] = {**extra, "labels": labels}
             part["image"] = release_image(compose, name, key)
             part["pull_policy"] = "never"
-        if name in aliased or egress or name in joins:
+        if name in aliased or egress or name in joins or name in opened:
             networks: dict[str, Json] = dict(_mapping(_mapping(body).get("networks")))
             if not networks:
                 networks["default"] = None
+            if name in opened:  # beside its internal networks, never instead
+                networks[OPEN_NETWORK] = None
             if name in aliased:
                 networks[NETWORK] = {"aliases": [alias(compose.entry, name)]}
             if egress:
@@ -1299,6 +1327,8 @@ def override_text(
             network["internal"] = True
         if network:
             networks_top[name] = network
+    if opened:
+        networks_top[OPEN_NETWORK] = {"labels": dict[str, Json](compose.stack_labels())}
     if egress:
         networks_top[EGRESS_NETWORK] = {"external": True}
     networks_top.update(networks_of_pairs)  # the points' own (DM-62)
