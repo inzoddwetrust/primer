@@ -118,6 +118,7 @@ from pridem.runner import (
     SubprocessRunner,
     clean_env,
 )
+from pridem.stacks import names as machine
 from pridem.steps.compose import PROXY_URL as PROXY
 from pridem.steps.edge import CERTBOT_IMAGE, live_config
 from pridem.steps.egress import SQUID_IMAGE
@@ -1715,7 +1716,12 @@ def test_probe_DM_354_a_test_server_stands_its_parts_on_commits(
     service's commit, by the passport; the service's ``current`` is the
     commit; ``state`` says the skin ``kind: commit`` and the service on the
     passport's commit; ``declared`` says the hex the box runs. Measured into
-    the log first: the facts and the components."""
+    the log first: the facts and the components.
+
+    Changed by FIX 2 DM-354 (the Master's word, 22.12): ``check_lock`` is a
+    step of the stack ``machine.DEPENDENCIES``, ``fetch_packages`` of
+    ``machine.SOURCES`` (``verbs/plans.py``) -- by the constants, not a
+    literal: the probe looked ``check_lock`` up in the sources' stack."""
     assert (OPT / "current").is_symlink(), "the whole install runs first"
     _run(
         ["git", "--git-dir", str(mirror), "update-ref", "refs/heads/main", BLANK_COMMIT]
@@ -1752,8 +1758,8 @@ def test_probe_DM_354_a_test_server_stands_its_parts_on_commits(
         [declared] = [s.verify or {} for s in said.steps if s.name == "declared"]
         print("DM-354 measure:", json.dumps({
             "result": verdict.result,
-            "check_lock": facts.get(("pridem-sources", "check_lock")),
-            "fetch_packages": facts.get(("pridem-sources", "fetch_packages")),
+            "check_lock": facts.get((machine.DEPENDENCIES, "check_lock")),
+            "fetch_packages": facts.get((machine.SOURCES, "fetch_packages")),
             "current": os.readlink(running) if running.is_symlink() else None,
             "components": state.get("components"),
             "declared": declared.get("services"),
@@ -1761,7 +1767,7 @@ def test_probe_DM_354_a_test_server_stands_its_parts_on_commits(
         assert verdict.result == "green", printed
         release = f"primer-blank-skin@{green[:12]}"
         assert _packages_fact(verdict)["skin"] == release, printed  # type: ignore[index]
-        lock = facts[("pridem-sources", "check_lock")]
+        lock = facts[(machine.DEPENDENCIES, "check_lock")]
         assert {"service": SERVICE, "commit": fix} in lock["services"], lock  # type: ignore[operator]
         assert lock["by_passport"] == [SERVICE], lock
         assert os.readlink(running) == f"releases/{fix}", printed
