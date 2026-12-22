@@ -99,6 +99,8 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("test_probe_DM_237_brand_by_branch_and_update_brand_alone", "b"),
     ("test_tier3_both_slots_from_one_brand_package_by_subpath", "b"),
     ("test_probe_DM_237_fix_one_brand_by_branch_on_two_slots_switches_once", "b"),
+    # DM-354: the skin and the service on commits of the test server
+    ("test_probe_DM_354_a_test_server_stands_its_parts_on_commits", "b"),
     ("test_tier3_reinstall_keeps_the_persistent_volume", "b"),
     ("test_tier3_gc_trims_the_build_cache_to_the_budget", "b"),
     ("test_probe_DM_163_self_update_from_the_panel", "b"),

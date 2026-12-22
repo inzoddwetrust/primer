@@ -75,7 +75,7 @@ from pridem.runner import RunnerError, Stream
 from pridem.stacks import names as machine
 from pridem.stacks.loader import ContractError
 from pridem.stacks.lock import load_primer_lock
-from pridem.stacks.passport import Passport
+from pridem.stacks.passport import Package, Passport
 from pridem.stacks.schema import App, Product, Service, load_primer_yaml
 from pridem.state import HISTORY, JOURNAL, LOCK, Box, holders
 from pridem.steps.agent_service import UNIT as AGENT_UNIT
@@ -85,7 +85,7 @@ from pridem.steps.edge import certs_dir
 from pridem.steps.gc import UnreadableOutput, docker_size, reclaimable_size
 from pridem.steps.git import repo
 from pridem.steps.history import instance_set
-from pridem.steps.sources import HEX_REF, package_link
+from pridem.steps.sources import HEX_REF, package_link, package_release
 from pridem.steps.ssl import CERT_ARGS, RENEW_BEFORE, read_cert, signs_itself
 from pridem.steps.up import JOBS_DIR
 from pridem.verbs.base import Context, NoArgs, Verb
@@ -529,15 +529,16 @@ def _components(ctx: Context, passport: Passport | None) -> Components:
     releases = root / "opt" / name / "releases"
     for slot, given in sorted(passport.packages.items()):
         found = repo(given.repo)
+        release: str | Unmeasured
         if given.branch is not None:
             link = releases / package_link(given)
-            release: str | Unmeasured = (
+            release = (
                 Path(os.readlink(link)).name
                 if link.is_symlink()
                 else Unmeasured(unmeasured="no-current")
             )
-        else:
-            here = releases / f"{found.name}@{given.version}"
+        else:  # a tag or a commit (DM-354): its own release, no link
+            here = releases / package_release(given)
             release = (
                 here.name if here.is_dir() else Unmeasured(unmeasured="no-current")
             )
@@ -545,8 +546,8 @@ def _components(ctx: Context, passport: Passport | None) -> Components:
             BrandComponent(
                 slot=slot,
                 repo=found.name,
-                ref=given.branch or str(given.version),
-                kind="branch" if given.branch is not None else "tag",
+                ref=given.ref,
+                kind=_package_kind(given),
                 release=release,
                 remote=_remote(
                     ctx,
@@ -563,9 +564,19 @@ def _components(ctx: Context, passport: Passport | None) -> Components:
             ctx,
             name,
             product.release,
-            {stack: f"v{pin.version}" for stack, pin in passport.services.items()},
+            {  # a commit's release is the commit (DM-354)
+                stack: pin.commit or f"v{pin.version}"
+                for stack, pin in passport.services.items()
+            },
         ),
     )
+
+
+def _package_kind(given: Package) -> Literal["branch", "tag", "commit"]:
+    """What the passport's ref of a package is (DM-354: a commit too)."""
+    if given.commit is not None:
+        return "commit"
+    return "branch" if given.branch is not None else "tag"
 
 
 def _service_components(

@@ -77,5 +77,5 @@ def composition(
     out = {stack.name: stack.version for stack in stacks}
     out[MACHINE] = machine_version
     for slot, package in packages.items():
-        out[slot] = f"{repo_name(package.repo)}@{package.version or package.branch}"
+        out[slot] = f"{repo_name(package.repo)}@{package.ref}"
     return _COMPOSITION.validate_python(out)

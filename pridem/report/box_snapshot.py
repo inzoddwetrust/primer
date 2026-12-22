@@ -266,7 +266,9 @@ class BrandComponent(Strict):
     slot: str
     repo: str
     ref: str
-    kind: Literal["branch", "tag"]
+    kind: Literal["branch", "tag", "commit"]
+    """What ``ref`` is: the passport's ``version``, ``branch`` or ``commit``
+    of the package (DM-354: a commit on roles test and preview)."""
     release: str | Unmeasured
     remote: Remote | Unmeasured
 

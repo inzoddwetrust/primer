@@ -260,6 +260,15 @@ def _min_free(passport: Passport | None) -> int:
     return size_bytes(host.disk_min_free)
 
 
+def service_ref(resolved: Resolved, name: str) -> str:
+    """The ref a service is deployed by: the lock's tag, or the passport's
+    commit it stands on (DM-354) -- as a product by a commit is."""
+    commit = resolved.by_commit.get(name)
+    if commit is not None:
+        return commit
+    return resolved.lock.dependencies[name].tag if resolved.lock else ""
+
+
 def deploy_plan(
     session: Session, fs_root: Path, wanted: Wanted, preread: Passport | None
 ) -> Planned:
@@ -307,7 +316,7 @@ def deploy_plan(
             tries=wanted.tries,
             chosen=chosen,
             hold=wanted.hold,
-            pins={name: pin.version for name, pin in passport.services.items()},
+            pins={name: pin.ref for name, pin in passport.services.items()},
         )
         known.resolved = resolved
         known.fetch_root = next(s for s in steps if isinstance(s, FetchRoot))
@@ -377,7 +386,7 @@ def deploy_plan(
         migrates: list[Migrate] = []
         for name in here:
             service = resolved.services[name]
-            tag = resolved.lock.dependencies[name].tag if resolved.lock else ""
+            tag = service_ref(resolved, name)
             migrates += [
                 Migrate(
                     service,
@@ -434,7 +443,7 @@ def deploy_plan(
             before, after = _service_stacks(
                 service,
                 release=resolved.releases[name],
-                tag=resolved.lock.dependencies[name].tag if resolved.lock else "",
+                tag=service_ref(resolved, name),
                 commit=resolved.commits[name],
                 items=data_items(
                     product,
@@ -777,14 +786,13 @@ def deploy_plan(
         }
         services: dict[str, Service] = {}
         if resolved is not None:
-            lock = resolved.lock
             for name in installed(product, edition, on=on):
                 service = services[name] = resolved.services[name]
                 stacks[name] = ComposeStack(
                     service,
                     own_entry(service),
                     resolved.releases[name],
-                    lock.dependencies[name].tag if lock else "",
+                    service_ref(resolved, name),
                     resolved.commits[name],
                     root,
                     staged=True,

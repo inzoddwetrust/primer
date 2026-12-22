@@ -285,11 +285,13 @@ def _passport(
     tls: tuple[str, str] | None = None,
     domains: dict[str, str] | None = None,
     checks: dict[str, str] | None = None,
+    services: dict[str, dict[str, str]] | None = None,
 ) -> Path:
     """A passport of the box; the blank declares ``languages: [en, ru]`` since
     ``BLANK_COMMIT`` 2e7580f, and an instance names its own (DM-46).
     ``domains`` -- more than the two of the blank (DM-264); ``checks`` --
-    ``policies.checks`` (DM-353)."""
+    ``policies.checks`` (DM-353); ``services`` -- a service's version or
+    commit on the test server (rule 20, DM-354)."""
     data = {
         "schema": 1,
         "version": version,
@@ -316,6 +318,7 @@ def _passport(
             **({"checks": checks} if checks is not None else {}),
         },
         "packages": packages or {},
+        **({"services": services} if services is not None else {}),
         "cloud": {},
     }
     file = tmp / f"passport-{version}.yaml"
@@ -1699,6 +1702,85 @@ def test_probe_DM_237_fix_one_brand_by_branch_on_two_slots_switches_once(
         _run(
             ["git", "--git-dir", str(bare), "update-ref", "-d", f"refs/heads/{branch}"]
         )
+
+
+def test_probe_DM_354_a_test_server_stands_its_parts_on_commits(
+    tmp_path: Path, mirror: Path, published: dict[str, Path]
+) -> None:
+    """DM-354, group b, on the box DM-237 left: the skin by a commit (the
+    commit of ``v1.1.0``, given as its hex) and the service by a commit of
+    its own no tag names (``v1.0.0`` and a file more, on a branch of the
+    mirror for the run). The update is green; the packages' fact names the
+    skin's release ``primer-blank-skin@<commit12>``; ``check_lock`` the
+    service's commit, by the passport; the service's ``current`` is the
+    commit; ``state`` says the skin ``kind: commit`` and the service on the
+    passport's commit; ``declared`` says the hex the box runs. Measured into
+    the log first: the facts and the components."""
+    assert (OPT / "current").is_symlink(), "the whole install runs first"
+    _run(
+        ["git", "--git-dir", str(mirror), "update-ref", "refs/heads/main", BLANK_COMMIT]
+    )
+    skin, texts = published["primer-blank-skin"], published["primer-blank-texts"]
+    [green] = _git("--git-dir", str(skin), "rev-parse", "v1.1.0^{commit}")
+    copy = tmp_path / "service-dm354"
+    _run(["git", "clone", "-q", str(SERVICE_MIRROR), str(copy)], env=GIT_ENV)
+    _run(["git", "-C", str(copy), "checkout", "-q", "v1.0.0"], env=GIT_ENV)
+    (copy / "DM354.txt").write_text("a fix no tag names\n", encoding="utf-8")
+    _git("-C", str(copy), "add", "-A")
+    _git("-C", str(copy), "commit", "-q", "-m", "DM-354: a commit of the service")
+    [fix] = _git("-C", str(copy), "rev-parse", "HEAD")
+    branch = "dm354/fix"
+    _git(
+        "-C", str(copy), "push", "-q", str(SERVICE_MIRROR), f"HEAD:refs/heads/{branch}"
+    )
+    try:
+        file = _passport(
+            tmp_path,
+            version=354,
+            packages={
+                "skin": {"repo": f"file://{skin}", "commit": green},
+                "texts": {"repo": f"file://{texts}", "version": "1.0.0"},
+            },
+            services={SERVICE: {"commit": fix}},
+        )
+        verdict, printed = _install(file, "update")
+        facts = {(s.stack, s.name): s.verify or {} for s in verdict.steps}
+        running = Path(f"/opt/{SERVICE}/current")
+        code, out, err = _pridem("--json", "state")
+        state = json.loads("\n".join(out)) if code == 0 else {}
+        said, said_printed = _verdict_of("declared")
+        [declared] = [s.verify or {} for s in said.steps if s.name == "declared"]
+        print("DM-354 measure:", json.dumps({
+            "result": verdict.result,
+            "check_lock": facts.get(("pridem-sources", "check_lock")),
+            "fetch_packages": facts.get(("pridem-sources", "fetch_packages")),
+            "current": os.readlink(running) if running.is_symlink() else None,
+            "components": state.get("components"),
+            "declared": declared.get("services"),
+        })[:4000])  # fmt: skip
+        assert verdict.result == "green", printed
+        release = f"primer-blank-skin@{green[:12]}"
+        assert _packages_fact(verdict)["skin"] == release, printed  # type: ignore[index]
+        lock = facts[("pridem-sources", "check_lock")]
+        assert {"service": SERVICE, "commit": fix} in lock["services"], lock  # type: ignore[operator]
+        assert lock["by_passport"] == [SERVICE], lock
+        assert os.readlink(running) == f"releases/{fix}", printed
+        assert code == 0, err
+        brand = {b["slot"]: b for b in state["components"]["brand"]}
+        assert (brand["skin"]["kind"], brand["skin"]["ref"]) == ("commit", green)
+        assert brand["skin"]["release"] == release, brand
+        [service] = state["components"]["services"]
+        assert (service["release"], service["by_passport"]) == (fix, True), service
+        assert said.result == "green", said_printed
+        listed = declared["services"]
+        assert isinstance(listed, list), declared
+        found = {s["stack"]: s for s in listed if isinstance(s, dict)}
+        assert found[SERVICE]["installed"] == fix, found
+    finally:
+        _run(
+            ["git", "--git-dir", str(SERVICE_MIRROR), "update-ref", "-d",
+             f"refs/heads/{branch}"]
+        )  # fmt: skip
 
 
 def test_tier3_reinstall_keeps_the_persistent_volume(tmp_path: Path) -> None:

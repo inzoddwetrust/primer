@@ -96,6 +96,11 @@ RULES = {
         "a package follows a branch only on roles test and preview: on prod it is "
         "pinned to a tag",
     ),
+    "R9.package-commit": (
+        9,
+        "a package stands on a commit only on roles test and preview: on prod it "
+        "is pinned to a tag",
+    ),
     "R10.expires": (
         10,
         "server.expires_at is required on role preview and forbidden on other roles",
@@ -600,30 +605,60 @@ def _package_branch(value: str) -> str:
     return value
 
 
+FullCommit = Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]
+"""A commit of a part on a test server (DM-354): its whole hex, 40 digits --
+the part stands on it, no branch moves it."""
+
+
 class Package(Strict):
     """A package of the instance (rule 9): exactly one of ``version`` -- the tag
-    ``v<version>`` -- and ``branch`` -- the newest commit of the branch, on roles
-    test and preview alone (TZ 0.7.47 R, DM-237: the brand of a test server is
-    the last commit of its branch)."""
+    ``v<version>`` --, ``branch`` -- the newest commit of the branch -- and
+    ``commit`` -- that commit (DM-354); a branch and a commit on roles test and
+    preview alone (TZ 0.7.47 R, DM-237: the brand of a test server is the last
+    commit of its branch)."""
 
     repo: RepoAddress
     version: ExactVersion | None = None
     branch: Annotated[Name, AfterValidator(_package_branch)] | None = None
+    commit: FullCommit | None = None
     subpath: RepoPath | None = None
 
     @model_validator(mode="after")
     def _one_ref(self) -> Self:
-        if (self.version is None) == (self.branch is None):
-            raise ValueError("a package has exactly one of version and branch")
+        given = [self.version, self.branch, self.commit]
+        if sum(each is not None for each in given) != 1:
+            raise ValueError("a package has exactly one of version, branch and commit")
         return self
+
+    @property
+    def ref(self) -> str:
+        """The package's ref as the passport gives it: its version, branch or
+        commit."""
+        return self.version or self.branch or self.commit or ""
 
 
 class ServicePin(Strict):
     """A service's version on a test server (rule 20, DM-326): the deploy runs
-    it in place of the lock's until the lock reaches it. The Panel's update of
-    a service writes it; the machine never edits the passport."""
+    it in place of the lock's until the lock reaches it -- or a commit of the
+    service (DM-354): the deploy runs it whatever the lock says, the product's
+    range not asked. Exactly one of the two. The Panel's update of a service
+    writes it; the machine never edits the passport."""
 
-    version: ServiceVersion
+    version: ServiceVersion | None = None
+    commit: FullCommit | None = None
+
+    @model_validator(mode="after")
+    def _one_ref(self) -> Self:
+        if self.version is None and self.commit is None:  # as when it was required
+            raise PydanticCustomError("missing", "version or commit is required")
+        if self.version is not None and self.commit is not None:
+            raise ValueError("a service has exactly one of version and commit")
+        return self
+
+    @property
+    def ref(self) -> str:
+        """The service's version or commit, as the passport gives it."""
+        return self.version or self.commit or ""
 
 
 class Cloud(Strict):
@@ -766,6 +801,14 @@ def _r9_branch(passport: Passport) -> list[Problem]:
         )
         for slot, package in sorted(passport.packages.items())
         if package.branch is not None
+    ] + [
+        problem_at(
+            ("packages", slot, "commit"),
+            "R9.package-commit",
+            f"role {passport.server.role} with commit {package.commit!r}",
+        )
+        for slot, package in sorted(passport.packages.items())
+        if package.commit is not None
     ]
 
 
@@ -788,7 +831,7 @@ def _r20_services(passport: Passport) -> list[Problem]:
         problem_at(
             ("services", stack),
             "R20.service-version-role",
-            f"role {passport.server.role} with {stack} {pin.version}",
+            f"role {passport.server.role} with {stack} {pin.ref}",
         )
         for stack, pin in sorted(passport.services.items())
     ]

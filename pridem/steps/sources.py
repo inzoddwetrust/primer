@@ -114,7 +114,11 @@ class Resolved:
     pins: dict[str, str] = field(default_factory=dict)
     """``services.<stack>.version`` of the passport (rule 20, DM-326): the
     version a test box runs while the lock is below it -- under a version of
-    the run and a held one."""
+    the run and a held one; or ``services.<stack>.commit`` (DM-354), 40 hex:
+    the commit a test box runs, whatever the lock and the product's range."""
+    by_commit: dict[str, str] = field(default_factory=dict)
+    """The services ``check_lock`` set on a commit of the passport (DM-354):
+    their release is the commit, no tag is asked."""
     packages_new: list[str] = field(default_factory=list)
     """The slots whose package by a branch ``fetch_packages`` found with its
     link not at the commit taken (package 21.12: ``nothing_new`` reads it)."""
@@ -229,11 +233,14 @@ def package_release(
     package: Package, root: Path | None = None, stack: str | None = None
 ) -> str:
     """The release directory name of a package: ``<repo>@<version>`` for a
-    tag; for a branch (DM-237), the release of its commit the box has --
-    the waiting one first (``<link>.next``, a run between ``fetch_packages``
-    and ``packages``), then the link's -- ``<repo>@<commit12>``; none on the
-    box yet -- the link's own name."""
+    tag; ``<repo>@<commit12>`` for a commit (DM-354); for a branch (DM-237),
+    the release of its commit the box has -- the waiting one first
+    (``<link>.next``, a run between ``fetch_packages`` and ``packages``), then
+    the link's -- ``<repo>@<commit12>``; none on the box yet -- the link's own
+    name."""
     name = repo(package.repo).name
+    if package.commit is not None:  # its own commit, no link (DM-354)
+        return f"{name}@{package.commit[:12]}"
     if package.branch is None:
         return f"{name}@{package.version}"
     if root is None or stack is None:
@@ -248,8 +255,8 @@ def package_release(
 
 
 def package_held(root: Path, stack: str, package: Package) -> set[Path]:
-    """The releases of a package that stay (``gc``): of a tag, its own; of a
-    branch, what its link and its waiting link point at."""
+    """The releases of a package that stay (``gc``): of a tag or a commit, its
+    own; of a branch, what its link and its waiting link point at."""
     releases = root / "opt" / stack / "releases"
     if package.branch is None:
         return {releases / package_release(package)}
@@ -274,8 +281,9 @@ def switch_link(releases: Path, link: str, target: str) -> None:
 
 def package_named(package: Package) -> str:
     """A package of the passport as a warning names it (DM-291):
-    ``<repo>@<version>`` by tag, ``<repo>@<branch>`` by branch."""
-    return f"{package.repo}@{package.version or package.branch}"
+    ``<repo>@<version>`` by tag, ``<repo>@<branch>`` by branch,
+    ``<repo>@<commit>`` by commit (DM-354)."""
+    return f"{package.repo}@{package.ref}"
 
 
 def package_dir(root: Path, stack: str, package: Package) -> Path:
@@ -441,6 +449,19 @@ class Checkout:
             ctx, "worktree", "add", "--quiet", "--detach", str(temp), target.commit
         )
         self.git(ctx, "worktree", "move", str(temp), str(final))
+
+
+def have_commit(ctx: StepContext, checkout: Checkout, commit: str) -> bool:
+    """A commit a part stands on (DM-354): in the bare repository after the
+    fetch of its branches and tags, or asked of the remote by its hash --
+    GitHub gives any commit it can reach. ``False`` -- the remote has none."""
+    for asked in (False, True):
+        if asked:
+            checkout.git(ctx, "fetch", "--quiet", "origin", commit, expect=(0, 1, 128))
+        code, kind = checkout.git(ctx, "cat-file", "-t", commit, expect=(0, 1, 128))
+        if code == 0 and kind == ["commit"]:
+            return True
+    return False
 
 
 def _worktrees(lines: Sequence[str]) -> set[Path]:
@@ -751,13 +772,12 @@ class CheckLock(_SourceStep):
                 )
                 if running is not None:
                     held.add(name)  # as it runs: the passport's version waits
-                if (
-                    name not in tries
-                    and running is not None
-                    and running != entry.tag
-                    and running.startswith("v")
-                ):
+                if name in tries or running is None or running == entry.tag:
+                    continue
+                if running.startswith("v"):
                     tries[name] = running[1:]
+                elif COMMIT.fullmatch(running) is not None:
+                    tries[name] = running  # a commit it runs (DM-354)
         # the passport holds versions on a test box alone (its loader, rule 20)
         tries.update(self._pinned(product, lock, skip=set(tries) | held))
         if not tries:
@@ -769,6 +789,13 @@ class CheckLock(_SourceStep):
             dependency = product.dependencies.get(name)
             if dependency is None:
                 raise StepFailed("try-unknown", {"service": name})
+            if COMMIT.fullmatch(version) is not None:
+                # the passport's commit (DM-354): the lock's entry on it, its
+                # version the lock's -- the range is not asked of a commit
+                entries[name] = entries[name].model_copy(update={"commit": version})
+                self.resolved.by_commit[name] = version
+                self.tried.add(name)
+                continue
             if not version:
                 # update <service> with no version: the newest release in the
                 # product's range (TZ 0.7.47 R)
@@ -802,6 +829,10 @@ class CheckLock(_SourceStep):
                 self.warnings.append(
                     local_code("pin-unused", {"service": name, "version": version})
                 )
+            elif COMMIT.fullmatch(version) is not None:
+                # a commit (DM-354): no lock reaches it, no range asks of it
+                out[name] = version
+                self.by_passport.add(name)
             elif Version(entry.version) >= Version(version):
                 self.warnings.append(
                     local_code(
@@ -851,6 +882,7 @@ class CheckLock(_SourceStep):
         if lock is None:
             raise StepFailed("lock-missing")
         self.tried, self.by_passport, self.warnings = set(), set(), []
+        self.resolved.by_commit = {}
         lock = self._tried(ctx, product, lock)
         problems = check_lock(product, lock)
         # a test box takes a tried version out of the product's range (DM-248):
@@ -878,6 +910,9 @@ class CheckLock(_SourceStep):
             dependency = product.dependencies[name]
             entry = lock.dependencies[name]
             found = repo(dependency.repo)
+            if name in self.resolved.by_commit:  # no tag: the commit (DM-354)
+                pinned.append({"service": name, "commit": entry.commit})
+                continue
             target = remote_target(ctx, self.root, found, entry.tag, True)
             if target is None:
                 raise StepFailed(
@@ -924,6 +959,7 @@ class FetchServices(_SourceStep):
         **KEY_CODES,
         "fetch": "fetch {services}",
         "missing-tag": "{service}: tag {tag} is not on {repo}",
+        "missing-commit": "{service}: the commit {commit} is not in {repo}",
         "release-off-target": "{release} is not on the target commit after the reset",
         "no-primer-yaml": "{service}: {tag} has no primer.yaml",
         "repo-damaged": "{service}: the repository of {tag} cannot give {path}: "
@@ -944,6 +980,15 @@ class FetchServices(_SourceStep):
             dependency = product.dependencies[name]
             entry = lock.dependencies[name]
             found = repo(dependency.repo)
+            commit = self.resolved.by_commit.get(name)
+            if commit is not None:  # the passport's commit (DM-354): its release
+                out.append(
+                    (
+                        Checkout(self.root, name, found),
+                        Target(commit, False, commit, True),
+                    )
+                )
+                continue
             target = remote_target(ctx, self.root, found, entry.tag, True)
             if target is None:  # check_lock says it in its verify; doctor runs
                 # none -- the remote holds no such tag: this step's code, never
@@ -1015,6 +1060,15 @@ class FetchServices(_SourceStep):
     def act(self, ctx: StepContext, check: CheckResult) -> None:
         for checkout, target in self._targets(ctx):
             checkout.fetch(ctx)
+            if target.pinned and not have_commit(ctx, checkout, target.commit):
+                raise StepFailed(
+                    "missing-commit",
+                    {
+                        "service": checkout.stack,
+                        "commit": target.commit,
+                        "repo": checkout.repo.address,
+                    },
+                )
             self._read(ctx, checkout, target)  # before any worktree
             checkout.materialize(ctx, target)
 
@@ -1088,6 +1142,7 @@ class FetchPackages(_SourceStep):
         "missing-tag": "{slot}: tag {tag} is not on {repo}",
         "dir-clash": "{slots} would share the release directory {release}",
         "missing-branch": "{slot}: the branch {branch} is not in {repo}",
+        "missing-commit": "{slot}: the commit {commit} is not in {repo}",
         "repo-damaged": "{slot}: the repository cannot give {path}: a tree or a "
         "blob is missing",
         **PACKAGE_CODES,
@@ -1119,6 +1174,11 @@ class FetchPackages(_SourceStep):
                 head = held
                 release = f"{found.name}@{held.commit[:12]}"
                 tag = f"{package.branch}@{held.commit[:12]}"
+            elif package.commit is not None:
+                # the commit itself (DM-354): no remote asked; act fetches it
+                head = Target(package.commit, False, package.commit, pinned=True)
+                release = package_release(package)
+                tag = package.commit[:12]
             elif package.branch is not None:
                 # the newest commit of the branch, its release by the commit
                 head = remote_target(ctx, self.root, found, package.branch, False)
@@ -1141,7 +1201,7 @@ class FetchPackages(_SourceStep):
             checkout = Checkout(self.root, self.stack, found, bare=bare)
             if head is not None:
                 # named as a tag's release is, by its directory: <repo>@<commit12>
-                target = Target(release, True, head.commit)
+                target = Target(release, True, head.commit, pinned=head.pinned)
             else:
                 tagged = remote_target(ctx, self.root, found, tag, True)
                 if tagged is None:
@@ -1154,6 +1214,18 @@ class FetchPackages(_SourceStep):
             )
             out.append((slot, checkout, target, path))
         return out
+
+    def _commit(
+        self, ctx: StepContext, slot: str, checkout: Checkout, target: Target
+    ) -> None:
+        """A package by its commit (DM-354), fetched; none -- ``missing-commit``."""
+        if have_commit(ctx, checkout, target.commit):
+            return
+        given = self.packages[slot]
+        raise StepFailed(
+            "missing-commit",
+            {"slot": slot, "commit": target.commit, "repo": given.repo},
+        )
 
     def _declared(self) -> dict[str, Package]:
         product = _known(self.resolved.product, "primer.yaml")
@@ -1180,7 +1252,9 @@ class FetchPackages(_SourceStep):
                 "repo-damaged", {"slot": slot, "path": error.path}
             ) from None
         given = self.packages[slot]
-        if given.branch is not None:
+        if given.commit is not None:
+            tag = given.commit[:12]
+        elif given.branch is not None:
             tag = f"{given.branch}@{target.commit[:12]}"
         else:
             tag = f"v{target.ref.rsplit('@', 1)[1]}"
@@ -1243,6 +1317,8 @@ class FetchPackages(_SourceStep):
         done: set[str] = set()
         for slot, checkout, target, path in self._plan(ctx):
             checkout.fetch(ctx)
+            if target.pinned:
+                self._commit(ctx, slot, checkout, target)
             self._contract(ctx, slot, checkout, target, path)  # before any worktree
             if target.release not in done:
                 checkout.materialize(ctx, target)

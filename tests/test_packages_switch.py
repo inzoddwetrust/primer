@@ -176,7 +176,10 @@ def test_with_nothing_to_validate_the_last_entry_switches(
 def test_the_passport_of_a_branch_by_role() -> None:
     """``branch`` on test and preview, never on prod (``R9.package-branch``);
     exactly one of ``version`` and ``branch``; ``instance`` on test alone
-    (``R19.instance-role``)."""
+    (``R19.instance-role``).
+
+    Changed by DM-354: a package's ref is one of three -- ``version``,
+    ``branch``, ``commit`` -- and the refusal names the three."""
     from pridem.stacks.passport import rule_problems
 
     data = passport_example()
@@ -189,7 +192,9 @@ def test_the_passport_of_a_branch_by_role() -> None:
         assert [p.code for p in rule_problems(passport)] == codes, role
     for bad in ({"version": "1.0.0", "branch": "main"}, {}):
         data["packages"] = {"skin": {"repo": "git@github.com:o/b.git", **bad}}
-        with pytest.raises(ValueError, match="exactly one of version and branch"):
+        with pytest.raises(
+            ValueError, match="exactly one of version, branch and commit"
+        ):
             PASSPORT.validate_python(data)
     data["packages"] = {}
     data["instance"] = "goodo"
