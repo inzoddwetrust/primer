@@ -226,6 +226,8 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("test_probe_DM_166_udp_to_a_published_port_of_the_box_answers", "q"),
     # DM-350: a deploy recreates only what changed; gc takes the old copies
     ("test_probe_DM_350_a_deploy_recreates_only_what_changed", "q"),
+    # DM-364: a mark the box does not install is not in the state
+    ("test_probe_DM_364_a_stack_the_box_does_not_install_is_not_in_the_state", "q"),
 )
 
 NEEDS_BOX = frozenset({"c", "h", "i", "j", "q"})

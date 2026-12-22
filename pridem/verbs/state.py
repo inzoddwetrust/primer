@@ -8,7 +8,8 @@ may ask it as often as it likes and a run under the lock is never in its way.
 part ``ssl``.
 
 Every part is measured on the box, never taken from ``state.json``
-(TZ 7.3): the stacks by their mark ``/opt/<stack>/.pridem`` and the
+(TZ 7.3): the stacks by their mark ``/opt/<stack>/.pridem`` -- but one with no
+release that the box does not install (DM-364, ``_shown``) -- and the
 ``primer.yaml`` of ``current``; the services of an entry by ``compose config
 --services`` of its current release -- ``--services`` alone: the whole output
 carries the values of the environment -- and their containers by docker's
@@ -75,8 +76,10 @@ from pridem.runner import RunnerError, Stream
 from pridem.stacks import names as machine
 from pridem.stacks.loader import ContractError
 from pridem.stacks.lock import load_primer_lock
+from pridem.stacks.options import switched_on
 from pridem.stacks.passport import Package, Passport
 from pridem.stacks.schema import App, Product, Service, load_primer_yaml
+from pridem.stacks.seams import installed
 from pridem.state import HISTORY, JOURNAL, LOCK, Box, holders
 from pridem.steps.agent_service import UNIT as AGENT_UNIT
 from pridem.steps.compose import ComposeStack
@@ -236,6 +239,36 @@ def _services(
 # --- stacks -----------------------------------------------------------------------
 
 
+def _shown(root: Path, passport: Passport | None) -> list[Path]:
+    """``/opt/<stack>`` of every stack the state names (DM-364): each with a
+    release in place -- the product's own too -- and each the box installs --
+    ``installed`` by the ``primer.yaml`` of the product's current release, the
+    passport's edition and options -- which says ``no-current`` until it has
+    one. Any other is only a mirror ``declared`` or an option since off left:
+    nothing of it runs or will. The lock does not tell them apart: it pins a
+    service whose option is off too (rule 3).
+
+    Nothing to decide by -- no passport, no current release of the product, a
+    ``primer.yaml`` that does not read: every stack with the machine's mark."""
+    homes = machine_stacks(root)
+    if passport is None:
+        return homes
+    product = repo(passport.product.repo).name
+    current = root / "opt" / product / "current"
+    if not current.is_symlink():
+        return homes
+    try:
+        made = load_primer_yaml(current.resolve() / "primer.yaml")
+    except (ContractError, OSError):
+        return homes
+    if not isinstance(made, Product):
+        return homes
+    ours = installed(made, passport.edition, on=switched_on(passport))
+    return [
+        home for home in homes if home.name in ours or (home / "current").is_symlink()
+    ]
+
+
 class _Said:
     """What the apps say in ``warnings`` of their ``/health`` (DM-338), read
     at their addresses and cleaned of the box's secrets; ``secrets`` --
@@ -282,10 +315,11 @@ def _said(
 
 
 def _stacks(
-    ctx: Context, containers: list[Container] | None, said: _Said
+    ctx: Context, homes: list[Path], containers: list[Container] | None, said: _Said
 ) -> list[StackPart] | Unmeasured:
+    """The stacks at ``homes`` (``_shown``)."""
     parts: list[StackPart] = []
-    for home in machine_stacks(ctx.fs_root):
+    for home in homes:
         current = home / "current"
         if not current.is_symlink():
             parts.append(
@@ -562,6 +596,7 @@ def _components(ctx: Context, passport: Passport | None) -> Components:
         brand=brand,
         services=_service_components(
             ctx,
+            _shown(root, passport),
             name,
             product.release,
             {  # a commit's release is the commit (DM-354)
@@ -580,10 +615,15 @@ def _package_kind(given: Package) -> Literal["branch", "tag", "commit"]:
 
 
 def _service_components(
-    ctx: Context, product: str, release: str | Unmeasured, held: dict[str, str]
+    ctx: Context,
+    homes: list[Path],
+    product: str,
+    release: str | Unmeasured,
+    held: dict[str, str],
 ) -> list[ServiceComponent] | Unmeasured:
-    """The services as the box runs them; ``held`` -- the passport's tag of a
-    service (rule 20): a release not the lock's and that tag is ``by_passport``.
+    """The services as the box runs them, those at ``homes`` (``_shown``);
+    ``held`` -- the passport's tag of a service (rule 20): a release not the
+    lock's and that tag is ``by_passport``.
     ``newest`` -- the newest release of the box's mirror in the range of the
     product's release (DM-326)."""
     if isinstance(release, Unmeasured):
@@ -602,7 +642,7 @@ def _service_components(
     if isinstance(made, Product):
         ranges = {name: dep.version for name, dep in made.dependencies.items()}
     out: list[ServiceComponent] = []
-    for home in machine_stacks(root):
+    for home in homes:
         if home.name == product or home.name in machine.MACHINE_STACKS:
             continue
         running = _current_of(root, home.name)
@@ -863,7 +903,7 @@ def snapshot(ctx: Context, now: Callable[[], datetime] | None = None) -> BoxSnap
             "passport": passport_part,
             "lock_open_by": list(holders(ctx.root / LOCK)),
             "journals_without_verdict": [j for j in journals if j not in verdicts],
-            "stacks": _stacks(ctx, containers, said),
+            "stacks": _stacks(ctx, _shown(ctx.fs_root, passport), containers, said),
             "machine_stacks": (
                 Unmeasured(unmeasured="docker-unreachable")
                 if containers is None

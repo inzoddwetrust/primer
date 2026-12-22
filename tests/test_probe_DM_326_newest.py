@@ -21,7 +21,11 @@ def _newest(
     tmp: Path, tags: tuple[str, ...], *, wanted: str | None = ">=0.8,<1"
 ) -> object:
     """``newest`` of the one service: its mirror with ``tags`` (none -- no
-    mirror), the product's range ``wanted`` (``None`` -- not a dependency)."""
+    mirror), the product's range ``wanted`` (``None`` -- not a dependency).
+
+    Changed by DM-364 (the dispatcher's word, 22.12): the service has a release
+    in place. The passport's edition does not install it here, and a service the
+    box does not install with no ``current`` is not in the snapshot."""
     passport = PASSPORT.validate_python(_passport_data("test", {}))
     name = repo(passport.product.repo).name
     data = yaml.safe_load(product(tmp / "work", dependency=True))
@@ -37,6 +41,7 @@ def _newest(
     home = tmp / "opt" / NAME
     home.mkdir(parents=True)
     (home / ".pridem").write_text(f"{NAME}\n")
+    (home / "current").symlink_to("releases/v0.8.0")
     if tags:
         bare = remote(tmp / "work", NAME, {"a": "1\n"}, tags=tags)
         shutil.copytree(bare, home / "git")

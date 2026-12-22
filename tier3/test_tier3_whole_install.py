@@ -8750,3 +8750,27 @@ def test_probe_DM_350_a_deploy_recreates_only_what_changed(
     assert first != second, sources
     assert not first.parent.exists(), left  # gc: of no release it keeps
     assert second.read_text(encoding="utf-8") == "-- module two\n"
+
+
+def test_probe_DM_364_a_stack_the_box_does_not_install_is_not_in_the_state() -> None:
+    """DM-364, group ``q``, on the box its group left: ``/opt/<stranger>`` with
+    the machine's mark and nothing else -- what ``declared`` left of a service
+    whose option is off -- is not in ``pridem state``, neither in ``stacks`` nor
+    in ``components.services``. The pair, in the same answer: the blank and its
+    service are. The directory is taken away whatever the outcome."""
+    assert (OPT / "current").is_symlink(), "the group's box is installed"
+    stranger = Path("/opt/pridem-tier3-stranger")
+    assert not stranger.exists()
+    stranger.mkdir(mode=0o755)
+    try:
+        (stranger / ".pridem").write_text(f"{stranger.name}\n", encoding="utf-8")
+        code, out, err = _pridem("--json", "state")
+    finally:
+        shutil.rmtree(stranger)
+    assert code == 0, err
+    state = json.loads("\n".join(out))
+    stacks = [stack["stack"] for stack in state["stacks"]]
+    services = [one["stack"] for one in state["components"]["services"]]
+    print("DM-364 measure:", json.dumps({"stacks": stacks, "services": services}))
+    assert stranger.name not in stacks and stranger.name not in services
+    assert {STACK, SERVICE} <= set(stacks) and SERVICE in services
