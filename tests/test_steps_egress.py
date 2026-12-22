@@ -169,13 +169,17 @@ def test_the_list_is_the_cards_first_edition() -> None:
     Panel's backup server, by its address, on port 22 (08.12). Changed by
     DM-293: the Panel's way to the machine's releases, ``api.github.com`` of
     ``primer-panel``, the owner's word of 13.12 -- a host the blank has a row
-    of too."""
+    of too. Changed by DM-349: velo's way to the API of meet,
+    ``api.zzzz.stream``, the owner's word of 22.12. Changed by DM-296: the
+    blank's test row ``api.ipify.org``, tier 3's client half (22.12)."""
     assert sorted((row.product, row.host) for row in LISTING) == [
         ("primer-blank", "api.github.com"),
+        ("primer-blank", "api.ipify.org"),
         ("primer-panel", "5.45.76.50"),
         ("primer-panel", "api.github.com"),
         ("primer-panel", "ssh.github.com"),
         ("velo", "api.zoom.us"),
+        ("velo", "api.zzzz.stream"),
         ("velo", "chatgpt.com"),
         ("velo", "claude.ai"),
         ("velo", "oauth.telegram.org"),

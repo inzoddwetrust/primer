@@ -30,6 +30,7 @@ from pridem.steps.host import (
     HOST_PACKAGES,
     NETWORKS,
     PAUSED,
+    SYNCED,
     UNKNOWN,
     DaemonJson,
     EnsureNetwork,
@@ -114,7 +115,9 @@ def run(
         return plan.run()
 
 
-def preflight_calls(docker: bool = True) -> list[FakeCall]:
+def preflight_calls(docker: bool = True, synced: str | None = "yes") -> list[FakeCall]:
+    """What ``preflight`` asks; ``synced`` -- what ``timedatectl`` says of the
+    clock (DM-353), ``None`` -- not asked: the check ``time_sync`` off."""
     calls = [call("id", "-u", lines=("0",)), dpkg("docker.io", docker)]
     if docker:
         calls.append(
@@ -126,6 +129,8 @@ def preflight_calls(docker: bool = True) -> list[FakeCall]:
                 lines=("27.5.1",),
             )
         )
+    if synced is not None:
+        calls.append(call(*SYNCED, lines=(synced,)))
     return calls
 
 

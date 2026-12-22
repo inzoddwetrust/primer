@@ -167,6 +167,15 @@ def refuse(
     ctx.seen.setdefault(check, []).append(local_code(code, params))
 
 
+def asked(ctx: StepContext, check: str) -> bool:
+    """A check of the machine that warns and never stops a run (DM-353,
+    ``time_sync``): ``True`` -- it is on, the step asks what it checks; off in
+    the run's passport -- nothing is asked."""
+    if check not in CHECKS:
+        raise ValueError(f"no check {check!r} in CHECKS")
+    return check not in ctx.off
+
+
 class _Command:
     """``timeout`` not given: the run's ``limits.command`` (DM-309)."""
 

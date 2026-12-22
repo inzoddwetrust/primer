@@ -11,7 +11,10 @@ killed. Every step reads its fact back: a package is installed when
   check ``disk``), a living docker if docker is installed. It has no ``act``;
   it fails before any step acts. DNS is not its: ``ssl`` reads it before
   certbot, by the run's passport (FIX2 DM-309) -- ``dns_table`` is here, the
-  host's.
+  host's. The server's clock kept in step (the check ``time_sync``, DM-353):
+  ``timedatectl`` says ``NTPSynchronized=yes``, or a warning
+  ``clock-not-synced`` names why -- the run goes on; the machine does not set
+  the clock up. Off -- the command is not run.
 - ``wait_host_quiet`` -- ``cloud-init status --wait`` when cloud-init is
   installed (0 and 2, a recoverable error, go on; 1 is red), the
   ``apt-daily*`` timers stopped for the run, the ``apt-daily*`` services waited
@@ -50,7 +53,7 @@ from typing import ClassVar
 
 from pridem.events import Json, strings
 from pridem.files import atomic_write, private_dir
-from pridem.runner import Stream
+from pridem.runner import CommandNotStarted, Stream
 from pridem.stacks import names as machine
 from pridem.steps.base import (
     COMMAND,
@@ -60,6 +63,7 @@ from pridem.steps.base import (
     StepFailed,
     Verified,
     _Command,
+    asked,
     limit_of,
     local_code,
     refuse,
@@ -292,8 +296,9 @@ class Preflight(_HostStep):
     title = "Check the server"
     said = "{os}, {free_gib} GB free, docker {docker}"
     order = 1
-    checks: ClassVar[frozenset[str]] = frozenset({"os", "disk"})
+    checks: ClassVar[frozenset[str]] = frozenset({"os", "disk", "time_sync"})
     codes: ClassVar[dict[str, str]] = {
+        "clock-not-synced": "the server's clock is not kept in step: {why}",
         "not-ubuntu": "needs Ubuntu 24.04, found {found}",
         "not-root": "needs root, runs as uid {uid}",
         "disk-low": "{free_bytes} bytes free on {path}, needs {needs_bytes}",
@@ -352,7 +357,32 @@ class Preflight(_HostStep):
             if code != 0:
                 raise StepFailed("docker-dead")
             fact["docker"] = version[0] if version else ""
-        return Verified(fact)
+        if not asked(ctx, "time_sync"):  # off: the clock is not asked (DM-353)
+            return Verified(fact)
+        why = _not_synced(ctx)
+        fact["clock_synced"] = why is None
+        if why is None:
+            return Verified(fact)
+        return Verified(fact, warnings=(local_code("clock-not-synced", {"why": why}),))
+
+
+SYNCED = ["timedatectl", "show", "-p", "NTPSynchronized", "--value"]
+"""What systemd says of the clock: ``yes`` -- kept in step by NTP (DM-353)."""
+
+
+def _not_synced(ctx: StepContext) -> str | None:
+    """Why the server's clock is not kept in step, ``None`` when it is: the
+    answer of ``timedatectl``, its exit, or that it did not start."""
+    try:
+        code, lines = _out(ctx, SYNCED, expect=tuple(range(256)))
+    except CommandNotStarted as error:
+        return f"timedatectl did not start: {error.reason}"
+    said = lines[0].strip() if lines else ""
+    if code != 0:
+        return f"timedatectl exited {code}"
+    if said != "yes":
+        return f"NTPSynchronized={said or 'nothing'}"
+    return None
 
 
 class WaitHostQuiet(_HostStep):

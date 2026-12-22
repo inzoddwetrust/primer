@@ -320,6 +320,14 @@
       ],
       "type": "string"
     },
+    "time_sync": {
+      "description": "the server's clock is kept in step by NTP; not -- a warning, the run goes on (preflight, DM-353)",
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    },
     "types": {
       "description": "the types in a release are not stale off a test box",
       "enum": [

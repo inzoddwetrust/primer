@@ -495,6 +495,8 @@ CHECKS: dict[str, str] = {
     "params -- before anything is built or stopped (product_fit, DM-325)",
     "os": "the host is Ubuntu 24.04 (preflight)",
     "disk": "free disk is policies.host.disk_min_free at least (preflight)",
+    "time_sync": "the server's clock is kept in step by NTP; not -- a warning, "
+    "the run goes on (preflight, DM-353)",
     "host_quiet": "apt's services and timers are quiet for the run, and their "
     "timers run again after it (wait_host_quiet, restore_timers)",
     "host_packages": "the packages apt installed are there and dpkg is "

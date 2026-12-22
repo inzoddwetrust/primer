@@ -40,7 +40,14 @@ LISTING: tuple[Listed, ...] = (
     Listed("oauth.telegram.org", "velo", "sign-in in a browser (OIDC)", "comms v4.x"),
     Listed("claude.ai", "velo", "MCP: CIMD", "comms v4.x"),
     Listed("chatgpt.com", "velo", "MCP: CIMD", "comms v4.x"),
+    Listed("api.zzzz.stream", "velo", "meet API", "permanent"),
     Listed("api.github.com", "primer-blank", "tier 3 probe of the proxy", "permanent"),
+    Listed(
+        "api.ipify.org",
+        "primer-blank",
+        "tier 3 only: the client half of DM-296, a provider's API under an option",
+        "permanent",
+    ),
     Listed(
         "ssh.github.com",
         "primer-panel",
@@ -73,8 +80,14 @@ releases, 13.12, the owner's word (card DM-293): the API of GitHub, so the
 Panel offers a new release of the machine (the button of the machine, the
 command of a new server) without a release of its own. ``api.github.com`` is
 a row of the blank too: a row admits one product, and one host may be a row
-of two. Telegram and the Panel's other channels are comms', which has its own
-way out."""
+of two. velo's way to the API of meet, 22.12, the owner's word (card DM-349):
+meet is a product on its own server, velo its consumer as of Zoom -- the host
+under velo's option ``meet``. The blank's second row, 22.12, the
+dispatcher's answer to the gate of DM-296: a test row, for tier 3 alone -- the
+client half of a product calling another's API through the proxy under an
+option; the host is an echo service the machine already asks directly
+(``ECHO_SERVICES``). Telegram and the Panel's other channels are comms',
+which has its own way out."""
 
 
 UNLISTED = "{hosts} of egress are not in the list agreed with Primer for {product}"

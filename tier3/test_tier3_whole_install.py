@@ -284,10 +284,12 @@ def _passport(
     ssl: str = "self-signed",
     tls: tuple[str, str] | None = None,
     domains: dict[str, str] | None = None,
+    checks: dict[str, str] | None = None,
 ) -> Path:
     """A passport of the box; the blank declares ``languages: [en, ru]`` since
     ``BLANK_COMMIT`` 2e7580f, and an instance names its own (DM-46).
-    ``domains`` -- more than the two of the blank (DM-264)."""
+    ``domains`` -- more than the two of the blank (DM-264); ``checks`` --
+    ``policies.checks`` (DM-353)."""
     data = {
         "schema": 1,
         "version": version,
@@ -311,6 +313,7 @@ def _passport(
             },
             "backup": {"enabled": False},
             "timers": {"gc": "daily"},
+            **({"checks": checks} if checks is not None else {}),
         },
         "packages": packages or {},
         "cloud": {},
@@ -7959,13 +7962,16 @@ PORTS_VERBS = (
 )
 
 
-def _blank_with_ports(tmp: Path, mirror: Path) -> None:
+def _blank_with_ports(
+    tmp: Path, mirror: Path, also: Callable[[Path], None] | None = None
+) -> None:
     """The blank as a product with ports of its own, consistent as a whole
     (par0 14.3): ``host.ports`` -- ``10000/udp`` and ``10001/udp``; ``bridge``
     publishes the first and answers UDP there, ``turn`` the second and idles
     (both of the app's image, a healthcheck each, as the protocol asks); the
     env's ``PUBLIC_IP`` from the machine (``source: host``, DM-348) in
-    ``turn``; the verbs ``udp-ping`` and ``show-ip`` in ``turn``."""
+    ``turn``; the verbs ``udp-ping`` and ``show-ip`` in ``turn``. ``also`` --
+    more of the copy before it is pushed (DM-296: the provider)."""
     copy = _copy_of_blank(tmp, mirror, "ports")
     primer = copy / "primer.yaml"
     _replace_once(
@@ -8012,6 +8018,8 @@ def _blank_with_ports(tmp: Path, mirror: Path) -> None:
         )
         + "\n  postgres:\n",
     )
+    if also is not None:
+        also(copy)
     _push(copy, mirror, "DM-166, DM-348: the blank with ports of its own")
 
 
@@ -8212,3 +8220,227 @@ def test_probe_DM_166_udp_to_a_published_port_of_the_box_answers(
     said = (shown.steps[0].verify or {}).get("output")
     assert isinstance(said, list), said
     assert any(echoed.strip() == str(line).strip() for line in said), said
+
+
+def test_probe_DM_353_the_clock_of_the_runner_is_said_as_it_is(
+    tmp_path: Path,
+) -> None:
+    """DM-353, group e, on the box its group left: what ``timedatectl`` says
+    of the runner's clock, measured first; an update says it as it is --
+    ``yes``: no warning and ``clock_synced`` true; anything else: the warning
+    ``preflight:clock-not-synced`` with why, the run green all the same. The
+    pair: ``time_sync`` off -- no ``clock_synced`` in the fact, the warning
+    ``check-off`` alone."""
+    assert (OPT / "current").is_symlink(), "the group's box is installed"
+    said = _run(
+        ["timedatectl", "show", "-p", "NTPSynchronized", "--value"],
+        expect=tuple(range(256)),
+    )
+    on, printed = _install(_passport(tmp_path, version=430), "update")
+    off, off_printed = _install(
+        _passport(tmp_path, version=431, checks={"time_sync": "off"}), "update"
+    )
+
+    def seen(verdict: Verdict) -> dict[str, object]:
+        [preflight] = [s for s in verdict.steps if s.name == "preflight"]
+        return {
+            "result": verdict.result,
+            "fact": preflight.verify,
+            "warnings": [
+                w.model_dump()
+                for w in verdict.report.warnings or []
+                if w.name == "preflight"
+            ],
+        }
+
+    print("DM-353 measure:", json.dumps({"timedatectl": said, "on": seen(on),
+                                         "off": seen(off)}))  # fmt: skip
+    assert on.result == "green", printed
+    assert off.result == "green", off_printed
+    synced = said[-1:] == ["yes"]
+    found = seen(on)
+    fact = found["fact"]
+    assert isinstance(fact, dict) and fact["clock_synced"] is synced, found
+    codes = [w["code"] for w in found["warnings"]]  # type: ignore[attr-defined]
+    assert codes == ([] if synced else ["preflight:clock-not-synced"]), found
+    found = seen(off)
+    fact = found["fact"]
+    assert isinstance(fact, dict) and "clock_synced" not in fact, found
+    codes = [w["code"] for w in found["warnings"]]  # type: ignore[attr-defined]
+    assert codes == ["preflight:check-off"], found
+
+
+CONSUMER_KEYS_PATH = "/run/primer/consumer_keys"
+"""The provider's file of its consumers' keys (DM-296), a secret file."""
+
+CONSUMER_KEY = "dm296-consumer-key-of-the-client"  # noqa: S105 -- planted
+OTHER_KEY = "dm296-a-key-no-consumer-was-given"  # noqa: S105 -- planted
+
+CONSUMER_ROUTE = f'''
+    @app.get("/v1/consumer")
+    async def consumer(request: Request) -> Response:
+        """DM-296: 200 to a key of the consumers' file, 401 to any other."""
+        given = (request.headers.get("authorization") or "").removeprefix("Bearer ")
+        with open("{CONSUMER_KEYS_PATH}", encoding="utf-8") as file:
+            keys = [line.strip() for line in file if line.strip()]
+        known = bool(given) and any(hmac.compare_digest(given, k) for k in keys)
+        return Response(status_code=200 if known else 401)
+
+    return wrapped
+'''
+"""The provider's API in the copy's app: the key of a call against the file."""
+
+
+def _provider(copy: Path) -> None:
+    """The blank with ports made the provider: its consumers' keys in a secret
+    file of ``app``, the API that checks a call's key against it."""
+    _replace_once(
+        copy / "primer.yaml",
+        "  PUBLIC_IP:         { source: host, key: ip }\n",
+        "  PUBLIC_IP:         { source: host, key: ip }\n"
+        "  CONSUMER_KEYS:     { source: asked, file: { path: "
+        f"{CONSUMER_KEYS_PATH}, services: [app] }} }}\n",
+    )
+    _replace_once(
+        copy / "backend" / "app" / "main.py", "\n    return wrapped\n", CONSUMER_ROUTE
+    )
+
+
+def _consumer_call(tmp: Path, key: str) -> str:
+    """The status of one call to the provider's API through the box's nginx,
+    with ``key`` -- none: no header."""
+    header = ["-H", f"Authorization: Bearer {key}"] if key else []
+    lines = _run(
+        ["curl", "-k", "-sS", "--max-time", "10", "-H", f"Host: {API}", *header,
+         "-o", str(tmp / "consumer-body"), "-w", "%{http_code}",
+         "https://localhost/v1/consumer"],
+        expect=(0, 52, 35, 56),
+    )  # fmt: skip
+    return lines[-1] if lines else "000"
+
+
+def test_probe_DM_296_the_provider_answers_its_consumer_s_key_alone(
+    tmp_path: Path, mirror: Path
+) -> None:
+    """DM-296, the provider's half, group e: the blank with ports of its own
+    (DM-166), an API route and its consumers' keys in a secret file installs
+    green; a call through the box's nginx with the consumer's key -- ``200``;
+    with another key or none -- ``401``. Measured into the log first: the
+    statuses, the run's result."""
+    assert (OPT / "current").is_symlink(), "the group's box is installed"
+    _blank_with_ports(tmp_path, mirror, also=_provider)
+    keys = f"{CONSUMER_KEY}\n"
+    passport = _passport(tmp_path, version=440, asked={STACK: {"CONSUMER_KEYS": keys}})
+    verdict, printed = _install(passport, "update")
+    statuses = {
+        "own": _consumer_call(tmp_path, CONSUMER_KEY),
+        "other": _consumer_call(tmp_path, OTHER_KEY),
+        "none": _consumer_call(tmp_path, ""),
+    }
+    print("DM-296 provider measure:", json.dumps({"result": verdict.result,
+                                                  "statuses": statuses}))  # fmt: skip
+    assert verdict.result == "green", printed
+    assert statuses == {"own": "200", "other": "401", "none": "401"}, statuses
+    assert CONSUMER_KEY not in verdict.model_dump_json()
+
+
+PROVIDER_HOST = "api.ipify.org"
+"""The provider's API for the client's half (DM-296): the blank's test row of
+``LISTING`` -- tier 3 has one box, one product (contract 1 rule 8)."""
+
+CLIENT_CALL = """
+import json, os, sys, urllib.error, urllib.request
+url = os.environ.get("PROVIDER_URL", "")
+target = url if url.startswith("https://") else sys.argv[1]
+key = os.environ.get("PROVIDER_KEY", "")
+request = urllib.request.Request(target, headers={"Authorization": "Bearer " + key})
+try:
+    with urllib.request.urlopen(request, timeout=30) as answer:
+        said = answer.status
+except urllib.error.HTTPError as error:
+    said = error.code
+except (urllib.error.URLError, OSError) as error:
+    said = "not reached: " + str(getattr(error, "reason", error))
+print("CALL " + json.dumps({"proxy": os.environ.get("HTTPS_PROXY"), "url": url,
+                            "key": bool(key), "said": said}))
+"""
+"""Run in the client's app: the provider's API by its env, through the proxy
+when the app has one; with no URL in the env -- the provider's address all
+the same, to see that nothing lets it through."""
+
+
+def _client(tmp: Path, mirror: Path, *, egress: bool) -> None:
+    """The blank as the client: the provider's address (``param``) and its key
+    (``asked``) under the option ``provider``, in ``app``; with ``egress`` --
+    the provider's host under the same option."""
+    copy = _copy_of_blank(tmp, mirror, "client" if egress else "client-no-egress")
+    primer = copy / "primer.yaml"
+    _replace_once(
+        primer,
+        "  SERVICE_API_URL:",
+        "  PROVIDER_URL:      { source: param, when: provider }\n"
+        "  PROVIDER_KEY:      { source: asked, when: provider }\n"
+        "  SERVICE_API_URL:",
+    )
+    rows = f"egress:\n  - {{ host: {PROVIDER_HOST}, when: [provider] }}\n"
+    text = primer.read_text(encoding="utf-8")
+    primer.write_text(
+        text + "options: [provider]\n" + (rows if egress else ""), encoding="utf-8"
+    )
+    _replace_once(
+        copy / "docker-compose.yml",
+        "      SERVICE_API_URL: ${SERVICE_API_URL:?}\n",
+        "      SERVICE_API_URL: ${SERVICE_API_URL:?}\n"
+        "      PROVIDER_URL: ${PROVIDER_URL:?}\n"
+        "      PROVIDER_KEY: ${PROVIDER_KEY:?}\n",
+    )
+    _push(copy, mirror, f"DM-296: the blank as a client, egress {egress}")
+
+
+def _client_call() -> dict[str, object]:
+    lines = _run(
+        ["docker", "exec", _app(), "python", "-c", CLIENT_CALL,
+         f"https://{PROVIDER_HOST}/"],
+        timeout=180,
+    )  # fmt: skip
+    [line] = [x for x in lines if x.startswith("CALL ")]
+    found = json.loads(line.removeprefix("CALL "))
+    assert isinstance(found, dict)
+    return found
+
+
+def test_probe_DM_296_the_client_reaches_the_provider_under_its_option(
+    tmp_path: Path, mirror: Path
+) -> None:
+    """DM-296, the client's half, group g: the blank with the provider's
+    address and key under the option ``provider`` and its host in ``egress``
+    under the same option. On -- the call through the machine's proxy is
+    answered ``200``; off -- not reached; the option on and no row of
+    ``egress`` -- not reached. Measured into the log first: each call."""
+    assert (OPT / "current").is_symlink(), "the group's box is installed"
+    url = f"https://{PROVIDER_HOST}/"
+    given = {
+        "options": ["provider"],
+        "params": {STACK: {"PROVIDER_URL": url}},
+        "asked": {STACK: {"PROVIDER_KEY": CONSUMER_KEY}},
+    }
+    _client(tmp_path, mirror, egress=True)
+    on, on_printed = _install(_passport(tmp_path, version=450, **given), "update")  # type: ignore[arg-type]
+    called_on = _client_call()
+    off, off_printed = _install(_passport(tmp_path, version=451), "update")
+    called_off = _client_call()
+    _client(tmp_path, mirror, egress=False)
+    bare, bare_printed = _install(_passport(tmp_path, version=452, **given), "update")  # type: ignore[arg-type]
+    called_bare = _client_call()
+    print("DM-296 client measure:", json.dumps({
+        "on": [on.result, called_on], "off": [off.result, called_off],
+        "no egress": [bare.result, called_bare]}))  # fmt: skip
+    assert on.result == "green", on_printed
+    assert off.result == "green", off_printed
+    assert bare.result == "green", bare_printed
+    assert called_on["said"] == 200 and called_on["url"] == url, called_on
+    assert called_on["key"] is True and called_on["proxy"] == PROXY, called_on
+    assert called_off["said"] != 200, called_off
+    assert called_bare["said"] != 200 and called_bare["key"] is True, called_bare
+    for verdict in (on, off, bare):
+        assert CONSUMER_KEY not in verdict.model_dump_json()

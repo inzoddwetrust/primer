@@ -353,9 +353,9 @@ def scan(source: str) -> tuple[list[str], dict[str, set[str]], set[str]]:
     def visit(node: ast.AST, owner: str | None) -> None:
         for child in ast.iter_child_nodes(node):
             inside = child.name if isinstance(child, ast.ClassDef) else owner
-            if (
-                isinstance(child, ast.Call)
-                and getattr(child.func, "id", None) == "refuse"
+            if isinstance(child, ast.Call) and getattr(child.func, "id", None) in (
+                "refuse",
+                "asked",
             ):
                 named = child.args[1] if len(child.args) > 1 else None
                 if not isinstance(named, ast.Constant) or not isinstance(
@@ -385,7 +385,12 @@ def test_every_refusal_of_a_check_is_declared_by_its_step() -> None:
     """Over ``pridem/``: every ``refuse`` names a check of ``CHECKS`` its
     step declares; every check of ``CHECKS`` is refused somewhere; every
     check a step declares is refused in its module -- a switch of nothing
-    would be a lie to the Panel."""
+    would be a lie to the Panel.
+
+    Changed by DM-353 (the Master's word, 22.12): a check that warns and never
+    stops a run -- ``time_sync`` -- is ``asked(ctx, <check>)`` before what it
+    checks; the fence takes it as a ``refuse``: a literal, of ``CHECKS``,
+    declared by its step."""
     problems: list[str] = []
     used: set[str] = set()
     for path in sorted((REPO / "pridem").rglob("*.py")):
@@ -430,6 +435,13 @@ def helper(ctx):
     refuse(ctx, "disk", "low")
 class A(Step):
     checks = frozenset({"os"})
+""",
+    "asked, undeclared": """
+class A(Step):
+    checks = frozenset({"os"})
+    def verify(self, ctx):
+        if asked(ctx, "disk"):
+            pass
 """,
 }
 

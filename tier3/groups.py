@@ -138,6 +138,9 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("test_probe_DM_352_db_restore_runs_the_product_s_command", "r"),
     ("test_probe_DM_166_udp_to_a_published_port_of_the_box_answers", "r"),
     ("test_tier3_a_skin_built_into_a_frontend_built_from_the_root", "e"),
+    # meet's pack 3: the clock of the runner said as it is; the provider's half
+    ("test_probe_DM_353_the_clock_of_the_runner_is_said_as_it_is", "e"),
+    ("test_probe_DM_296_the_provider_answers_its_consumer_s_key_alone", "e"),
     ("test_probe_DM_147_sse_arrives_in_parts_through_the_path", "s"),
     ("test_probe_DM_267_a_body_over_the_route_s_limit_streams_through_the_path", "s"),
     ("test_probe_DM_271_only_the_paths_of_the_route_reach_the_app", "s"),
@@ -157,6 +160,8 @@ GROUPS: tuple[tuple[str, str], ...] = (
     # DM-237: the brand by a branch, update brand alone, the instance named
     ("test_probe_DM_237_brand_by_branch_and_update_brand_alone", "g"),
     ("test_tier3_a_job_runs_before_its_dependent_on_every_deploy", "g"),
+    # meet's pack 3: the client's half, under its option, through the proxy
+    ("test_probe_DM_296_the_client_reaches_the_provider_under_its_option", "g"),
     ("test_tier3_a_project_verb_runs_in_its_service", "t"),
     ("test_tier3_logs_restart_stop_start_and_a_read_only_session", "t"),
     # DM-264: a domain of the product routed into its dependency
