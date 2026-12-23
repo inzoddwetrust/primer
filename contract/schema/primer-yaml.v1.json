@@ -219,31 +219,6 @@
       "title": "Edition",
       "type": "object"
     },
-    "EgressParam": {
-      "additionalProperties": false,
-      "description": "A host of ``egress`` read from the passport (DM-387): ``param`` -- a key\nof the product's ``env`` with ``source: param``, whose value there is\n``https://<host>[:<port>]``; open when one of its options is on, as\n``EgressWhen``. Held against the list at a deploy, never at load.",
-      "properties": {
-        "param": {
-          "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
-          "title": "Param",
-          "type": "string"
-        },
-        "when": {
-          "items": {
-            "type": "string"
-          },
-          "minItems": 1,
-          "title": "When",
-          "type": "array"
-        }
-      },
-      "required": [
-        "param",
-        "when"
-      ],
-      "title": "EgressParam",
-      "type": "object"
-    },
     "EgressWhen": {
       "additionalProperties": false,
       "description": "A host of ``egress`` open when one of its options is on (rule 40).",
@@ -604,9 +579,6 @@
               },
               {
                 "$ref": "#/$defs/EgressWhen"
-              },
-              {
-                "$ref": "#/$defs/EgressParam"
               }
             ]
           },

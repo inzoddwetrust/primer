@@ -15,8 +15,7 @@ default (not ``${NAME:?}``) and one that is not a key of ``env`` are findings
 of the same code. ``pridem check`` refuses by the same ``refusal``. A host of
 a product's ``egress`` that is not a row of the list agreed with Primer for
 that product is refused first, before any command (``egress-unlisted``;
-``stacks/egress.py``), as is a passport's parameter that gives no host
-(``egress-param``, DM-387); ``product_fit`` said both before.
+``stacks/egress.py``): ``pridem check`` refuses it by the same ``unlisted``.
 Images carry ``pridem.stack``, ``pridem.release``, ``pridem.commit`` and
 ``pridem.service`` from the machine's override (``steps/compose.py``), which
 this step renders: the deploy's override (``<entry>.next.yml``), which
@@ -75,10 +74,9 @@ from pathlib import Path
 from typing import ClassVar
 
 from pridem.events import Json
-from pridem.stacks.egress import REFUSALS as EGRESS_REFUSALS
-from pridem.stacks.egress import egress_refusal
+from pridem.stacks.egress import UNLISTED, unlisted
 from pridem.stacks.env import file_keys
-from pridem.stacks.options import open_rows, switched_on
+from pridem.stacks.options import open_hosts, switched_on
 from pridem.stacks.passport import Passport
 from pridem.stacks.schema import Product, Service
 from pridem.stacks.seams import Pair
@@ -184,7 +182,7 @@ class Build(Step):
         "build": "build {services} of {entry} at {commit}",
         "path-outside": "{slot}: the package's path {from} leaves the package",
         **REFUSAL_CODES,
-        **EGRESS_REFUSALS,
+        "egress-unlisted": UNLISTED,
         "missing-release": "{slot}: {path} is not on the box",
         "no-image": "no image of {service} at {commit} after the build",
         "file-owner": "the user {service} runs as is not one its image knows",
@@ -239,7 +237,7 @@ class Build(Step):
             return False
         if passport is None:
             raise StepFailed("no-passport")
-        return bool(open_rows(stack, switched_on(passport)))
+        return bool(open_hosts(stack, switched_on(passport)))
 
     def _mounts(self, services: set[str]) -> list[PackageMount]:
         """The packages' binds of this entry's services (DM-19, DM-61)."""
@@ -399,12 +397,10 @@ class Build(Step):
 
     def check(self, ctx: StepContext) -> CheckResult:
         stack = self.compose.stack
-        if isinstance(stack, Product):
-            # said before anything by product_fit, but for a parameter the
-            # terminal was asked for since (DM-387)
-            refusal = egress_refusal(stack, self._passport())
-            if refusal is not None:
-                raise StepFailed(*refusal)
+        if isinstance(stack, Product) and (hosts := unlisted(stack)):
+            raise StepFailed(
+                "egress-unlisted", {"product": stack.name, "hosts": list[Json](hosts)}
+            )
         uninterpolated = config(ctx, self.compose, interpolate=False)
         keys = self.compose.stack.env
         files = file_keys(self.compose.stack)

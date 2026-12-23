@@ -8503,12 +8503,10 @@ when the app has one; with no URL in the env -- the provider's address all
 the same, to see that nothing lets it through."""
 
 
-def _client(
-    tmp: Path, mirror: Path, *, egress: bool, host: str = f"host: {PROVIDER_HOST}"
-) -> None:
+def _client(tmp: Path, mirror: Path, *, egress: bool) -> None:
     """The blank as the client: the provider's address (``param``) and its key
     (``asked``) under the option ``provider``, in ``app``; with ``egress`` --
-    the provider's host under the same option, ``host`` how the row names it."""
+    the provider's host under the same option."""
     copy = _copy_of_blank(tmp, mirror, "client" if egress else "client-no-egress")
     primer = copy / "primer.yaml"
     _replace_once(
@@ -8518,7 +8516,7 @@ def _client(
         "  PROVIDER_KEY:      { source: asked, when: provider }\n"
         "  SERVICE_API_URL:",
     )
-    rows = f"egress:\n  - {{ {host}, when: [provider] }}\n"
+    rows = f"egress:\n  - {{ host: {PROVIDER_HOST}, when: [provider] }}\n"
     text = primer.read_text(encoding="utf-8")
     primer.write_text(
         text + "options: [provider]\n" + (rows if egress else ""), encoding="utf-8"
@@ -8579,53 +8577,6 @@ def test_probe_DM_296_the_client_reaches_the_provider_under_its_option(
     assert called_off["said"] != 200, called_off
     assert called_bare["said"] != 200 and called_bare["key"] is True, called_bare
     for verdict in (on, off, bare):
-        assert CONSUMER_KEY not in verdict.model_dump_json()
-
-
-def test_probe_DM_387_the_param_s_host_on_the_box(tmp_path: Path, mirror: Path) -> None:
-    """DM-387, group ``d``, after the client's half of DM-296 and on its box:
-    the row of ``egress`` names the parameter, ``{param: PROVIDER_URL, when:
-    [provider]}``. The passport with the listed host -- green, the call goes
-    through the machine's proxy. The pair: the passport with another host --
-    red at ``product_fit`` with the host and the parameter, before any build:
-    the ``app`` is the container it was, and still reaches the listed one.
-    Measured into the log first."""
-    assert (OPT / "current").is_symlink(), "the group's box is installed"
-    _client(tmp_path, mirror, egress=True, host="param: PROVIDER_URL")
-
-    def update(version: int, url: str) -> tuple[Verdict, str]:
-        passport = _passport(
-            tmp_path,
-            version=version,
-            options=["provider"],
-            params={STACK: {"PROVIDER_URL": url}},
-            asked={STACK: {"PROVIDER_KEY": CONSUMER_KEY}},
-        )
-        return _install(passport, "update")
-
-    url = f"https://{PROVIDER_HOST}/"
-    own, own_printed = update(453, url)
-    called, was = _client_call(), _app()
-    red, red_printed = update(454, "https://example.org")
-    still, now = _client_call(), _app()
-    failed = [
-        (s.name, s.reason.model_dump() if s.reason else None)
-        for s in red.steps
-        if s.status == "failed"
-    ]
-    print("DM-387 measure:", json.dumps({
-        "own": [own.result, called], "other": [red.result, failed, still],
-        "app": [was, now]}, default=str))  # fmt: skip
-    assert own.result == "green", own_printed
-    assert called["said"] == 200 and called["proxy"] == PROXY, called
-    assert red.result == "red", red_printed
-    [(name, reason)] = failed
-    assert name == "product_fit" and reason is not None, failed
-    assert reason["code"] == "product_fit:egress-unlisted", failed
-    assert "example.org (PROVIDER_URL)" in json.dumps(reason), failed
-    assert now == was, "the red deploy touched the app"
-    assert still["said"] == 200 and still["url"] == url, still
-    for verdict in (own, red):
         assert CONSUMER_KEY not in verdict.model_dump_json()
 
 

@@ -150,8 +150,6 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("test_probe_DM_353_the_clock_of_the_runner_is_said_as_it_is", "d"),
     ("test_probe_DM_296_the_provider_answers_its_consumer_s_key_alone", "d"),
     ("test_probe_DM_296_the_client_reaches_the_provider_under_its_option", "d"),
-    # the provider's host by the passport's parameter: its own, then another's
-    ("test_probe_DM_387_the_param_s_host_on_the_box", "d"),
     # nginx of the box comes up with 127.0.0.2:443 taken
     ("test_probe_DM_374_the_edge_comes_up_with_127_0_0_2_443_taken", "d"),
     # h -- a job on every deploy, the passport the commit does not fit (DM-325:
