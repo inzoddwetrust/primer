@@ -10,8 +10,9 @@ each, in this order (``CHECKS``):
 - ``primer_yaml`` -- ``primer.yaml`` by the machine's loader (``invalid``: every
   problem with its path and rule; the paths of an ``app`` are plain ones), then
   the hosts of a product's ``egress`` against the list agreed with Primer by
-  ``unlisted``, the function ``build`` refuses by (``egress-unlisted``, every
-  such host named; the checks after it still run);
+  ``unlisted``, the function the box refuses by (``egress-unlisted``, every
+  such host named; the checks after it still run); a host a passport's
+  parameter gives (``egress_params`` of the fact) is the box's to hold;
 - ``primer_lock`` -- ``primer.lock`` by the machine's loader and ``check_lock``
   (``lock-missing``, ``lock-range``; a commit that is not a full sha is
   ``invalid``, ``R3.lock-commit``), then each locked tag against its
@@ -103,7 +104,13 @@ from pridem.stacks.loader import ContractError
 from pridem.stacks.lock import check_lock, load_primer_lock
 from pridem.stacks.package import PACKAGE_FILE
 from pridem.stacks.routes import targets
-from pridem.stacks.schema import Product, Service, egress_hosts, load_primer_yaml
+from pridem.stacks.schema import (
+    Product,
+    Service,
+    egress_hosts,
+    egress_params,
+    load_primer_yaml,
+)
 from pridem.steps.base import StepContext, StepFailed
 from pridem.steps.compose import (
     REFUSAL_CODES,
@@ -242,6 +249,8 @@ def _primer_yaml(checked: Checked) -> None:
         }
         if isinstance(stack, Product):
             fact["egress"] = list[Json](egress_hosts(stack))
+            if params := egress_params(stack):  # their hosts are the passport's
+                fact["egress_params"] = list[Json](params)
         return fact
 
     checked.steps.append(_record(checked.root.name, "primer_yaml", 1, run))

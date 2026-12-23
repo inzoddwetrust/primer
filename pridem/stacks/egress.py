@@ -5,9 +5,13 @@ internal (protocol 4.1) -- but for a service publishing a port of its
 ``host.ports``, which joins the open network too (DM-166). In transition it
 declares ``egress`` -- the hosts it still reaches itself -- and the machine's
 proxy lets it reach exactly those. A host of ``egress`` must be a row of this
-list for that product: ``pridem check`` and the box (``build``, before
-anything is built) refuse any other by the same function, ``unlisted``
-(protocol 10.1).
+list for that product: ``pridem check`` and the box refuse any other by the
+same function, ``unlisted`` (protocol 10.1). A host may come from a parameter
+of the passport (``{param, when}``, DM-387): there is no passport in ``pridem
+check``, so the box alone holds it against the list. The box refuses by
+``egress_refusal`` twice: in ``product_fit``, before anything is built or
+stopped, and in ``build``, once the terminal was asked for what the passport
+lacked.
 
 The list is the machine's data, one for every instance, changed by a release of
 the machine: a new host is a row by the owner's word, a channel that moved to
@@ -18,7 +22,10 @@ another.
 
 from dataclasses import dataclass
 
-from pridem.stacks.schema import Product, egress_hosts
+from pridem.events import Json
+from pridem.stacks.options import Reached, open_rows, reached, switched_on
+from pridem.stacks.passport import Passport
+from pridem.stacks.schema import EgressParam, Product, egress_hosts
 
 
 @dataclass(frozen=True)
@@ -91,7 +98,18 @@ which has its own way out."""
 
 
 UNLISTED = "{hosts} of egress are not in the list agreed with Primer for {product}"
-"""The text of ``egress-unlisted``, for ``build`` and ``pridem check`` alike."""
+"""The text of ``egress-unlisted``, for ``product_fit``, ``build`` and
+``pridem check`` alike."""
+
+UNREAD = (
+    "no host of egress is read from the parameter {param} of the passport "
+    "({why}): its value must be https://<host> or https://<host>:<port>"
+)
+"""The text of ``egress-param`` (DM-387). The value is not said: an address may
+hold a password somebody wrote into it."""
+
+REFUSALS: dict[str, str] = {"egress-unlisted": UNLISTED, "egress-param": UNREAD}
+"""The codes of ``egress_refusal``."""
 
 
 def listed(product: str) -> frozenset[str]:
@@ -116,3 +134,34 @@ def unlisted(product: Product) -> list[str]:
     proxy of a box opens the hosts of the options on (``stacks/options.py``)."""
     allowed = listed(product.name)
     return [host for host in egress_hosts(product) if host not in allowed]
+
+
+def egress_refusal(
+    product: Product, passport: Passport | None, *, asking: bool = False
+) -> tuple[str, dict[str, Json]] | None:
+    """Why the product's ``egress`` is refused on this box, a code of
+    ``REFUSALS`` and its parameters; ``None`` -- every host is agreed. A
+    parameter of a row in force: its value reads as a host (``egress-param``),
+    the host is a row of the list and the port one of that row's
+    (``egress-unlisted``, the parameter named beside it -- the proxy opens a
+    host on its row's ports alone). A row whose options are off is not read.
+    ``asking`` -- the terminal will be asked for a value the passport lacks: a
+    missing one is not judged yet. No passport -- the names alone."""
+    off_list = unlisted(product)
+    if passport is not None:
+        given = passport.params.get(product.name, {})
+        open_on = ports(product.name)
+        for entry in open_rows(product, switched_on(passport)):
+            if not isinstance(entry, EgressParam):
+                continue
+            found = reached(given.get(entry.param))
+            if not isinstance(found, Reached):
+                if found == "missing" and asking:
+                    continue
+                return "egress-param", {"param": entry.param, "why": found}
+            if found.port not in open_on.get(found.host, ()):
+                port = "" if found.port == 443 else f":{found.port}"
+                off_list.append(f"{found.host}{port} ({entry.param})")
+    if not off_list:
+        return None
+    return "egress-unlisted", {"product": product.name, "hosts": list[Json](off_list)}

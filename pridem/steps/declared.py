@@ -24,7 +24,10 @@ it, the release in place untouched and still running. Before it a domain the
 passport lacked was found by ``nginx`` alone, after ``up`` of the new
 commit. ``asked`` and ``params`` are judged only when nobody is there to ask
 (the Panel's passport, no terminal); at the terminal ``render_env`` asks for
-them. It is the check ``product_fit`` (``policies.checks``).
+them. It is the check ``product_fit`` (``policies.checks``). The hosts of
+``egress`` are held against the agreed list here too, those of the passport's
+parameters among them (``egress_refusal``, DM-387) -- the list is Primer's, so
+no check of the passport's turns that off.
 """
 
 import os
@@ -39,6 +42,8 @@ from pridem.stacks.declared import (
     declared_of,
     lacking,
 )
+from pridem.stacks.egress import REFUSALS as EGRESS_REFUSALS
+from pridem.stacks.egress import egress_refusal
 from pridem.stacks.loader import ContractError
 from pridem.stacks.lock import parse_primer_lock
 from pridem.stacks.options import switched_on
@@ -238,6 +243,7 @@ class ProductFit(Step):
         "release in place runs on; add them to the passport",
         "product-fit-unread": "the commit or the passport is not read: the "
         "sources steps ran out of order",
+        **EGRESS_REFUSALS,
     }
 
     def __init__(
@@ -275,6 +281,11 @@ class ProductFit(Step):
                 **{kind: list[Json](names) for kind, names in found.items()},
             }
             refuse(ctx, "product_fit", "product-fit", params)
+        product = self.resolved.product
+        if product is not None:
+            refusal = egress_refusal(product, self.fetched.passport, asking=self.asking)
+            if refusal is not None:
+                raise StepFailed(*refusal)
         return CheckResult(False)
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:

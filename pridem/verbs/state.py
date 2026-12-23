@@ -76,7 +76,7 @@ from pridem.runner import RunnerError, Stream
 from pridem.stacks import names as machine
 from pridem.stacks.loader import ContractError
 from pridem.stacks.lock import load_primer_lock
-from pridem.stacks.options import open_hosts, switched_on
+from pridem.stacks.options import open_rows, switched_on
 from pridem.stacks.passport import Package, Passport
 from pridem.stacks.schema import App, Product, Service, load_primer_yaml
 from pridem.stacks.seams import installed
@@ -721,7 +721,7 @@ def _own_labels(
         made = load_primer_yaml(current.resolve() / "primer.yaml")
     except (ContractError, OSError):
         return MACHINE_LABELS
-    needed = isinstance(made, Product) and open_hosts(made, switched_on(passport))
+    needed = isinstance(made, Product) and open_rows(made, switched_on(passport))
     return MACHINE_LABELS if needed else without
 
 

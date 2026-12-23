@@ -386,7 +386,8 @@ class Egress(Step):
         passport = self.fetched.passport
         if passport is None:
             raise StepFailed("no-passport")
-        return open_hosts(self.product, switched_on(passport))
+        params = passport.params.get(self.product.name)
+        return open_hosts(self.product, switched_on(passport), params)
 
     def _files(self) -> list[Path]:
         return [

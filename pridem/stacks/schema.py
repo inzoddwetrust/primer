@@ -20,7 +20,9 @@ and is checked by the product's own build -- it has no ``mount`` and no
 still reaches itself, through the machine's proxy -- is a list of host names:
 lowercase labels, at least two, the last not all digits; a pattern, a port, a
 path, a scheme or an address is refused at the field layer (``S.egress-host``),
-a host named twice in the rule layer (``S.egress-duplicate``). The proxy's
+a host named twice in the rule layer (``S.egress-duplicate``). A row may take
+its host from a parameter of the passport, ``{param, when}`` (DM-387): the key
+is one of ``env`` with ``source: param`` (``S.egress-param``). The proxy's
 address reaches the product as ``HTTPS_PROXY`` and ``https_proxy``
 (``PROXY_VARIABLES``), names of the machine: a key of the product's ``env`` with
 either name is refused (``S.egress-env``). Whether a host is in the list agreed
@@ -198,6 +200,11 @@ RULES = {
         "link-local or reserved one",
     ),
     "S.egress-duplicate": (0, "protocol 4.2: an egress host is named once"),
+    "S.egress-param": (
+        0,
+        "protocol 4.2: an egress row by param names a key of env with source: "
+        "param, under that key's own option",
+    ),
     "S.option-name": (0, "an option is named ^[a-z][a-z0-9_]*$"),
     "S.name": (0, "a name is ^[a-z0-9][a-z0-9_-]{0,62}$"),
     "S.name-reserved": (
@@ -1005,14 +1012,29 @@ class EgressWhen(Strict):
     when: Annotated[list[Option], Field(min_length=1)]
 
 
+class EgressParam(Strict):
+    """A host of ``egress`` read from the passport (DM-387): ``param`` -- a key
+    of the product's ``env`` with ``source: param``, whose value there is
+    ``https://<host>[:<port>]``; open when one of its options is on, as
+    ``EgressWhen``. Held against the list at a deploy, never at load."""
+
+    param: EnvKey
+    when: Annotated[list[Option], Field(min_length=1)]
+
+
 def _egress_form(value: object) -> str:
-    """A mapping is the form ``{host, when}``; anything else is a host name --
-    so a bad name is reported as a name, not as both forms."""
-    return "when" if isinstance(value, dict) else "host"
+    """A mapping is the form ``{param, when}`` or ``{host, when}``; anything
+    else is a host name -- so a bad name is reported as a name, not as every
+    form."""
+    if not isinstance(value, dict):
+        return "host"
+    return "param" if "param" in value else "when"
 
 
 EgressEntry = Annotated[
-    Annotated[EgressHost, Tag("host")] | Annotated[EgressWhen, Tag("when")],
+    Annotated[EgressHost, Tag("host")]
+    | Annotated[EgressWhen, Tag("when")]
+    | Annotated[EgressParam, Tag("param")],
     Discriminator(_egress_form),
 ]
 
@@ -1561,10 +1583,21 @@ def _s_egress(stack: Product | Service) -> list[Problem]:
         return []
     out: list[Problem] = []
     seen: set[str] = set()
-    for index, host in enumerate(egress_hosts(stack)):
-        if host in seen:
-            out.append(problem_at(("egress", index), "S.egress-duplicate", f"{host!r}"))
-        seen.add(host)
+    for index, entry in enumerate(stack.egress):
+        # a name has a dot, a key has none: a host is no param's twin
+        name = _egress_name(entry)
+        if name in seen:
+            out.append(problem_at(("egress", index), "S.egress-duplicate", f"{name!r}"))
+        seen.add(name)
+        if not isinstance(entry, EgressParam):
+            continue
+        at, var = ("egress", index, "param"), stack.env.get(entry.param)
+        if not isinstance(var, Param):
+            why = f"{entry.param!r} is no key of env with source: param"
+            out.append(problem_at(at, "S.egress-param", why))
+        elif var.when is not None and set(entry.when) != {var.when}:
+            why = f"{entry.param!r} is under when: {var.when}"
+            out.append(problem_at(at, "S.egress-param", why))
     for key in stack.env:
         if key in PROXY_VARIABLES:
             out.append(
@@ -1573,9 +1606,21 @@ def _s_egress(stack: Product | Service) -> list[Problem]:
     return out
 
 
+def _egress_name(entry: str | EgressWhen | EgressParam) -> str:
+    if isinstance(entry, str):
+        return entry
+    return entry.param if isinstance(entry, EgressParam) else entry.host
+
+
 def egress_hosts(product: Product) -> list[str]:
-    """Every host ``egress`` declares, in its order, whatever its options."""
-    return [e if isinstance(e, str) else e.host for e in product.egress]
+    """Every host ``egress`` names, in its order, whatever its options; a host
+    of a parameter is the passport's to say (``egress_params``)."""
+    return [_egress_name(e) for e in product.egress if not isinstance(e, EgressParam)]
+
+
+def egress_params(product: Product) -> list[str]:
+    """The parameters ``egress`` reads a host from, in its order (DM-387)."""
+    return [e.param for e in product.egress if isinstance(e, EgressParam)]
 
 
 def _duplicates(names: Sequence[str], path: tuple[str, ...]) -> list[Problem]:
