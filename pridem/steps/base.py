@@ -148,7 +148,8 @@ class StepContext:
     DM-309): ``refuse`` on one of them goes on."""
     presses: "Presses[StepContext] | None" = None
     """How a person's "Check the key" reaches the step (DM-377); ``None`` --
-    nobody to press: a run of a timer, ``doctor``. A step does not wait then."""
+    nobody to press: a run of a timer or of the Panel by itself, ``doctor``. A
+    step does not wait then."""
     seen: dict[str, list[Code]] = field(default_factory=dict)
     """What each check that is off would have stopped the step on, in order:
     the plan says it in the check's warning."""

@@ -52,6 +52,7 @@ REFUSALS: Mapping[str, str] = {
     "agent-arguments": "agent takes no arguments and no flags",
     "no-verdict-json": "{verb} writes no verdict: --json has nothing to print",
     "not-a-timer-verb": "{verb} is not run by a timer: --timer does not apply",
+    "unattended-alone": "--unattended goes with --command: the console is a person",
     "command-and-timer": "--command and --timer: a run comes from one of them",
     "no-verdict-command": ("{verb} writes no verdict: --command has nothing to carry"),
     "command-id": (

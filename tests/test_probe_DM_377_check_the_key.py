@@ -31,10 +31,11 @@ from test_probe_DM_364_state_not_installed import _box as state_box
 from test_steps_keys import ADDRESS, PUBLIC, _KeygenRunner, keygen, lsremote
 from test_types_after_finalize import _dry, _step, _write_key_in_place
 
+from pridem.cli import run as cli
 from pridem.events import Json
 from pridem.interrupt import Interrupt
 from pridem.plan import StackSteps
-from pridem.press import press
+from pridem.press import Presses, press
 from pridem.report.schema import Verdict
 from pridem.runner import FakeCall, Stream
 from pridem.stacks.options import open_hosts, switched_on
@@ -47,7 +48,7 @@ from pridem.steps.host import ECHO_SERVICES
 from pridem.steps.keys import DeployKey, WriteKey, write_ssh_config
 from pridem.steps.passport import PASSPORT_COPY
 from pridem.steps.sources import remote_target
-from pridem.verbs import plans
+from pridem.verbs import deploy, plans
 from pridem.verbs.base import Context
 from pridem.verbs.plans import signature_of
 from pridem.verbs.run import Planned, run_plan_verb
@@ -233,6 +234,59 @@ def test_probe_DM_377_a_timer_s_run_waits_for_nobody(fs_root: Path) -> None:
     assert not run.mark.exists() and not holders(run.root / LOCK)
 
 
+def test_probe_DM_377_an_automatic_update_waits_for_nobody(
+    fs_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Panel's command ``update`` with ``attended: false`` on a server
+    whose key does not work: the agent runs it ``--unattended``, it is red
+    ``no-access`` at once, its verdict is with the Panel, the box is free --
+    ``ssl renew`` of the timer takes the lock after it. The pair: the same
+    command with no field is a person's -- its run comes to the wait."""
+    waited: list[str] = []
+
+    def wait(self: Presses[StepContext], interrupt: Interrupt) -> None:
+        waited.append(self.path.read_text().strip())
+        raise RuntimeError("the run waits for a press")  # never in this process
+
+    monkeypatch.setattr(Presses, "wait", wait)
+    key = StackSteps("pridem-sources", [DeployKey(ADDRESS, fs_root)], root=True)
+    monkeypatch.setattr(deploy, "deploy_plan", lambda *_: Planned([key]))
+    copy = fs_root / PASSPORT_COPY
+    copy.write_text(copy.read_text().replace("ssl: letsencrypt", "ssl: defer"))
+    clock = Clock()
+    panel, pauses = AgentPanel(clock), Pauses(clock)
+    script = _KeygenRunner(keygen(fs_root), _look(fs_root, DENIED))
+    machine = PridemInProcess(fs_root, machine=script)
+    agent = _agent(fs_root, panel, machine, pauses, [])
+    panel.queue += [
+        {"verb": "update", "args": {}, "attended": False},
+        {"verb": "update", "args": {}},
+    ]
+    agent.turn()
+    line = ("pridem", "--json", "--command", "cmd-1", "--unattended", "update")
+    assert machine.calls == [line]
+    [kept] = panel.verdicts.values()
+    [step] = kept.envelope.verdict.steps
+    assert step.reason is not None and step.reason.code == "deploy_key:no-access"
+    assert waited == [] and not (agent.root / KEY_WAIT).exists()
+    assert not holders(agent.root / LOCK)
+    renewed = io.StringIO()
+    code = cli(
+        ["--json", "--timer", "ssl", "renew"],
+        root=agent.root,
+        out=renewed,
+        err=io.StringIO(),
+        runner=_KeygenRunner(),
+        fs_root=fs_root,
+    )
+    renewal = Verdict.model_validate_json(renewed.getvalue())  # no box-busy
+    assert (code, renewal.verb, renewal.result) == (0, "ssl renew", "green")
+    agent.turn()  # the pair
+    assert machine.calls[-1] == ("pridem", "--json", "--command", "cmd-2", "update")
+    assert len(waited) == 1
+    script.assert_consumed()
+
+
 # --- row 4: "Check the key" ----------------------------------------------------------
 
 
@@ -305,8 +359,6 @@ def test_a_press_no_run_waits_for_is_refused(fs_root: Path) -> None:
 
 
 def _key_look(fs_root: Path, run_id: str) -> tuple[int, str]:
-    from pridem.cli import run as cli
-
     err = io.StringIO()
     code = cli(
         ["--json", "key-look", run_id],

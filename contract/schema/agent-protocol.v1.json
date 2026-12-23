@@ -525,6 +525,7 @@
             "token-missing",
             "token-short",
             "try-twice",
+            "unattended-alone",
             "unexpected-arguments",
             "unknown-option",
             "unknown-verb",
@@ -561,7 +562,7 @@
     },
     "Command": {
       "additionalProperties": false,
-      "description": "``GET commands/next``: a verb of the machine and its arguments, as the\nconsole would run it; ``expires_at`` -- after it the command is not taken\n(``PRIMER-PANEL-TZ-2`` 6: the Panel expires it); ``confirmed_at`` -- when a\nperson confirmed a destructive one, before ``expires_at``. The agent checks\nit against the verb's own schema. The confirmation is bound to the server\nby the verb itself: a destructive verb of the machine names the server in\nits ``--confirm``.",
+      "description": "``GET commands/next``: a verb of the machine and its arguments, as the\nconsole would run it; ``expires_at`` -- after it the command is not taken\n(``PRIMER-PANEL-TZ-2`` 6: the Panel expires it); ``confirmed_at`` -- when a\nperson confirmed a destructive one, before ``expires_at``. The agent checks\nit against the verb's own schema. The confirmation is bound to the server\nby the verb itself: a destructive verb of the machine names the server in\nits ``--confirm``.\n\n``attended`` (DM-377) -- a person started it and is there to press \"Check\nthe key\"; ``false`` -- the Panel by itself (an automatic update): the run\nwaits for nobody, a key without access is red at once. Absent -- ``true``,\nas every command of a Panel before it; ``true`` is never written, so an\nolder machine reads the command as it was.",
       "properties": {
         "args": {
           "additionalProperties": {
@@ -569,6 +570,11 @@
           },
           "title": "Args",
           "type": "object"
+        },
+        "attended": {
+          "default": true,
+          "title": "Attended",
+          "type": "boolean"
         },
         "confirmed_at": {
           "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ$",

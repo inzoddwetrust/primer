@@ -273,13 +273,20 @@ class Command(Strict):
     person confirmed a destructive one, before ``expires_at``. The agent checks
     it against the verb's own schema. The confirmation is bound to the server
     by the verb itself: a destructive verb of the machine names the server in
-    its ``--confirm``."""
+    its ``--confirm``.
+
+    ``attended`` (DM-377) -- a person started it and is there to press "Check
+    the key"; ``false`` -- the Panel by itself (an automatic update): the run
+    waits for nobody, a key without access is red at once. Absent -- ``true``,
+    as every command of a Panel before it; ``true`` is never written, so an
+    older machine reads the command as it was."""
 
     id: CommandId
     verb: Text
     args: dict[str, Json]
     expires_at: Moment
     confirmed_at: Moment | None = Field(default=None, exclude_if=_absent)
+    attended: bool = Field(default=True, exclude_if=lambda value: value is True)
 
     @model_validator(mode="after")
     def _confirmed_in_time(self) -> "Command":

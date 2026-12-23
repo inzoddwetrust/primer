@@ -8,8 +8,9 @@ is gone, looks at the repository once. A press finds the mark or is refused
 (``key-not-waiting``): none is left over for a wait that begins later.
 
 ``Presses`` is made for a run a person started -- of the Panel or of the
-console. A run of a timer has none: nobody is there to press, and its step
-without access is red at once.
+console. A run of a timer, and one the Panel began by itself (``attended:
+false``, an automatic update), has none: nobody is there to press, and its
+step without access is red at once.
 """
 
 from collections.abc import Callable

@@ -461,7 +461,9 @@ class Agent:
         if verb.name in TO_A_RUN:
             self._to_a_run(command, argv)
             return
-        line = [self.executable, "--json", "--command", command.id, verb.name, *argv]
+        nobody = [] if command.attended else ["--unattended"]  # DM-377
+        line = [self.executable, "--json", "--command", command.id, *nobody]
+        line += [verb.name, *argv]
         while True:
             ran = self._run(command, line)
             if ran != "busy":

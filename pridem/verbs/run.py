@@ -468,8 +468,11 @@ def _verdict(
             sink=_Sinks(journal, console),
             finally_=planned.finally_,
             interrupt=ctx.interrupt,
-            # nobody presses a key of a timer's run: it never waits (DM-377)
-            presses=None if ctx.timer else Presses[StepContext](box.root, run_id),
+            # nobody presses a key of a timer's run nor of one the Panel began
+            # by itself: they never wait (DM-377)
+            presses=None
+            if ctx.timer or ctx.unattended
+            else Presses[StepContext](box.root, run_id),
         )
         if console is not None:
             server = passport.server.name if passport is not None else None

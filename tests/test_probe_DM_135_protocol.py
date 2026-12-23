@@ -360,3 +360,18 @@ def test_every_message_is_in_the_list() -> None:
         and value.__name__ != "SignedHeaders"
     }
     assert models == set(MESSAGES)
+
+
+def test_a_command_says_attended_only_when_nobody_started_it() -> None:
+    """DM-377: absent -- a person, as every command of a Panel before the
+    field; ``true`` is not written, so an older machine reads the command."""
+    body: Body = {
+        "id": "cmd-1",
+        "verb": "update",
+        "args": {},
+        "expires_at": "2026-12-23T10:10:00Z",
+    }
+    plain = Command.model_validate(body)
+    assert plain.attended is True and plain.model_dump(mode="json") == body
+    alone = Command.model_validate({**body, "attended": False})
+    assert alone.model_dump(mode="json") == {**body, "attended": False}

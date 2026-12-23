@@ -275,6 +275,8 @@ class AgentPanel:
         }
         if queued.get("confirmed"):
             given["confirmed_at"] = self.clock().strftime(STAMP)
+        if "attended" in queued:  # DM-377
+            given["attended"] = queued["attended"]
         message = CommandMessage.model_validate(given)
         self.given[number] = given
         self.owners[number] = box

@@ -264,6 +264,7 @@ def test_a_holder_that_cannot_be_named_is_said_so(
         (["--command", "-x", "update"], "--command: an id"),
         (["--command", "a" * 129, "update"], "--command: an id"),
         (["--command", "c1", "--timer", "gc"], "--command and --timer"),
+        (["--unattended", "update"], "goes with --command"),  # DM-377
         (["--command", "c1", "state"], "writes no verdict"),
         (["--command", "c1", "version"], "writes no verdict"),
         (["--command", "c1", "ssl", "status"], "writes no verdict"),

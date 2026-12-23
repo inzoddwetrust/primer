@@ -9,8 +9,9 @@ A run a person started waits for their "Check the key" under the box's lock,
 with no term and no request of its own (DM-377, the owner's word 23.12;
 ``pridem.press``): the press is one ``git ls-remote`` at once -- the key works
 and the run goes on, or the answer is said and the run waits for the next
-press. ``stop-run`` ends the wait. A run of a timer, with nobody to press, is
-red ``no-access`` at once. A key in place that works is asked of nobody.
+press. ``stop-run`` ends the wait. A run of a timer, or one the Panel began by
+itself (an automatic update), has nobody to press it: it is red
+``no-access`` at once. A key in place that works is asked of nobody.
 
 ssh goes through the
 machine's ``ssh_config``: ``Host <alias>`` per repository with its user, its

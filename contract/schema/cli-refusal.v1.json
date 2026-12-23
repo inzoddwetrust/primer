@@ -178,6 +178,7 @@
             "token-missing",
             "token-short",
             "try-twice",
+            "unattended-alone",
             "unexpected-arguments",
             "unknown-option",
             "unknown-verb",

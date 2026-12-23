@@ -1,14 +1,15 @@
 """Command-line entry point: the command line turned into a verb's arguments.
 
-``pridem [--json] [--timer | --command <id>] <verb> [arguments] [--option
-[value] ...]``. Parsing is all this module does; a verb's schema and run live
+``pridem [--json] [--timer | --command <id> [--unattended]] <verb> [arguments]
+[--option [value] ...]``. Parsing is all this module does; a verb's schema and run live
 in ``pridem.verbs``. ``--timer`` says a timer of the box started the verb (its
 actor is the machine), and only a verb a timer runs takes it. ``--command``
 names the command of the Panel's queue the agent runs the verb for (DM-138):
 its id goes to the journal's header, the lock and the verdict, the actor is
 the Panel; a run that ends with no verdict is refused it -- which one is the
 registry's to say (``Verb.without_verdict``, DM-198: a verb with none, and
-``ssl status``, ``db connect``). ``--json`` may also follow the verb.
+``ssl status``, ``db connect``). ``--unattended`` says no person started that
+command (DM-377): its run waits for no press. ``--json`` may also follow the verb.
 ``pridem agent`` runs the box's agent (DM-141): it takes no argument
 and is no verb of ``VERBS``; ``pridem agent install`` makes it the box's
 service (DM-143). Anything refused before a run -- an unknown verb,
@@ -74,16 +75,18 @@ from pridem.verbs.base import BOX_ROOT, ask_terminal
 @click.option("--json", "as_json", is_flag=True)
 @click.option("--timer", "by_timer", is_flag=True)
 @click.option("--command", "command", default=None)
+@click.option("--unattended", "unattended", is_flag=True)
 @click.argument("verb")
 @click.argument("rest", nargs=-1, type=click.UNPROCESSED)
 def _command(
     as_json: bool,
     by_timer: bool,
     command: str | None,
+    unattended: bool,
     verb: str,
     rest: tuple[str, ...],
-) -> tuple[str, bool, bool, str | None, tuple[str, ...]]:
-    return verb, as_json, by_timer, command, rest
+) -> tuple[str, bool, bool, str | None, bool, tuple[str, ...]]:
+    return verb, as_json, by_timer, command, unattended, rest
 
 
 _COMMAND_ID: TypeAdapter[str] = TypeAdapter(CommandId)
@@ -157,11 +160,13 @@ def run(
     wanted_json = "--json" in argv
     try:
         try:
-            name, as_json, by_timer, command, rest = _command.main(
+            name, as_json, by_timer, command, unattended, rest = _command.main(
                 list(argv), prog_name="pridem", standalone_mode=False
             )
         except click.ClickException as error:
             raise Refused("command-line", {"message": error.format_message()}) from None
+        if unattended and command is None:  # the console is a person (DM-377)
+            raise Refused("unattended-alone")
         if name == AGENT:  # the agent of the box: no verb of VERBS (DM-141)
             if list(rest) == [INSTALL] and not by_timer and command is None:
                 return install_service(  # its service (DM-143)
@@ -225,6 +230,7 @@ def run(
             interrupt,
             ask,
             command=command,
+            unattended=unattended,
         )
         return verb.run(args, context)
     except Refused as refused:

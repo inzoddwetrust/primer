@@ -81,6 +81,8 @@ class Context:
     command: str | None = None
     """The Panel's command the verb runs for (``--command``, DM-138): its id
     goes to the journal's header, the lock and the verdict."""
+    unattended: bool = False
+    """The Panel gave that command by itself (``--unattended``, DM-377)."""
     """Whether a person is at a terminal to be asked (DM-118); a test says."""
     """A question to the person at the terminal; ``None`` -- no terminal (a
     pipe, the Panel). ``destroy`` asks the server's name with it (DM-110)."""
