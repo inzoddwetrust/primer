@@ -27,6 +27,7 @@ from pridem.events import (
     Code,
     ConsoleSink,
     Json,
+    KeyAttempt,
     KeyNeeded,
     RecipientNeeded,
     Secrets,
@@ -168,7 +169,12 @@ def test_a_key_to_add_is_a_block_with_its_page_its_rights_and_what_next() -> Non
     reason, and what to run once it is added.
 
     Changed by DM-309 (the owner's word 14.12): the box does not wait for the
-    key -- the block says to run ``key-check``, then the deploy again."""
+    key -- the block says to run ``key-check``, then the deploy again.
+
+    Changed by DM-377 (the owner's word 23.12): a run a person started waits
+    for their press -- the block says where to press, with its run id; a run
+    of a timer waits for none -- the deploy again. A look's answer is one
+    line."""
     out = io.StringIO()
     _console(out).notice(
         KeyNeeded(
@@ -186,8 +192,19 @@ def test_a_key_to_add_is_a_block_with_its_page_its_rights_and_what_next() -> Non
     assert "\nssh-ed25519 AAAA velo\n" in printed
     assert "Go to: https://github.com/VELO2026-app/velo/settings/keys" in printed
     assert "READ-ONLY is enough: do NOT tick 'Allow write access'." in printed
-    assert "Added it? Run key-check, then the deploy again." in printed
-    assert "Waiting" not in printed
+    assert "Added it? Run the deploy again." in printed
+    assert "key-check" not in printed
+    out = io.StringIO()
+    _console(out).notice(KeyNeeded("x", "k", None, False, None, "R1"))
+    assert "'Check the key'" in out.getvalue()
+    assert "pridem key-look R1" in out.getvalue()
+    assert "deploy again" not in out.getvalue()
+    out = io.StringIO()
+    _console(out).notice(KeyAttempt("x", 1, "refused", ("first", "denied")))
+    _console(out).notice(KeyAttempt("x", 2, "access"))
+    assert out.getvalue() == (
+        "The key does not work yet: denied\nThe key works: going on.\n"
+    )
     out = io.StringIO()
     _console(out).notice(
         KeyNeeded("x", "k", None, True, "the box pushes the generated types")

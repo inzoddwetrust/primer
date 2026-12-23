@@ -119,6 +119,7 @@
             "interrupted",
             "invalid-arguments",
             "journal-damaged",
+            "key-not-waiting",
             "logs-failed",
             "logs-find-pattern",
             "logs-pair",

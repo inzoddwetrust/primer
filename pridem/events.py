@@ -510,8 +510,9 @@ SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 @dataclass(frozen=True)
 class KeyNeeded:
     """A step needs a person to add a key (DM-107): the console shows the key,
-    the repository it goes to and its page, with which rights. The box does
-    not wait for it: the step is red, ``key-check`` looks again (DM-309)."""
+    the repository it goes to and its page, with which rights. A run a
+    person started waits for "Check the key" (DM-377); a timer's does not --
+    its step is red."""
 
     repo: str
     """The repository's address."""
@@ -523,6 +524,21 @@ class KeyNeeded:
     """The key must be allowed to write."""
     why: str | None
     """Why it must write."""
+    run_id: str | None = None
+    """The run that waits for a press (``key-look <run_id>``), for the
+    console's block; the journal is that run's own and does not say it.
+    ``None`` -- nothing waits."""
+
+
+@dataclass(frozen=True)
+class KeyAttempt:
+    """A look at a key a person asked for (DM-377): whether it works, and the
+    server's words to a refusal."""
+
+    repo: str
+    attempt: int
+    result: Literal["access", "refused"]
+    answer: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -547,7 +563,7 @@ class SecretsUnread:
     why: Literal["minted", "env", "primer-yaml"]
 
 
-Notice = KeyNeeded | RecipientNeeded | SecretsUnread
+Notice = KeyNeeded | KeyAttempt | RecipientNeeded | SecretsUnread
 """What a step or a run tells a person -- a key to add (DM-107), secrets not
 read (DM-183): the console shows it, the journal writes it as a ``notice``
 line (DM-137)."""
@@ -594,7 +610,7 @@ class ConsoleSink:
     a terminal shows it live (a spinner and its time), redrawn by a ticker
     that ends with the step, on ``close`` and when the terminal is gone;
     elsewhere one line says it began. ``notice`` shows what a person must do
-    (a key to add); no run waits for it (DM-309). Colors only on a terminal, never
+    (a key to add). Colors only on a terminal, never
     under ``NO_COLOR`` or ``TERM=dumb``. Every word comes from ``catalog``;
     lines are cleaned of known secrets.
     """
@@ -659,7 +675,8 @@ class ConsoleSink:
         del kept[:-CAUSE_LINES]  # the last few, never the whole output
 
     def notice(self, notice: Notice) -> None:
-        """A key to add: the block (DM-309: the box does not wait for it)."""
+        """A key to add: the block, with how to have it looked at when the run
+        waits (DM-377); a look's answer: one line."""
         if isinstance(notice, RecipientNeeded):
             self._recipient(notice)
             return
@@ -672,6 +689,14 @@ class ConsoleSink:
             return
         catalog = self._words()
         self._clear()
+        if isinstance(notice, KeyAttempt):
+            if notice.result == "access":
+                text_ = self._paint("green", say(catalog, "@key.works"))
+            else:
+                answer = notice.answer[-1] if notice.answer else ""
+                text_ = self._paint("red", say(catalog, "@key.refused", answer=answer))
+            self._write(text_ + "\n")
+            return
         rule = "═" * 60
         lines = [
             "",
@@ -690,7 +715,11 @@ class ConsoleSink:
             )
         else:
             lines.append(self._paint("green", say(catalog, "@key.read")))
-        lines += [say(catalog, "@key.already"), ""]
+        if notice.run_id is not None:
+            lines.append(say(catalog, "@key.look", run_id=notice.run_id))
+        else:
+            lines.append(say(catalog, "@key.already"))
+        lines.append("")
         self._write("\n".join(lines) + "\n")
 
     def _recipient(self, notice: RecipientNeeded) -> None:

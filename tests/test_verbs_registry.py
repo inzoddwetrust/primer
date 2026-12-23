@@ -67,6 +67,7 @@ MARKS: dict[str, tuple[str, bool, Destructive, Values]] = {
     "logs-find": ("logs", True, NEVER, ()),
     "logs-tail": ("logs", True, NEVER, ()),
     "stop-run": ("server", True, NEVER, ()),
+    "key-look": ("deploy", True, NEVER, ()),  # DM-377
 }
 
 
@@ -85,8 +86,9 @@ def test_the_marks_of_every_verb_literally() -> None:
     ``stop-run`` (server), none destructive -- 30.
 
     Changed by DM-324: ``declared`` (the project), on a box, never
-    destructive -- 31."""
-    assert len(MARKS) == 31
+    destructive -- 31. Changed by DM-377: ``key-look`` (deploy), on a box,
+    never destructive -- 32."""
+    assert len(MARKS) == 32
     assert list(VERBS) == list(MARKS)
     for name, verb in VERBS.items():
         found = (verb.group, verb.on_box, verb.destructive, verb.no_verdict)
@@ -97,7 +99,8 @@ def test_the_groups_are_six_in_their_order_and_none_is_empty() -> None:
     """Changed by DM-163: ``self-update`` in ``server``, after ``register``.
     Changed by DM-309 (the owner's word 14.12): the Panel's buttons, each
     in its group, after the verbs before them. Changed by DM-324:
-    ``declared`` in ``project``, after ``test``."""
+    ``declared`` in ``project``, after ``test``. Changed by DM-377:
+    ``key-look`` in ``deploy``, after ``key-check``."""
     assert GROUPS == ("server", "deploy", "data", "host", "logs", "project")
     assert set(get_args(Group)) == set(GROUPS)
     assert {verb.group for verb in VERBS.values()} == set(GROUPS)
@@ -127,6 +130,7 @@ def test_the_groups_are_six_in_their_order_and_none_is_empty() -> None:
             "reinstall",
             "destroy",
             "key-check",
+            "key-look",
         ],
         "data": ["db", "backup", "restore", "seed"],
         "host": ["gc", "ssl"],

@@ -158,6 +158,7 @@ REFUSALS: Mapping[str, str] = {
     "stop-no-run": "stop-run: no run holds the box",
     "stop-no-process": "stop-run: the lock of {run_id} names no process of it",
     "stop-not-holder": "stop-run: {run_id} holds the box no more",
+    "key-not-waiting": "key-look: {run_id} waits for no key now",
     "no-migrate-back": "{verb}: {entry} has no migrate to bring its schema back",
     "no-migrate": "{verb}: {entry} has no migrate",
     "seed-list-alone": "seed --list: takes nothing else",

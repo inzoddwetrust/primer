@@ -149,7 +149,11 @@ ENGLISH: Catalog = {
     "@key.add": "Click 'Add deploy key', paste the key above.",
     "@key.read": "READ-ONLY is enough: do NOT tick 'Allow write access'.",
     "@key.write": "IMPORTANT: tick 'Allow write access' — {why}.",
-    "@key.already": "Added it? Run key-check, then the deploy again.",
+    "@key.already": "Added it? Run the deploy again.",
+    "@key.look": "Added it? Press 'Check the key' in the Panel, or run in another "
+    "terminal: pridem key-look {run_id}",
+    "@key.works": "The key works: going on.",
+    "@key.refused": "The key does not work yet: {answer}",
     "@recipient.title": "Passport of this box — the Panel gives it",
     "@recipient.add": "The Panel has no passport for this box's key yet: drop the "
     "server's passport into the Panel. The key went to the Panel with the box's "

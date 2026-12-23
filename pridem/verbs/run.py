@@ -59,6 +59,7 @@ from pridem.events import (
     said,
 )
 from pridem.plan import Plan, Stack, StackSteps
+from pridem.press import Presses
 from pridem.report.catalog import ENGLISH, Catalog, say
 from pridem.report.codes import ExitCode, worst
 from pridem.report.refusal import busy as busy_refusal
@@ -89,7 +90,7 @@ from pridem.state import (
     StateDamaged,
     StateSchema,
 )
-from pridem.steps.base import Role, Step, StepFailed
+from pridem.steps.base import Role, Step, StepContext, StepFailed
 from pridem.steps.destroy import machine_stacks
 from pridem.steps.passport import PASSPORT_COPY, Fetched, passport_secrets
 from pridem.steps.tests import TestReport
@@ -467,6 +468,8 @@ def _verdict(
             sink=_Sinks(journal, console),
             finally_=planned.finally_,
             interrupt=ctx.interrupt,
+            # nobody presses a key of a timer's run: it never waits (DM-377)
+            presses=None if ctx.timer else Presses[StepContext](box.root, run_id),
         )
         if console is not None:
             server = passport.server.name if passport is not None else None

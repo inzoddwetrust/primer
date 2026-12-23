@@ -43,7 +43,9 @@ def test_probe_DM_231_box_state_components(tmp_path: Path) -> None:
     assert "instance" not in product  # absent, never null
     assert components["services"] == {"unmeasured": "no-current"}
     parts = {p["part"]: p for p in found["machine_parts"]}
-    assert set(parts) == {"agent", "timer:gc", "timer:ssl_renew", "edge", "egress"}
+    # changed by DM-377 (the owner's word 23.12): the proxy is a part of a
+    # server that needs one; this one, with no release of its product, does not
+    assert set(parts) == {"agent", "timer:gc", "timer:ssl_renew", "edge"}
     assert parts["agent"]["state"] == "inactive" and "next_at" not in parts["timer:gc"]
     entries = {
         e["entry"]: e

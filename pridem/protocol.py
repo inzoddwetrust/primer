@@ -316,6 +316,16 @@ class CommandStopped(Strict):
     run_id: RunId
 
 
+class CommandKeyAsked(Strict):
+    """``POST commands/<id>/key-asked``: the command ``key-look`` reached the
+    run that waits for a key (DM-377) -- it writes no verdict of its own. What
+    the look says is that run's line, a ``notice`` ``key_attempt``. A
+    ``key-look`` the machine refused (the run waits for no key now) is a
+    ``CommandRefusal`` (``refused-before-run``)."""
+
+    run_id: RunId
+
+
 # --- a run ------------------------------------------------------------------------
 
 
@@ -461,6 +471,7 @@ MESSAGES: tuple[type[Strict], ...] = (
     Command,
     CommandRefusal,
     CommandStopped,
+    CommandKeyAsked,
     EventBatch,
     EventsAccepted,
     VerdictEnvelope,

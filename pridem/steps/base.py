@@ -36,6 +36,7 @@ from typing import ClassVar, Literal, TypeVar
 
 from pridem.events import Code, Fact, Json, Notice
 from pridem.interrupt import Interrupt
+from pridem.press import Presses
 from pridem.report.codes import LOCAL_CODE
 from pridem.runner import OnLine, Runner, RunnerError
 from pridem.stacks.passport import CHECKS, NO_LIMITS, Limits
@@ -145,6 +146,9 @@ class StepContext:
     off: frozenset[str] = frozenset()
     """The checks the run's passport turns off (``policies.checks``, FIX2
     DM-309): ``refuse`` on one of them goes on."""
+    presses: "Presses[StepContext] | None" = None
+    """How a person's "Check the key" reaches the step (DM-377); ``None`` --
+    nobody to press: a run of a timer, ``doctor``. A step does not wait then."""
     seen: dict[str, list[Code]] = field(default_factory=dict)
     """What each check that is off would have stopped the step on, in order:
     the plan says it in the check's warning."""

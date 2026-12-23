@@ -4,11 +4,11 @@ too.
 
 - ``verb-unknown`` -- no verb of the machine by the name, or a run of one that
   writes no verdict: ``--command`` has nothing to carry there and the machine
-  refuses it before a run -- but ``stop-run`` (``STOP_RUN``, DM-309): it
-  writes none, it stops the run that writes one, and the agent runs it without
-  ``--command``. Which run writes none is the registry's to say
-  (``Verb.writes_verdict``, DM-198) -- ``state``, ``version``, ``report``,
-  ``logs``, and ``ssl status`` and ``db connect``, which write none though
+  refuses it before a run -- but ``stop-run`` (DM-309) and ``key-look``
+  (DM-377), ``TO_A_RUN``: they write none, they reach the run that writes one,
+  and the agent runs them without ``--command``. Which run writes none is the
+  registry's to say (``Verb.writes_verdict``, DM-198) -- ``state``, ``version``,
+  ``report``, ``logs``, and ``ssl status`` and ``db connect``, which write none though
   their verbs do; the agent keeps no list of its own. ``agent`` is no verb of
   ``VERBS`` at all.
 - ``args-refused`` -- the verb's own argument model refuses the arguments, or
@@ -38,8 +38,12 @@ from pridem.verbs import VERBS, Verb
 
 CONFIRM = "confirm"
 STOP_RUN = "stop-run"
-"""The one verb with no verdict the agent runs: it stops the run that holds
-the box (DM-309, the owner's word 14.12)."""
+"""It stops the run that holds the box (DM-309, the owner's word 14.12)."""
+KEY_LOOK = "key-look"
+"""It has the run that holds the box look at the key it waits for (DM-377)."""
+TO_A_RUN = frozenset({STOP_RUN, KEY_LOOK})
+"""The verbs with no verdict the agent runs: at once, beside the run that
+holds the box."""
 
 
 class NotArgv(ValueError):
@@ -91,7 +95,7 @@ def checked(
 ) -> tuple[Verb, list[str]] | CommandRefusalCode:
     """The verb and its command line, or the code the agent refuses with."""
     verb = VERBS.get(command.verb)
-    if verb is None or not (verb.name == STOP_RUN or verb.writes_verdict(command.args)):
+    if verb is None or not (verb.name in TO_A_RUN or verb.writes_verdict(command.args)):
         return "verb-unknown"
     try:
         verb.args.model_validate(command.args)

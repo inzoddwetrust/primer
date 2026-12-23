@@ -24,7 +24,7 @@ from test_dm110_confirm import Refusing
 from test_verbs_data import _a_dump
 from test_verbs_project import _box
 
-from pridem.agent.command import checked
+from pridem.agent.command import TO_A_RUN, checked
 from pridem.cli import run as cli
 from pridem.events import Json
 from pridem.protocol import Command
@@ -99,6 +99,7 @@ NO_VERDICT_VERBS: dict[str, list[str]] = {
     "report": ["report", RUN_ID],
     "logs": ["logs", STACK],
     "stop-run": ["stop-run", RUN_ID],  # DM-309
+    "key-look": ["key-look", RUN_ID],  # DM-377
 }
 NO_VERDICT_ACTIONS: dict[Case, tuple[list[str], str]] = {
     ("ssl", "action", "status"): (["ssl", "status"], "ssl status"),
@@ -226,7 +227,7 @@ def test_probe_DM_198_the_marks_of_the_registry_are_what_the_verbs_do(
         ),
     ]
     assert {(v, a.get("action")) for v, a in queued} == {
-        *((name, None) for name in NO_VERDICT_VERBS if name != "stop-run"),
+        *((name, None) for name in NO_VERDICT_VERBS if name not in TO_A_RUN),
         *((verb, value) for verb, _, value in NO_VERDICT_ACTIONS),
     }
     for verb, args in queued:
@@ -235,6 +236,7 @@ def test_probe_DM_198_the_marks_of_the_registry_are_what_the_verbs_do(
         ("ssl", {"action": "renew"}),
         ("db", {"action": "dump", "stack": STACK}),
         ("stop-run", {"run_id": RUN_ID}),  # no verdict, taken (DM-309)
+        ("key-look", {"run_id": RUN_ID}),  # so is this one (DM-377)
     ]
     for verb, args in carried:
         found = checked(_command(verb, args), NOW)

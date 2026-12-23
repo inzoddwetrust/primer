@@ -81,6 +81,7 @@ from pridem.events import (
     Event,
     Incomplete,
     Json,
+    KeyAttempt,
     KeyNeeded,
     LogLine,
     Notice,
@@ -120,6 +121,9 @@ schema 2."""
 LOCK = "lock"
 HISTORY = "history"
 JOURNAL = "journal"
+KEY_WAIT = "key-wait"
+"""The mark of a run waiting for "Check the key": its run id (DM-377,
+``pridem.press``); absent -- no run waits."""
 _QUARANTINE_SUFFIX = ".damaged"
 _DIR_MODE = 0o700
 _FILE_MODE = 0o600
@@ -135,7 +139,13 @@ class RunFinished:
 
 
 JournalEvent = (
-    StepStarted | StepFinished | LogLine | KeyNeeded | RecipientNeeded | SecretsUnread
+    StepStarted
+    | StepFinished
+    | LogLine
+    | KeyNeeded
+    | KeyAttempt
+    | RecipientNeeded
+    | SecretsUnread
 )
 
 
@@ -382,15 +392,16 @@ class KeyNeededNotice(Strict):
     why: str | None = Field(default=None, exclude_if=_absent)
     wait_s: float | None = Field(default=None, exclude_if=_absent)
     """How long the run waited for the key: a journal of a machine before
-    DM-309 says it -- this one waits for no key and writes neither."""
+    DM-309 says it -- this one waits with no term (DM-377) and writes neither."""
     again: bool | None = Field(default=None, exclude_if=_absent)
 
 
 class KeyAttemptNotice(Strict):
-    """One look of a wait for a key (DM-247): what came back, how long to the
-    next look, what is left -- the time is the line's ``at``. Read in a
-    journal of a machine before DM-309 (its lines still go to the Panel);
-    this one waits for no key and writes none."""
+    """One look at a key a run waits for (DM-247): what came back -- the time
+    is the line's ``at``. Changed by DM-377: a look a person asked for ("Check
+    the key"). A journal of a machine before DM-309 looked by itself and says
+    ``row``, ``steady``, ``next_s`` and ``left_s`` too; this one has no next
+    look of its own and writes none of them."""
 
     kind: Literal["key_attempt"]
     repo: Text
@@ -399,10 +410,14 @@ class KeyAttemptNotice(Strict):
     answer: list[Annotated[str, Field(max_length=ANSWER_LINE)]] = Field(
         max_length=ANSWER_LINES
     )
-    row: Annotated[int, Field(ge=0)]
-    steady: Annotated[int, Field(ge=1)]
-    next_s: Annotated[float, Field(ge=0)]
-    left_s: Annotated[float, Field(ge=0)]
+    row: Annotated[int, Field(ge=0)] | None = Field(default=None, exclude_if=_absent)
+    steady: Annotated[int, Field(ge=1)] | None = Field(default=None, exclude_if=_absent)
+    next_s: Annotated[float, Field(ge=0)] | None = Field(
+        default=None, exclude_if=_absent
+    )
+    left_s: Annotated[float, Field(ge=0)] | None = Field(
+        default=None, exclude_if=_absent
+    )
 
 
 class RecipientNeededNotice(Strict):
@@ -551,6 +566,19 @@ def _event_line(event: JournalEvent, secrets: Secrets) -> dict[str, Json]:
                 )
             ),
         }
+    elif isinstance(event, KeyAttempt):
+        raw = {
+            "event": "notice",
+            "notice": secrets.value(
+                {
+                    "kind": "key_attempt",
+                    "repo": event.repo,
+                    "attempt": event.attempt,
+                    "result": event.result,
+                    "answer": list[Json](event.answer),
+                }
+            ),
+        }
     elif isinstance(event, SecretsUnread):
         raw = {
             "event": "notice",
@@ -613,8 +641,10 @@ def _event(
                 found.write,
                 found.why,
             )
-        if isinstance(found, KeyAttemptNotice):  # read_journal passes them by
-            raise ValueError("a key_attempt is no event of this machine")
+        if isinstance(found, KeyAttemptNotice):
+            return KeyAttempt(
+                found.repo, found.attempt, found.result, tuple(found.answer)
+            )
         return RecipientNeeded(found.key)
     if isinstance(line, StepStartedLine):
         return StepStarted(
@@ -833,8 +863,6 @@ def read_journal(path: Path) -> Journal:
             break
         if isinstance(line, RunFinishedLine):
             finished = RunFinished(ExitCode(line.exit_code), line.result)
-        elif isinstance(line, NoticeLine) and isinstance(line.notice, KeyAttemptNotice):
-            continue  # a look of a wait before DM-309: no event of this machine
         else:
             events.append(_event(line))
     written = datetime.fromtimestamp(path.stat().st_mtime, UTC)

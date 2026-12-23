@@ -690,7 +690,8 @@ def test_the_agent_runs_stop_run_while_the_box_is_busy(fs_root: Path) -> None:
 def test_stop_run_is_the_one_verb_with_no_verdict_the_agent_takes() -> None:
     """``checked``: ``stop-run`` and its run id go on the command line; another
     verb with no verdict is still ``verb-unknown``; a run id of no form is
-    ``args-refused``."""
+    ``args-refused``. Changed by DM-377 (the owner's word 23.12): ``key-look``
+    is the other one, beside the run that holds the box as well."""
     from test_agent import NOW, _command
 
     from pridem.agent.command import checked
@@ -700,5 +701,7 @@ def test_stop_run_is_the_one_verb_with_no_verdict_the_agent_takes() -> None:
         "stop-run",
         [RUN],
     )
+    found = checked(_command("key-look", {"run_id": RUN}), NOW)
+    assert not isinstance(found, str) and found[1] == [RUN]
     assert checked(_command("version", {}), NOW) == "verb-unknown"
     assert checked(_command("stop-run", {"run_id": "x"}), NOW) == "args-refused"

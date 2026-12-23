@@ -85,6 +85,7 @@ from pridem.backup import problems as backup_problems
 from pridem.backup import read_manifest as read_backup
 from pridem.identity import Registration, RegistrationDamaged, read_registration
 from pridem.plan import Deferred, Stack, StackSteps
+from pridem.runner import RunnerError
 from pridem.stacks import names as machine
 from pridem.stacks.env import own_entry
 from pridem.stacks.options import switched_on
@@ -93,7 +94,7 @@ from pridem.stacks.routes import dependency_routes
 from pridem.stacks.schema import Derived, Product, Service
 from pridem.stacks.seams import Pair, SeamMemory, installed, pairs
 from pridem.steps.backups import FetchBackup, incoming
-from pridem.steps.base import Step
+from pridem.steps.base import Step, StepContext
 from pridem.steps.build import Build
 from pridem.steps.compose import ComposeStack
 from pridem.steps.data import (
@@ -115,7 +116,7 @@ from pridem.steps.finalize import Finalize
 from pridem.steps.frontend import Frontend
 from pridem.steps.gc import GC_STACK, gc_steps
 from pridem.steps.git import repo
-from pridem.steps.host import EnsureNetwork, host_steps
+from pridem.steps.host import EnsureNetwork, host_steps, public_ip
 from pridem.steps.host_policy import host_policy_steps
 from pridem.steps.identity import HttpTransport, Requests
 from pridem.steps.keys import DeployKey, WriteKey
@@ -174,6 +175,21 @@ def panel_requests() -> Requests:
     """How ``fetch_passport`` reaches the Panel: ``http.client``, an answer
     as long as a passport -- a test puts its own Panel here."""
     return HttpTransport(limit=PASSPORT_ANSWER_MAX)
+
+
+def signature_of(server: str) -> Callable[[StepContext], str]:
+    """What a key of the box is named by (DM-377): ``<server.name> <IP>`` --
+    GitHub shows whose key it is; the name alone when no echo service says
+    the IP."""
+
+    def signature(ctx: StepContext) -> str:
+        try:
+            ip = public_ip(ctx)
+        except RunnerError:  # no curl on the box yet
+            ip = None
+        return server if ip is None else f"{server} {ip}"
+
+    return signature
 
 
 def source_of(fs_root: Path, copy: Fetched, *, file: Path | None) -> Source:
@@ -327,7 +343,9 @@ def deploy_plan(
         for step in steps:
             if isinstance(step, FetchRoot | FetchPackages):
                 own.append(step)
-        key = DeployKey(passport.product.repo, root)  # file:// none
+        # file:// none
+        named = signature_of(passport.server.name)
+        key = DeployKey(passport.product.repo, root, signature=named)
         # a package of the passport from its own repository: its key, as a
         # product's or a service's, in a stack of its slot -- one key a stack
         # (DM-127, contract 1 section 9); file:// has none
@@ -343,6 +361,7 @@ def deploy_plan(
                         package.repo,
                         root,
                         others=[a for a in addresses if a != package.repo],
+                        signature=named,
                     )
                 ],
             )
@@ -366,7 +385,8 @@ def deploy_plan(
         for name in [n for n in product.dependencies if n in used]:
             address = product.dependencies[name].repo
             others = [a for a in addresses if a != address]
-            key = DeployKey(address, root, others=others)
+            named = signature_of(passport.server.name)
+            key = DeployKey(address, root, others=others, signature=named)
             made.append(StackSteps(name, [key]))
         made.append(StackSteps(machine.DEPENDENCIES, list(known.dependencies)))
         return made
@@ -830,6 +850,7 @@ def deploy_plan(
                     git_dir=bare,
                     commit=commit,
                     others=others,
+                    signature=signature_of(passport.server.name),
                 )
             )
         made.append(

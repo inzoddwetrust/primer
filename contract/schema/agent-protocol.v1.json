@@ -466,6 +466,7 @@
             "interrupted",
             "invalid-arguments",
             "journal-damaged",
+            "key-not-waiting",
             "logs-failed",
             "logs-find-pattern",
             "logs-pair",
@@ -627,6 +628,22 @@
         "exit_code"
       ],
       "title": "CommandFailedReason",
+      "type": "object"
+    },
+    "CommandKeyAsked": {
+      "additionalProperties": false,
+      "description": "``POST commands/<id>/key-asked``: the command ``key-look`` reached the\nrun that waits for a key (DM-377) -- it writes no verdict of its own. What\nthe look says is that run's line, a ``notice`` ``key_attempt``. A\n``key-look`` the machine refused (the run waits for no key now) is a\n``CommandRefusal`` (``refused-before-run``).",
+      "properties": {
+        "run_id": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z-[0-9a-f]{4}$",
+          "title": "Run Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id"
+      ],
+      "title": "CommandKeyAsked",
       "type": "object"
     },
     "CommandNotStartedReason": {
@@ -1666,7 +1683,7 @@
     },
     "KeyAttemptNotice": {
       "additionalProperties": false,
-      "description": "One look of a wait for a key (DM-247): what came back, how long to the\nnext look, what is left -- the time is the line's ``at``. Read in a\njournal of a machine before DM-309 (its lines still go to the Panel);\nthis one waits for no key and writes none.",
+      "description": "One look at a key a run waits for (DM-247): what came back -- the time\nis the line's ``at``. Changed by DM-377: a look a person asked for (\"Check\nthe key\"). A journal of a machine before DM-309 looked by itself and says\n``row``, ``steady``, ``next_s`` and ``left_s`` too; this one has no next\nlook of its own and writes none of them.",
       "properties": {
         "answer": {
           "items": {
@@ -1726,11 +1743,7 @@
         "repo",
         "attempt",
         "result",
-        "answer",
-        "row",
-        "steady",
-        "next_s",
-        "left_s"
+        "answer"
       ],
       "title": "KeyAttemptNotice",
       "type": "object"

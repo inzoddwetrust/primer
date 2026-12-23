@@ -34,6 +34,7 @@ from pridem.protocol import (
     BackupAccepted,
     BackupOffer,
     Command,
+    CommandKeyAsked,
     CommandRefusal,
     CommandRefusalCode,
     CommandStopped,
@@ -208,6 +209,13 @@ class PanelClient:
         run (DM-309)."""
         where = f"commands/{command_id}/stopped"
         body = CommandStopped(run_id=run_id)
+        self._empty(self._send("POST", where, body, REQUEST_TIMEOUT_S))
+
+    def key_asked(self, command_id: str, run_id: str) -> None:
+        """``POST commands/<id>/key-asked``: 204 -- ``key-look`` reached the
+        run (DM-377)."""
+        where = f"commands/{command_id}/key-asked"
+        body = CommandKeyAsked(run_id=run_id)
         self._empty(self._send("POST", where, body, REQUEST_TIMEOUT_S))
 
     def events(self, run_id: str, batch: EventBatch) -> int:

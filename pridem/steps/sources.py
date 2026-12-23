@@ -62,7 +62,7 @@ from pridem.steps.base import (
     refuse,
 )
 from pridem.steps.git import Repo, repo, run_git
-from pridem.steps.keys import KEY_CODES
+from pridem.steps.keys import KEY_CODES, by_key
 
 ALL_MODES: frozenset[Mode] = frozenset({"install", "deploy", "reinstall"})
 
@@ -185,7 +185,7 @@ def remote_target(
     """
     full = f"refs/tags/{ref}" if tag else f"refs/heads/{ref}"
     argv = ["ls-remote", found.url(), full, f"{full}^{{}}"]
-    _, lines = run_git(ctx, root, argv)
+    _, lines = by_key(ctx, found, lambda: run_git(ctx, root, argv))
     commits: dict[str, str] = {}
     for line in lines:
         commit, _, name = line.partition("\t")
@@ -372,7 +372,8 @@ class Checkout:
         else:
             self.git(ctx, "remote", "set-url", "origin", self.repo.url())
         args = ("fetch", "--quiet", "--prune", "--tags", "--force", "origin")
-        self.git(ctx, *args, "+refs/heads/*:refs/heads/*")
+        refs = "+refs/heads/*:refs/heads/*"
+        by_key(ctx, self.repo, lambda: self.git(ctx, *args, refs))
 
     def show(self, ctx: StepContext, commit: str, path: str) -> str | None:
         """``git show <commit>:<path>``: the target commit's file, or ``None``
@@ -848,7 +849,7 @@ class CheckLock(_SourceStep):
         """The newest release ``vX.Y.Z`` of a service in the product's range."""
         found = repo(address)
         argv = ["ls-remote", "--tags", found.url()]
-        _, lines = run_git(ctx, self.root, argv)
+        _, lines = by_key(ctx, found, lambda: run_git(ctx, self.root, argv))
         versions: list[Version] = []
         for line in lines:
             ref = line.partition("\t")[2]

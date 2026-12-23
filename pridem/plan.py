@@ -100,6 +100,7 @@ from pridem.events import (
     role_skip,
 )
 from pridem.interrupt import ESCALATION, Interrupt, Interrupted
+from pridem.press import Presses
 from pridem.report.catalog import ENGLISH, Catalog, with_steps
 from pridem.report.catalog import text as words_of
 from pridem.report.codes import ExitCode, worst
@@ -337,6 +338,7 @@ class Plan:
         clock: Callable[[], float] = time.monotonic,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         interrupt: Interrupt | None = None,
+        presses: Presses[StepContext] | None = None,
         notice: Callable[[Notice], None] | None = None,
         limits: Callable[[], Limits] = lambda: NO_LIMITS,
         checks: Callable[[], frozenset[str]] = frozenset,
@@ -361,6 +363,7 @@ class Plan:
         self._clock = clock
         self._now = now
         self._interrupt = interrupt if interrupt is not None else Interrupt()
+        self._presses = presses
         self._run = _Run()
         self._ran = False
         self.outcome: PlanOutcome | None = None
@@ -475,6 +478,7 @@ class Plan:
             doctor=self._mode == "doctor",
             limits=self._limits(),
             off=self._off(),
+            presses=None if self._mode == "doctor" else self._presses,
         )
 
     def _record(self, phase: Phase, record: StepRecord) -> StepRecord:

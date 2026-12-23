@@ -1,12 +1,18 @@
 """The deploy-key ceremony (TZ section 6.2 item 3): a key per repository.
 
 For a repository reached over ssh the machine mints an ed25519 pair under
-``/opt/pridem/keys/`` (the private part 0600), prints the public part and
-looks once whether the repository answers ``git ls-remote`` with it: no
-access -- the step is red ``no-access`` at once, the public part shown, and
-the owner adds it as a read-only deploy key; ``key-check`` looks again on a
-person's word and the Panel runs the deploy again (DM-309, the owner's word
-14.12: no wait with pauses). ssh goes through the
+``/opt/pridem/keys/`` (the private part 0600), named by its server
+(``<server.name> <IP>``: GitHub shows it on the page of the keys, DM-377),
+prints the public part, and the owner adds it as a read-only deploy key.
+
+A run a person started waits for their "Check the key" under the box's lock,
+with no term and no request of its own (DM-377, the owner's word 23.12;
+``pridem.press``): the press is one ``git ls-remote`` at once -- the key works
+and the run goes on, or the answer is said and the run waits for the next
+press. ``stop-run`` ends the wait. A run of a timer, with nobody to press, is
+red ``no-access`` at once. A key in place that works is asked of nobody.
+
+ssh goes through the
 machine's ``ssh_config``: ``Host <alias>`` per repository with its user, its
 port when the address names one, its key only (``IdentitiesOnly yes``) and no
 prompt ever (``BatchMode yes``). GitHub over ssh -- ``github.com`` on port 22
@@ -32,20 +38,22 @@ Such a 128 is ``unreachable``; any other 128 is the server's refusal,
 ``no-access``.
 
 GitHub spreads a new deploy key server by server: the key may answer one look
-and be refused by the next request (measured 17.11). The machine does not wait
-it out: a refused command is red, and the person runs ``key-check`` and the
-deploy again (DM-309; the price is named and taken by the dispatcher).
+and be refused by the next request (measured 17.11). A key this run waited
+for and saw work, then refused by the next command to its repository, is shown
+again and waits for the next press (``by_key``, DM-377); a key the run did not
+wait for is refused as it is, red.
 """
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, Literal
 
-from pridem.events import Json, KeyNeeded
+from pridem.events import Json, KeyAttempt, KeyNeeded
 from pridem.files import atomic_write, commit_set, private_dir, temp_of
-from pridem.runner import Stream
+from pridem.press import Presses
+from pridem.runner import CommandFailed, Stream
 from pridem.state import ANSWER_LINE, ANSWER_LINES
 from pridem.steps.base import (
     CheckResult,
@@ -200,6 +208,9 @@ HOST_KEY = "Host key verification failed"
 """What ssh says when the server's host key is not the one the machine keeps
 (``known_hosts.github``): no deploy key can answer it (DM-190, E5)."""
 
+REFUSED = "Permission denied (publickey)"
+"""What the server says to a key it does not take."""
+
 KEY_CODES: dict[str, str] = {
     "unreachable": "ssh does not reach {repo}: no key can answer before it does",
     "host-key-mismatch": "the host key of {repo} is not the one the machine "
@@ -218,6 +229,15 @@ class Look:
 
     ok: bool
     answer: tuple[str, ...] = ()
+
+
+class Unreachable(StepFailed):
+    """``unreachable``, with ssh's own words: a look a person asked for says
+    them and waits on (DM-377)."""
+
+    def __init__(self, found: Repo, errors: list[str]) -> None:
+        super().__init__("unreachable", {"repo": found.address})
+        self.answer = _said(errors)
 
 
 def _said(errors: list[str]) -> tuple[str, ...]:
@@ -246,16 +266,31 @@ def look_access(ctx: StepContext, root: Path, found: Repo) -> Look:
         journal_stdout=False,
     )
     if code != 0 and any(HOST_KEY in line for line in errors):
-        # not a key to wait for: refused at once, never 1800 s under the lock
+        # not a key to wait for: refused at once
         raise StepFailed("host-key-mismatch", {"repo": found.address})
     if code != 0 and any(line.startswith(SSH_OWN) for line in errors):
-        raise StepFailed("unreachable", {"repo": found.address})
+        raise Unreachable(found, errors)
     if code == 0:
         said = f"access to {found.address}: {len(branches)} branches"
         ctx.on_line(Stream.STDOUT, said, False)
         return Look(True)
     ctx.on_line(Stream.STDOUT, f"no access to {found.address}", False)
     return Look(False, _said(errors))
+
+
+def by_key[T](ctx: StepContext, found: Repo, call: Callable[[], T]) -> T:
+    """``call``, a command to the repository ``found``. The server refuses a
+    key this run waited for -- it is not spread yet (DM-111): the key shown
+    again, the next press waited for, the command again. Any other failure,
+    and any other key's -- the failure as it is."""
+    while True:
+        try:
+            return call()
+        except CommandFailed as error:
+            ask = ctx.presses.waited.get(found.alias) if ctx.presses else None
+            if ask is None or not any(REFUSED in line for _, line in error.tail):
+                raise
+            ask(ctx)
 
 
 def has_access(ctx: StepContext, root: Path, found: Repo) -> bool:
@@ -293,7 +328,7 @@ class DeployKey(Step):
         "ssh-config": "draw {repo} into {files}",
         "ssh-config-differs": "{path} is not as drawn after the write",
         "no-access": "no read access to {repo} with key {public_key} -- add it to "
-        "{repo}, then run key-check",
+        "{repo}",
         **KEY_CODES,
     }
 
@@ -304,7 +339,12 @@ class DeployKey(Step):
         *,
         name: str = "deploy_key",
         others: Sequence[str] = (),
+        signature: Callable[[StepContext], str] | None = None,
     ) -> None:
+        """``signature`` -- what the key is named by, the server and its IP
+        (DM-377), asked when the key is shown; ``None`` -- a step made outside
+        a run of a box: the repository's alias."""
+        self.signature = signature
         self.repo = repo(address)
         self.root = root
         self.name = name
@@ -348,31 +388,88 @@ class DeployKey(Step):
         return "deploy key"
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:
-        """The files drawn, the key minted when there is none, and shown when
-        it has no access -- the block of the console and a notice of the
-        journal, for the Panel -- and ``no-access`` at once (DM-309: no wait;
-        ``key-check`` looks again on a person's word). A key whose files only
-        were not as drawn is looked at once, after they are."""
+        """The files drawn, the key minted when there is none, and asked of a
+        person when it has no access (``_ask``). A key whose files only were
+        not as drawn is looked at once, after they are."""
         write_ssh_config(self.root, [self.repo])
         drawn = check.would is not None and check.would.code == "ssh-config"
         if drawn and self._key.exists() and self._access(ctx):
             return  # only the files were not as drawn
         if not self._key.exists():
             self._mint(ctx)
-        ctx.on_line(Stream.STDOUT, f"{self._title} for {self.repo.address}:", False)
-        ctx.on_line(Stream.STDOUT, self._public(), False)
-        ctx.notice(  # the console's block: the key, its page, its rights (DM-107)
-            KeyNeeded(
-                repo=self.repo.address,
-                key=self._public(),
-                page=keys_page(self.repo.address),
-                write=self.writes,
-                why=self.why_write,
-            )
-        )
-        raise StepFailed(
+        self._ask(ctx)
+
+    def _refused(self) -> StepFailed:
+        return StepFailed(
             "no-access", {"repo": self.repo.address, "public_key": self._public()}
         )
+
+    def _ask(self, ctx: StepContext) -> None:
+        """The key shown -- the block of the console and a notice of the
+        journal, for the Panel -- and, in a run a person started, their press
+        waited for until the key works (DM-377); with nobody to press --
+        ``no-access`` at once. The mark is there before the key is shown: a
+        press on what is seen always finds it."""
+        self._name(ctx)
+        presses = ctx.presses
+        if presses is not None:
+            presses.waited[self.repo.alias] = self._ask
+            presses.begin()
+        try:
+            title = f"{self._title} for {self.repo.address}:"
+            ctx.on_line(Stream.STDOUT, title, False)
+            ctx.on_line(Stream.STDOUT, self._public(), False)
+            ctx.notice(  # the block: the key, its page, its rights (DM-107)
+                KeyNeeded(
+                    repo=self.repo.address,
+                    key=self._public(),
+                    page=keys_page(self.repo.address),
+                    write=self.writes,
+                    why=self.why_write,
+                    run_id=None if presses is None else presses.run_id,
+                )
+            )
+            if presses is None:
+                raise self._refused()
+            self._wait(ctx, presses)
+        finally:
+            if presses is not None:
+                presses.end()
+
+    def _wait(self, ctx: StepContext, presses: Presses[StepContext]) -> None:
+        """A press -- one look at once: the key works, or its answer is said
+        and the next press is waited for. ssh that did not reach the server is
+        an answer too; a host key that is not the machine's is red: no key
+        answers it."""
+        attempt = 0
+        while True:
+            presses.wait(ctx.interrupt)
+            attempt += 1
+            try:
+                seen = self._look(ctx)
+            except Unreachable as failed:
+                seen = Look(False, failed.answer)
+            ctx.interrupt.check()
+            if not seen.ok:
+                presses.begin()
+            result: Literal["access", "refused"] = "access" if seen.ok else "refused"
+            ctx.notice(KeyAttempt(self.repo.address, attempt, result, seen.answer))
+            if seen.ok:
+                return
+
+    def _name(self, ctx: StepContext) -> None:
+        """The public part named by its server (DM-377): the comment alone is
+        written anew, the key is the same -- a key made before is not minted
+        again. A name with the IP stays when the IP is not known now."""
+        if self.signature is None:
+            return
+        kind, blob, *rest = self._public().split(" ", 2)
+        there, name = "".join(rest), self.signature(ctx)
+        if there == name or there.startswith(f"{name} "):
+            return
+        path = self._key.with_name(self._key.name + ".pub")
+        mode = path.stat().st_mode & 0o777
+        atomic_write(path, f"{kind} {blob} {name}\n", mode=mode)
 
     def _mint(self, ctx: StepContext) -> None:
         """A new pair as one change (DM-80): ``ssh-keygen`` writes both parts
@@ -409,11 +506,10 @@ class DeployKey(Step):
             return Verified({"repo": self.repo.address, "key": "none: file://"})
         for path in ssh_config_differs(self.root, [self.repo]):
             refuse(ctx, "ssh_config", "ssh-config-differs", {"path": str(path)})
-        if not self._access(ctx):
-            raise StepFailed(
-                "no-access",
-                {"repo": self.repo.address, "public_key": self._public()},
-            )
+        while not self._access(ctx):
+            if ctx.presses is None or self.repo.alias not in ctx.presses.waited:
+                raise self._refused()
+            self._ask(ctx)  # seen to work a moment ago: not spread yet
         mode = oct(self._key.stat().st_mode & 0o777)
         return Verified(
             {
@@ -473,10 +569,10 @@ def look_write_access(
         stderr=errors,
     )
     if code != 0 and any(HOST_KEY in line for line in errors):
-        # not a key to wait for: refused at once, never 1800 s under the lock
+        # not a key to wait for: refused at once
         raise StepFailed("host-key-mismatch", {"repo": found.address})
     if code != 0 and any(line.startswith(SSH_OWN) for line in errors):
-        raise StepFailed("unreachable", {"repo": found.address})
+        raise Unreachable(found, errors)
     return Look(True) if code == 0 else Look(False, _said(errors))
 
 
@@ -492,8 +588,8 @@ class WriteKey(LeftUndone, DeployKey):
     with write access, its own pair and alias (``<alias>-write``), the ceremony
     of ``DeployKey``. It runs after ``finalize``, with ``types``: whatever it
     is refused is left undone -- ``incomplete``, never a red verdict
-    (``LeftUndone``). A key without write access is ``no-access`` at once, as
-    every key (DM-309)."""
+    (``LeftUndone``). It waits for "Check the key" as every key does
+    (DM-377)."""
 
     name = "write_key"
     title = "Write key for the types"
@@ -516,8 +612,11 @@ class WriteKey(LeftUndone, DeployKey):
         git_dir: Path,
         commit: str,
         others: Sequence[str] = (),
+        signature: Callable[[StepContext], str] | None = None,
     ) -> None:
-        super().__init__(address, root, name="write_key", others=others)
+        super().__init__(
+            address, root, name="write_key", others=others, signature=signature
+        )
         self.address = address
         self.repo = repo(address, write=True)
         self.git_dir = git_dir
@@ -565,7 +664,7 @@ class WriteKey(LeftUndone, DeployKey):
 
 class KeyCheck(Step):
     """``key-check`` (DM-309): one look with each read key of the box at its
-    repository, at once -- the Panel's "I added the key". The fact names every
+    repository, at once, in a run of its own. The fact names every
     repository and whether its key works, with the server's words to a
     refusal (or the machine's code when ssh never reached it: ``unreachable``,
     ``host-key-mismatch``); one without access is ``no-access``, the fact
@@ -578,7 +677,7 @@ class KeyCheck(Step):
     modes = frozenset[Mode]({"command"})
     codes: ClassVar[dict[str, str]] = {
         **KEY_CODES,
-        "no-access": "no access with the key of {repos}: add it, then run key-check",
+        "no-access": "no access with the key of {repos}: add it to its repository",
     }
 
     def __init__(self, addresses: Sequence[str], root: Path = Path("/")) -> None:

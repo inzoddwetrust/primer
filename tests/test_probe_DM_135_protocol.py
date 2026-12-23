@@ -104,7 +104,7 @@ def _samples(verdict: Body, lines: list[Body]) -> dict[str, Body]:
     refusal before a run.
 
     Changed by DM-309 (the owner's word 14.12): ``CommandStopped`` -- the agent ran
-    ``stop-run``."""
+    ``stop-run``. Changed by DM-377: ``CommandKeyAsked`` -- ``key-look``."""
     envelope: Body = {
         "verdict": verdict,
         "signature": "c2lnbmF0dXJl",
@@ -147,6 +147,7 @@ def _samples(verdict: Body, lines: list[Body]) -> dict[str, Body]:
             "reason": {"refused": "no-entry", "params": {"verb": "db", "entry": "x"}},
         },
         "CommandStopped": {"run_id": str(verdict["run_id"])},  # DM-309
+        "CommandKeyAsked": {"run_id": str(verdict["run_id"])},  # DM-377
         "PassportDelivery": {"passport": "server:\n    name: ENC[AES256_GCM,data:x]\n"},
         "BackupOffer": {"run_id": "2026-12-06T10:00:00Z-ab12", "manifest": MANIFEST},
         "BackupAccepted": {"backup_id": "bk-1", "have": ["db-blank.dump"]},
@@ -198,6 +199,7 @@ REQUESTS = [
     "Heartbeat",
     "CommandRefusal",
     "CommandStopped",
+    "CommandKeyAsked",
     "EventBatch",
     "VerdictEnvelope",
     "HistoryBatch",

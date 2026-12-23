@@ -76,7 +76,7 @@ from pridem.runner import RunnerError, Stream
 from pridem.stacks import names as machine
 from pridem.stacks.loader import ContractError
 from pridem.stacks.lock import load_primer_lock
-from pridem.stacks.options import switched_on
+from pridem.stacks.options import open_hosts, switched_on
 from pridem.stacks.passport import Package, Passport
 from pridem.stacks.schema import App, Product, Service, load_primer_yaml
 from pridem.stacks.seams import installed
@@ -698,11 +698,39 @@ _PARTS: tuple[tuple[Part, str], ...] = (
 )
 
 
+def _own_labels(
+    root: Path, passport: Passport | None, containers: list[Container] | None
+) -> tuple[str, ...]:
+    """The stacks of the machine the state names (DM-377): the edge always;
+    the proxy when a host of the product's ``egress`` is open -- by the
+    ``primer.yaml`` of its current release and the passport's options, as the
+    step ``egress`` decides -- or when its container is there anyway. A server
+    that needs no proxy names none: absent, it is no fault. No current release
+    -- nothing needs it yet; a ``primer.yaml`` that does not read -- named, as
+    nothing says it is not needed."""
+    label = machine.EGRESS_LABEL
+    if any(c[0] == label for c in containers or []):
+        return MACHINE_LABELS
+    without = tuple(each for each in MACHINE_LABELS if each != label)
+    if passport is None:
+        return without
+    current = root / "opt" / repo(passport.product.repo).name / "current"
+    if not current.is_symlink():
+        return without
+    try:
+        made = load_primer_yaml(current.resolve() / "primer.yaml")
+    except (ContractError, OSError):
+        return MACHINE_LABELS
+    needed = isinstance(made, Product) and open_hosts(made, switched_on(passport))
+    return MACHINE_LABELS if needed else without
+
+
 def _machine_parts(
-    ctx: Context, containers: list[Container] | None
+    ctx: Context, containers: list[Container] | None, labels: tuple[str, ...]
 ) -> list[MachinePart] | Unmeasured:
-    """DM-231: the parts of the machine -- the agent's unit, the edge's and
-    the proxy's containers, the timers with their next run."""
+    """DM-231: the parts of the machine -- the agent's unit, the containers of
+    ``labels`` (the edge, the proxy: ``_own_labels``), the timers with their
+    next run."""
     parts: list[MachinePart] = []
     try:
         agent = _lines(
@@ -736,7 +764,7 @@ def _machine_parts(
             )
     except DockerGone:
         return Unmeasured(unmeasured="docker-unreachable")
-    for label in (machine.EDGE_LABEL, machine.EGRESS_LABEL):
+    for label in labels:
         if containers is None:
             state = "unknown"
         else:
@@ -888,6 +916,7 @@ def snapshot(ctx: Context, now: Callable[[], datetime] | None = None) -> BoxSnap
         isinstance(passport_part, Unmeasured)
         and passport_part.unmeasured == "passport-unreadable"
     )
+    labels = _own_labels(ctx.fs_root, passport, containers)
     said = _said(ctx, passport, readable, addresses)
     info = meminfo(ctx.fs_root)
     history, journal = ctx.root / HISTORY, ctx.root / JOURNAL
@@ -911,7 +940,7 @@ def snapshot(ctx: Context, now: Callable[[], datetime] | None = None) -> BoxSnap
                     MachineStackPart(
                         stack=label, services=_services([], containers, label)
                     )
-                    for label in MACHINE_LABELS
+                    for label in labels
                 ]
             ),
             "resources": Resources(
@@ -927,7 +956,7 @@ def snapshot(ctx: Context, now: Callable[[], datetime] | None = None) -> BoxSnap
                 else _ssl(ctx, passport)
             ),
             "components": _components(ctx, passport),
-            "machine_parts": _machine_parts(ctx, containers),
+            "machine_parts": _machine_parts(ctx, containers, labels),
         },
         strict=False,
     )

@@ -32,6 +32,7 @@ from pridem.verbs.gc import GC
 from pridem.verbs.panel import (
     DECLARED,
     KEY_CHECK,
+    KEY_LOOK,
     LOGS_FIND,
     LOGS_TAIL,
     STOP_RUN,
@@ -79,6 +80,7 @@ VERBS: dict[str, Verb] = {
         LOGS_FIND,
         LOGS_TAIL,
         STOP_RUN,
+        KEY_LOOK,
     )
 }
 

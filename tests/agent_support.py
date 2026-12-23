@@ -52,6 +52,7 @@ from pridem.protocol import (
     Command as CommandMessage,
 )
 from pridem.protocol import (
+    CommandKeyAsked,
     CommandRefusal,
     CommandStopped,
     EventBatch,
@@ -144,6 +145,8 @@ class AgentPanel:
     refusals: dict[str, str] = field(default_factory=dict)
     stopped: dict[str, str] = field(default_factory=dict)
     """``command id -> run_id`` a ``stop-run`` signalled (DM-309)."""
+    key_asked: dict[str, str] = field(default_factory=dict)
+    """``command id -> run_id`` a ``key-look`` reached (DM-377)."""
     reasons: dict[str, dict[str, Json]] = field(default_factory=dict)
     """The machine's reason of a refusal before a run, by command (DM-241)."""
     beats: list[Heartbeat] = field(default_factory=list)
@@ -241,6 +244,12 @@ class AgentPanel:
                 and parts[::2] == ["commands", "stopped"]
             ):
                 return self._stopped(signed.box, parts[1], body)
+            if (
+                method == "POST"
+                and len(parts) == 3
+                and parts[::2] == ["commands", "key-asked"]
+            ):
+                return self._key_asked(signed.box, parts[1], body)
             if method == "POST" and len(parts) == 3 and parts[0] == "runs":
                 if parts[2] == "events":
                     return self._events(signed.box, parts[1], body)
@@ -286,6 +295,14 @@ class AgentPanel:
         if self.owners.get(number) != box:
             return refused("run-foreign")
         self.stopped[number] = stopped.run_id
+        return Answer(204, b"")
+
+    def _key_asked(self, box: str, number: str, body: bytes) -> Answer:
+        """``POST commands/<id>/key-asked`` (DM-377)."""
+        asked = CommandKeyAsked.model_validate_json(body)
+        if self.owners.get(number) != box:
+            return refused("run-foreign")
+        self.key_asked[number] = asked.run_id
         return Answer(204, b"")
 
     def _owned(self, box: str, run_id: str) -> bool:

@@ -1,7 +1,8 @@
 """The verbs of the Panel's buttons (DM-309, the owner's word 14.12): ``test``
 -- the product's tests on the release that runs, ``key-check`` -- the keys of
 the box looked at once, ``logs-find`` and ``logs-tail`` -- the logs of the box
-in the verdict, ``stop-run`` -- the run that holds the box stopped.
+in the verdict, ``stop-run`` -- the run that holds the box stopped,
+``key-look`` -- the key a run waits for looked at now (DM-377).
 
 ``logs-find`` takes a pattern as ``grep -E`` does and the containers to read,
 ``<entry>:<service>`` each, every one without them (DM-322); a pattern that
@@ -20,6 +21,12 @@ by another run, or a holder that names no process (a machine before DM-309) is
 refused before anything is done. One signal: a second ``stop-run`` of the
 same run, while its ``finally`` runs, stops the step of ``finally`` that runs
 then -- as a second Ctrl-C does.
+
+``key-look <run_id>`` takes no lock and writes no verdict either: it takes
+away the mark of the run that holds the box and waits for a key
+(``pridem.press``), and that run looks at the key at once. Its answer is the
+run's own, a ``key_attempt`` in its journal. A run that waits for no key now --
+over, gone on, or looking already -- is refused, ``key-not-waiting``.
 """
 
 import os
@@ -32,6 +39,7 @@ from pydantic import Field, ValidationError
 from pridem.contract import Strict
 from pridem.events import Json
 from pridem.plan import StackSteps
+from pridem.press import press
 from pridem.report.schema import RunId
 from pridem.stacks import names as machine
 from pridem.stacks.schema import Ident, Product
@@ -339,4 +347,47 @@ STOP_RUN = Verb(
     verdict=False,
     prints_json=True,  # what it signalled, for the agent (DM-309)
     group="server",
+)
+
+
+# --- key-look ---------------------------------------------------------------------
+
+
+class KeyLookArgs(Strict):
+    run_id: RunId
+    """The run that waits for the key."""
+
+
+class KeyAsked(Strict):
+    """What ``key-look --json`` prints: the run that looks at its key now."""
+
+    key_asked: RunId
+
+
+def _key_look(args: Strict, ctx: Context) -> int:
+    """``key-look <run_id>``: the person's "Check the key" (DM-377)."""
+    if not isinstance(args, KeyLookArgs):
+        raise TypeError("key-look takes KeyLookArgs")
+    try:
+        holder_pid(ctx, args.run_id)  # a mark a dead run left is no wait
+        waits = press(ctx.root, args.run_id)
+    except Refused:
+        waits = False
+    if not waits:
+        raise Refused("key-not-waiting", {"run_id": args.run_id})
+    if ctx.json:
+        ctx.out.write(KeyAsked(key_asked=args.run_id).model_dump_json() + "\n")
+    else:
+        ctx.out.write(f"key-look: {args.run_id} looks at its key now\n")
+    return 0
+
+
+KEY_LOOK = Verb(
+    "key-look",
+    KeyLookArgs,
+    _key_look,
+    positionals=("run_id",),
+    verdict=False,
+    prints_json=True,  # the run it reached, for the agent
+    group="deploy",
 )

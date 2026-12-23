@@ -59,6 +59,7 @@ LAYERS: Layers = (
             "pridem.hostinfo",
             "pridem.identity",
             "pridem.interrupt",
+            "pridem.press",
             "pridem.report",
             "pridem.report.box_snapshot",
             "pridem.report.catalog",

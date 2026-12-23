@@ -29,11 +29,13 @@ Three loops, three threads:
   time: the queue's loop asks for no command while one runs.
 - **The stop** (DM-309, the owner's word 14.12) -- while the box's lock is held
   (a run of the agent's own, of the console, of a timer) this loop asks the
-  queue: the Panel gives ``stop-run`` alone then, and it is run at once,
+  queue: the Panel gives ``stop-run`` and ``key-look`` alone then; run at once,
   ``pridem --json stop-run <run_id>`` with no ``--command`` -- it writes no
   verdict; the Panel hears ``commands/<id>/stopped`` with the run signalled,
   or the machine's refusal (``refused-before-run``). The run stopped writes
-  its own red verdict, which goes as any run's. ``update`` taken then is
+  its own red verdict, which goes as any run's. ``key-look`` (DM-377: "Check
+  the key" of the run that waits for one) goes the same way, its answer
+  ``commands/<id>/key-asked``. ``update`` taken then is
   refused at once, ``refused-before-run`` with ``box-busy`` (DM-325). Any
   other command taken then is handed to the queue's loop, run there as a
   command taken while the box is busy; no more is asked for until it is. A
@@ -101,7 +103,7 @@ from pridem.agent.client import (
     Refused,
     Unread,
 )
-from pridem.agent.command import STOP_RUN, checked
+from pridem.agent.command import TO_A_RUN, checked
 from pridem.agent.envelope import EnvelopeRefused, envelope
 from pridem.agent.history import (
     RETRY_UNREAD_S,
@@ -150,7 +152,7 @@ from pridem.steps.identity import HttpTransport, PanelUnreachable, Requests
 from pridem.steps.passport import PASSPORT_COPY
 from pridem.verbs.base import Context
 from pridem.verbs.base import Refused as Refusal
-from pridem.verbs.panel import Stopped
+from pridem.verbs.panel import KeyAsked, Stopped
 from pridem.verbs.state import snapshot
 
 BUSY_PAUSE_S = 5.0
@@ -346,7 +348,7 @@ class Agent:
     def watch(self) -> None:
         """One turn of the stop's loop (DM-309): while the box's lock is held
         -- a run of the agent's or of the console -- the long-poll goes on
-        here, the Panel gives ``stop-run`` alone then; it runs at once. Any
+        here, the Panel gives ``TO_A_RUN`` alone then; they run at once. Any
         other command taken here goes to the queue's loop, run there as a
         command taken while the box is busy; no more is asked for until it
         is. A failed request raises to ``stops``."""
@@ -356,7 +358,7 @@ class Agent:
         self._poll(self._taken_busy)
 
     def _taken_busy(self, command: Command) -> None:
-        if command.verb == STOP_RUN:
+        if command.verb in TO_A_RUN:
             self.handle(command)
             return
         if command.verb == UPDATE and self._refused_busy(command):
@@ -407,14 +409,15 @@ class Agent:
             elif not backoff.wait(self.pause):
                 return
 
-    def _stop(self, command: Command, argv: list[str]) -> None:
-        """``stop-run``: no journal, no verdict of its own -- the Panel hears
-        that the run was signalled (``commands/<id>/stopped``) or the
-        machine's refusal (``refused-before-run``)."""
+    def _to_a_run(self, command: Command, argv: list[str]) -> None:
+        """``stop-run``, ``key-look``: no journal, no verdict of its own -- the
+        Panel hears that the run was reached (``commands/<id>/stopped``,
+        ``commands/<id>/key-asked``) or the machine's refusal
+        (``refused-before-run``)."""
         printed: list[str] = []
         try:
             result = self.runner.run(
-                [self.executable, "--json", STOP_RUN, *argv],
+                [self.executable, "--json", command.verb, *argv],
                 expect=(0, 1, 2),
                 timeout=None,
                 on_line=lambda stream, text, cut: (
@@ -425,11 +428,18 @@ class Agent:
         except RunnerError as error:
             self.say(f"command {command.id}: {type(error).__name__}")
             code = None
-        stopped = _stopped(printed) if code == 0 else None
-        if stopped is not None:
-            self.say(f"command {command.id}: run {stopped.stopped} is stopping")
+        reached = _reached(printed) if code == 0 else None
+        if isinstance(reached, Stopped):
+            self.say(f"command {command.id}: run {reached.stopped} is stopping")
             self._deliver(
-                partial(self.client.stopped, command.id, stopped.stopped), "stopped"
+                partial(self.client.stopped, command.id, reached.stopped), "stopped"
+            )
+            return
+        if isinstance(reached, KeyAsked):
+            run_id = reached.key_asked
+            self.say(f"command {command.id}: run {run_id} looks at its key")
+            self._deliver(
+                partial(self.client.key_asked, command.id, run_id), "key-asked"
             )
             return
         refused = _refusal(printed)
@@ -448,8 +458,8 @@ class Agent:
             self._deliver(lambda: self.client.refuse(command.id, code), "refusal")
             return
         verb, argv = found
-        if verb.name == STOP_RUN:
-            self._stop(command, argv)
+        if verb.name in TO_A_RUN:
+            self._to_a_run(command, argv)
             return
         line = [self.executable, "--json", "--command", command.id, verb.name, *argv]
         while True:
@@ -778,14 +788,15 @@ class NotHeld(Exception):
         self.seq = seq
 
 
-def _stopped(printed: list[str]) -> Stopped | None:
-    """What ``stop-run --json`` printed: the run it signalled; ``None`` --
-    no line that reads."""
+def _reached(printed: list[str]) -> Stopped | KeyAsked | None:
+    """What ``stop-run --json`` or ``key-look --json`` printed: the run it
+    reached; ``None`` -- no line that reads."""
     for text in reversed(printed):
-        try:
-            return Stopped.model_validate_json(text)
-        except ValidationError:
-            continue
+        for form in (Stopped, KeyAsked):
+            try:
+                return form.model_validate_json(text)
+            except ValidationError:
+                continue
     return None
 
 

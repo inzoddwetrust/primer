@@ -315,7 +315,8 @@ def test_probe_DM_136_every_entry_of_the_product_is_in_the_state(
     assert edge["pridem-edge"] == [
         {"service": "nginx", "state": "running", "health": "healthy"}
     ]
-    assert edge["pridem-egress"] == []
+    # changed by DM-377: no host of egress is open here -- no proxy, no row
+    assert set(edge) == {"pridem-edge"}
 
 
 def test_probe_DM_136_ssl_status_says_the_end_of_each_domain(tmp_path: Path) -> None:
