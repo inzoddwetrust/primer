@@ -29,7 +29,7 @@ from pridem.events import Secrets
 from pridem.runner import FakeRunner
 from pridem.stacks.env import placeholder
 from pridem.stacks.options import LITERAL, flag, open_hosts, switched_on
-from pridem.stacks.passport import PASSPORT
+from pridem.stacks.passport import PASSPORT, load_passport
 from pridem.stacks.schema import Product
 from pridem.stacks.seams import (
     installed,
@@ -40,7 +40,7 @@ from pridem.steps.base import StepContext, StepFailed
 from pridem.steps.build import Build
 from pridem.steps.egress import Egress
 from pridem.steps.env import SeamsCheck
-from pridem.steps.passport import Fetched
+from pridem.steps.passport import PASSPORT_COPY, Fetched
 
 ON = "invented-asked-value-on-0001"
 
@@ -280,8 +280,11 @@ def _stack(tmp: Path) -> Product:
 
 def test_every_source_of_an_option_off_is_the_literal(tmp_path: Path) -> None:
     """Off: nothing asked, minted, derived or read -- the literal on every
-    key under the option, the flag ``false``; ``install`` writes the literal
-    for the passport's absent fields."""
+    key under the option, the flag ``false``.
+
+    Changed by DM-388, on the dispatcher's word 24.12: ``install`` writes no
+    literal for the passport's absent fields (contract 3 rule 39, v1.47) -- a
+    key that was not there is not there after the run."""
     made = _stack(tmp_path)
     root, fetched = box(tmp_path, passport_data(params={"aivis": {"PLAIN": "p"}}))
     asked: list[str] = []
@@ -299,10 +302,10 @@ def test_every_source_of_an_option_off_is_the_literal(tmp_path: Path) -> None:
     assert (env["FLAG"], env["PLAIN"]) == ("false", "p")
     assert asked == []
     assert not (root / "opt" / "aivis" / "env" / "minted.yaml").exists()
-    copy = fetched.passport
-    assert copy is not None
-    assert copy.asked["aivis"]["ASKED"].get_secret_value() == LITERAL
-    assert copy.params["aivis"]["PARAM"] == LITERAL
+    assert fetched.passport is not None
+    for copy in (fetched.passport, load_passport(root / PASSPORT_COPY)):
+        assert "ASKED" not in copy.asked.get("aivis", {})
+        assert dict(copy.params["aivis"]) == {"PLAIN": "p"}
     assert derive(step, root).build is not None and step._derivable() == []
 
 
@@ -328,22 +331,27 @@ def test_an_option_on_takes_every_source(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("options", "asked", "code"),
     [
-        (None, {"ASKED": ON}, "render_env:option-value"),
+        (None, {"ASKED": ON}, None),
         (["meet"], {"ASKED": LITERAL}, "render_env:option-literal"),
     ],
     ids=["value-on-off", "literal-on-on"],
 )
 def test_the_pair_option_and_literal_is_checked(
-    tmp_path: Path, options: list[str] | None, asked: dict[str, str], code: str
+    tmp_path: Path, options: list[str] | None, asked: dict[str, str], code: str | None
 ) -> None:
+    """Changed by DM-388, on the dispatcher's word 24.12: a real value on a key
+    of an option that is off is green, the literal in its place in ``env``
+    (contract 3 rule 39, v1.47); it was ``option-value``."""
     made = _stack(tmp_path)
     data = passport_data(
         asked={"aivis": asked}, params={"aivis": {"PLAIN": "p"}}, options=options
     )
     root, fetched = box(tmp_path, data)
     outcome, _ = run([render(made, root, fetched)], FakeRunner())
-    assert outcome.steps[0].reason is not None
-    assert outcome.steps[0].reason.code == code
+    reason = outcome.steps[0].reason
+    assert (None if reason is None else reason.code) == code
+    if code is None:
+        assert read_env(root, "aivis")["ASKED"] == LITERAL
 
 
 def test_the_literal_on_a_key_without_when_is_a_placeholder(tmp_path: Path) -> None:

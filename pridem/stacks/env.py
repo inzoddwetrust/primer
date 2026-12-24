@@ -219,9 +219,6 @@ class Resolved:
     secrets: list[str] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)
     derived: dict[str, str] = field(default_factory=dict)
-    switched_off: list[str] = field(default_factory=list)
-    """Fields of the passport (``asked.<stack>.<key>``, ``params.…``) of an
-    option that is off and absent: ``install`` writes the literal there."""
     files: dict[str, str] = field(default_factory=dict)
     """The values of ``asked`` with ``file`` (DM-145): by key, never in
     ``values`` -- never in the env file."""
@@ -318,9 +315,10 @@ def resolve(
     ``None`` -- not known: a key that needs it is red, never a guess.
 
     A key under an option that is off is the literal, its source unread
-    (contract 3 rules 38-39): what the passport gives for it must be the
-    literal (``option-value``), and absent, it is to be written there; the
-    literal on any other key is refused (``option-literal``)."""
+    (contract 3 rules 38-39, DM-388): a value of the passport on it -- a real
+    one, the literal or none -- is neither judged nor changed, and works again
+    once the option is on; the literal on any other key is refused
+    (``option-literal``)."""
     out = Resolved()
     name = stack.name
     asked = passport.asked.get(name, {})
@@ -330,8 +328,6 @@ def resolve(
     given = {k: v.get_secret_value() for k, v in asked.items()}
     for kind, values in (("asked", given), ("params", params)):
         for key, value in values.items():
-            if key in switched and value != LITERAL:
-                raise StepFailed("option-value", {"key": f"{kind}.{name}.{key}"})
             if key not in switched and value == LITERAL:
                 raise StepFailed("option-literal", {"key": f"{kind}.{name}.{key}"})
     seams: dict[str, list[str]] = {}
@@ -342,10 +338,6 @@ def resolve(
             out.values[key] = LITERAL
             if isinstance(var, Asked):
                 out.secrets.append(LITERAL)  # as any value of asked
-                if key not in asked:
-                    out.switched_off.append(f"asked.{name}.{key}")
-            elif isinstance(var, Param) and key not in params:
-                out.switched_off.append(f"params.{name}.{key}")
         elif isinstance(var, Minted):
             out.values[key] = minted[key]
             out.secrets.append(minted[key])

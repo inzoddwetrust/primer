@@ -583,8 +583,6 @@ class RenderEnv(Step):
         }
         if resolved.missing:
             self._answer(resolved.missing)
-        if resolved.switched_off and self.ask is not None:
-            self._switch_off(resolved.switched_off)
         if new:
             self.secrets.add(SecretStr(value) for value in new.values())
             write_private(self._minted, minted_text({**minted, **new}))
@@ -593,16 +591,6 @@ class RenderEnv(Step):
             raise StepFailed("missing", {"fields": list[Json](resolved.missing)})
         held = self._held(self._on_disk())
         write_private(self._env, env_text({**resolved.values, **held}))
-
-    def _switch_off(self, fields: list[str]) -> None:
-        """``install`` writes the literal for each field of an option that is
-        off, asking nothing (contract 1, additions 1.13)."""
-        data = copy_data(self.root)
-        for field in fields:
-            _put(data, tuple(field.split(".")), LITERAL)
-        passport = rewrite_copy(self.root, data)
-        self.secrets.add(passport_secrets(passport))
-        self.fetched.passport = passport
 
     def _answer(self, fields: list[str]) -> None:
         """Ask each missing field; the answers go to the local copy at once."""

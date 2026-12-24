@@ -126,11 +126,15 @@ def test_an_option_with_only_a_file(tmp_path: Path) -> None:
     assert read_env(root, "aivis") == {"MEET": "false"}
 
 
-def test_the_literal_on_the_file_s_key_passes_and_a_value_is_refused(
+def test_the_literal_and_a_value_on_the_file_s_key_pass(
     tmp_path: Path,
 ) -> None:
     """The passport of a box whose option is off may carry the literal on the
-    file's key (contract 3 rule 39); a value there is ``option-value``."""
+    file's key (contract 3 rule 39).
+
+    Changed by DM-388, on the dispatcher's word 24.12: a value there passes too
+    and reaches nothing (rule 39, v1.47); it was ``option-value``, and the
+    test's name said so."""
     stack = _stack(tmp_path / "s", BOTH)
     literal = passport_data(asked={"aivis": {"AGE_KEY": LITERAL}})
     root, fetched = box(tmp_path / "a", literal)
@@ -140,5 +144,7 @@ def test_the_literal_on_the_file_s_key_passes_and_a_value_is_refused(
         tmp_path / "b", passport_data(asked={"aivis": {"AGE_KEY": VALUE}})
     )
     outcome, _ = run([render(stack, root, fetched, ask=_never)], FakeRunner())
-    reason = outcome.steps[0].reason
-    assert reason is not None and reason.code == "render_env:option-value", reason
+    assert outcome.steps[0].reason is None, outcome.steps
+    assert read_env(root, "aivis") == {"PROBE_URL": LITERAL}
+    assert fetched.passport is not None
+    assert resolve(stack, stack, fetched.passport, {}, SeamMemory()).files == {}

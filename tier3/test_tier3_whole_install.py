@@ -3137,37 +3137,40 @@ def test_tier3_an_option_off_is_the_literal_and_on_the_value(
     on some runners ``api.github.com`` inside a container is ``127.0.0.2``
     and the proxy refuses it, rightly (DM-84). The proxy on tier 3 is held by
     the probe of DM-64, a host opened by an option -- by tier 1
-    (``open_hosts``)."""
+    (``open_hosts``).
+
+    Changed by DM-388, on the dispatcher's word 24.12: three updates of one
+    passport, its values the same and real in each -- off, on, off again; only
+    ``options`` differs. The last is the live case of velo-dev, 23.12: ``app``
+    is recreated without the file, and the box keeps none."""
     assert (OPT / "current").is_symlink(), "the whole install runs first"
     _blank_with_an_option(tmp_path, mirror)
-    off = _passport(tmp_path, version=50)
-    verdict, printed = _install(off, "update")
-    assert verdict.result == "green", printed
-    assert _env()["PROBE_URL"] == "primer-switched-off", printed
-    held = _stdout(["docker", "exec", _app(), "printenv", "PROBE_URL"])
-    assert held == ["primer-switched-off"]
-    assert _option_file() == ["absent"], printed
-    diff, failed, doctor = _doctor(off)
-    assert (diff, failed) == ([], []), doctor.model_dump_json()
-
-    # the pair: the option on
     value = "https://probe.example.org/x"
-    on = _passport(
-        tmp_path,
-        version=51,
-        options=["probe"],
-        params={STACK: {"PROBE_URL": value}},
-        asked={STACK: {"AGE_KEY": OPTION_FILE_VALUE}},
-    )
-    verdict, printed = _install(on, "update")
-    assert verdict.result == "green", printed
-    assert _env()["PROBE_URL"] == value
-    held = _stdout(["docker", "exec", _app(), "printenv", "PROBE_URL"])
-    assert held == [value]
+    literal = "primer-switched-off"
     wanted = hashlib.sha256(OPTION_FILE_VALUE.encode()).hexdigest()
-    assert _option_file() == [f"{wanted}  {OPTION_FILE}"], printed
-    diff, failed, doctor = _doctor(on)
-    assert (diff, failed) == ([], []), doctor.model_dump_json()
+    there = [f"{wanted}  {OPTION_FILE}"]
+    for version, options, url, file in (
+        (50, [], literal, ["absent"]),
+        (51, ["probe"], value, there),
+        (52, [], literal, ["absent"]),
+    ):
+        passport = _passport(
+            tmp_path,
+            version=version,
+            options=options,
+            params={STACK: {"PROBE_URL": value}},
+            asked={STACK: {"AGE_KEY": OPTION_FILE_VALUE}},
+        )
+        verdict, printed = _install(passport, "update")
+        assert verdict.result == "green", (version, printed)
+        assert _env()["PROBE_URL"] == url, (version, printed)
+        held = _stdout(["docker", "exec", _app(), "printenv", "PROBE_URL"])
+        assert held == [url], version
+        assert _option_file() == file, (version, printed)
+        kept = [path.name for path in (OPT / "env" / "files").glob("AGE_KEY@*")]
+        assert len(kept) == len(options), (version, kept)
+        diff, failed, doctor = _doctor(passport)
+        assert (diff, failed) == ([], []), (version, doctor.model_dump_json())
 
 
 def _option_file() -> list[str]:
