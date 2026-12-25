@@ -7,6 +7,12 @@ in place by ``restore``; the fact of each step names it. A backup that holds
 the volume and no dump is red before anything is put back. A migration runs
 after every restore, at the code's head too: the roles of a cluster are in no
 dump. The commands are written as docker gets them, by literal.
+
+Changed by DM-414, on the dispatcher's word 25.12: ``THROWAWAY`` -- no
+``--pull never``: the image is a registry's, by its digest, and a clean server
+has to pull it. And the commands of ``volume_restore``: the volumes of the box
+are listed before ``create``, and a volume is emptied before its archive --
+docker puts the files of an image into it.
 """
 
 import hashlib
@@ -79,12 +85,8 @@ from pridem.verbs.base import Context
 from pridem.verbs.run import Session
 
 FILES = "blank_files"
-THROWAWAY = ("docker", "run", "--rm", "--network", "none", "--pull", "never")
+THROWAWAY = ("docker", "run", "--rm", "--network", "none")
 DUMP_SH = 'tar -cf "/to/$1.tar" -C /from . && find /from -type f | wc -l'
-RESTORE_SH = (
-    '[ -z "$(ls -A /to)" ] || exit 3; '
-    'tar -xf "/from/$1.tar" -C /to && find /to -type f | wc -l'
-)
 REPLACE_SH = (
     "find /to -mindepth 1 -delete && "
     'tar -xf "/from/$1.tar" -C /to && find /to -type f | wc -l'
@@ -143,6 +145,10 @@ def _listed(*volumes: str) -> FakeCall:
     return FakeCall(argv, lines=lines(*volumes))
 
 
+NO_VOLUME = FakeCall(("docker", "volume", "ls", "-q"))
+"""A clean box, as ``volume_restore`` asks it before ``create``."""
+
+
 def _tar_here() -> FakeCall:
     argv = (*THROWAWAY, "--entrypoint", "sh", NGINX_IMAGE, "-c", "command -v tar")
     return FakeCall(argv, lines=lines("/bin/tar"))
@@ -156,7 +162,7 @@ def _archive_call(directory: Path, volume: str) -> FakeCall:
     return FakeCall(argv, lines=lines("2"))
 
 
-def _unpack_call(directory: Path, volume: str, script: str = RESTORE_SH) -> FakeCall:
+def _unpack_call(directory: Path, volume: str, script: str = REPLACE_SH) -> FakeCall:
     argv = (*THROWAWAY,
             "--mount", f"type=volume,source={volume},target=/to",
             "--mount",
@@ -299,7 +305,8 @@ def test_probe_DM_405_an_old_backup_restores_from_its_dump(
     directory = _backup(tmp_path, FILES, database)
     config = config_call(cs, _config(database))
     create = FakeCall(tuple(cs.argv("create")))
-    script = [config, _tar_here(), create, _unpack_call(directory, FILES)]
+    unpack = _unpack_call(directory, FILES)
+    script = [config, _tar_here(), NO_VOLUME, create, unpack]
     step = VolumeRestore(cs, directory=directory)
     with FakeRunner(*script) as runner:
         ctx = _ctx(runner, "install")
@@ -401,7 +408,7 @@ def test_probe_DM_405_an_entry_without_a_database_is_as_before(
     replaced = [_unpack_call(directory, volume, REPLACE_SH) for volume in both]
     whole = [{"volume": volume, "files": 2} for volume in both]
     restore = VolumeRestore(cs, directory=directory)
-    with FakeRunner(*read, _tar_here(), create, *unpacked) as runner:
+    with FakeRunner(*read, _tar_here(), NO_VOLUME, create, *unpacked) as runner:
         ctx = _ctx(runner, "install")
         found = restore.check(ctx)
         restore.act(ctx, found)

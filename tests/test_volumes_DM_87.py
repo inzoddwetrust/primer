@@ -4,13 +4,19 @@
   project, ``tar`` in a throwaway container of ``NGINX_IMAGE``; the archive is
   the box's only as a regular file (``own_copy``) -- a link out of the
   container is removed, unfollowed, and nothing on the box changes.
-- ``volume_restore`` (``install --restore``): ``compose create``, then each
-  archive of the entry into its volume -- only an empty one; its number of
-  files read back against the manifest.
+- ``volume_restore`` (``install --restore``): only into volumes that were not
+  there or were empty; ``compose create``, then each archive of the entry into
+  its volume; its number of files read back against the manifest.
 
 Changed by DM-405, on the dispatcher's word 25.12: both steps read the compose
 of the entry first -- the volume of its database is not theirs; the app here
 names no database, and what the tests hold is as it was.
+
+Changed by DM-414, on the dispatcher's word 25.12: ``THROWAWAY`` -- no
+``--pull never``: the image is a registry's, by its digest, and a clean server
+has to pull it. And ``volume_restore``: a volume with files in it is refused by
+``check``, before ``create`` -- after it docker has put the files of the image
+there -- and a volume is emptied before its archive.
 """
 
 import hashlib
@@ -34,13 +40,14 @@ from pridem.steps.data import VolumeDump, VolumeRestore
 from pridem.steps.edge import NGINX_IMAGE
 
 VOLUME = "blank_files"
-THROWAWAY = ("docker", "run", "--rm", "--network", "none", "--pull", "never")
+THROWAWAY = ("docker", "run", "--rm", "--network", "none")
 # DM-228: the owner's layout -- volumes/<volume>.tar, no gzip
 DUMP_SH = 'tar -cf "/to/$1.tar" -C /from . && find /from -type f | wc -l'
 RESTORE_SH = (
-    '[ -z "$(ls -A /to)" ] || exit 3; '
+    "find /to -mindepth 1 -delete && "
     'tar -xf "/from/$1.tar" -C /to && find /to -type f | wc -l'
 )
+LOOK_SH = 'found="$(ls -A /from)" || exit 1; [ -z "$found" ] || exit 3'
 
 
 def _ctx(runner: FakeRunner, mode: str = "command") -> StepContext:
@@ -200,28 +207,41 @@ def _archived(directory: Path, files: int = 2) -> None:
     )
 
 
-def _restore_call(directory: Path, *, code: int = 0, files: str = "2") -> FakeCall:
+def _on_the_box(*volumes: str) -> FakeCall:
+    return FakeCall(("docker", "volume", "ls", "-q"), lines=lines(*volumes))
+
+
+def _look_call(code: int) -> FakeCall:
+    argv = (*THROWAWAY,
+            "--mount", f"type=volume,source={VOLUME},target=/from,readonly",
+            "--entrypoint", "sh", NGINX_IMAGE, "-c", LOOK_SH)  # fmt: skip
+    return FakeCall(argv, code=code)
+
+
+def _restore_call(directory: Path, *, files: str = "2") -> FakeCall:
     argv = (*THROWAWAY,
             "--mount", f"type=volume,source={VOLUME},target=/to",
             "--mount",
             f"type=bind,source={directory / 'volumes'},target=/from,readonly",
             "--entrypoint", "sh", NGINX_IMAGE, "-c", RESTORE_SH,
             "sh", VOLUME)  # fmt: skip
-    return FakeCall(argv, lines=lines(files) if code == 0 else (), code=code)
+    return FakeCall(argv, lines=lines(files))
 
 
 def test_a_volume_is_restored_only_into_an_empty_one(tmp_path: Path) -> None:
     """``compose create``, then the archive into its volume: two files, as the
     manifest. The pairs: a volume with files -- ``volume-not-empty``, nothing
-    unpacked; another count -- ``restored-differs``; an archive not what its
-    manifest says -- ``archive-drift`` before any command."""
+    made and nothing unpacked; another count -- ``restored-differs``; an
+    archive not what its manifest says -- ``archive-drift`` before any
+    command."""
     blank_box(tmp_path)
     cs = data_compose(tmp_path)
     directory = tmp_path / "opt" / "pridem" / "backups" / RUN  # a backup of the machine
     _archived(directory)
     create = FakeCall(tuple(cs.argv("create")))
     step = VolumeRestore(cs, directory=directory)
-    with FakeRunner(_read(cs), _tar_here(), create, _restore_call(directory)) as runner:
+    script = [_read(cs), _tar_here(), _on_the_box(), create, _restore_call(directory)]
+    with FakeRunner(*script) as runner:
         found = step.check(_ctx(runner, "install"))
         step.act(_ctx(runner, "install"), found)
         fact = step.verify(_ctx(runner, "install"), found).fact
@@ -229,18 +249,21 @@ def test_a_volume_is_restored_only_into_an_empty_one(tmp_path: Path) -> None:
     # a volume that is not empty
     step = VolumeRestore(cs, directory=directory)
     with FakeRunner(
-        _read(cs), _tar_here(), create, _restore_call(directory, code=3)
+        _read(cs), _tar_here(), _on_the_box(VOLUME), _look_call(3)
     ) as runner:
-        found = step.check(_ctx(runner, "install"))
         with pytest.raises(StepFailed) as failed:
-            step.act(_ctx(runner, "install"), found)
+            step.check(_ctx(runner, "install"))
     assert failed.value.reason == Code(
         "volume-not-empty", {"stack": "blank", "volume": VOLUME}
     )
     # another count of files
     step = VolumeRestore(cs, directory=directory)
     with FakeRunner(
-        _read(cs), _tar_here(), create, _restore_call(directory, files="1")
+        _read(cs),
+        _tar_here(),
+        _on_the_box(),
+        create,
+        _restore_call(directory, files="1"),
     ) as runner:
         found = step.check(_ctx(runner, "install"))
         step.act(_ctx(runner, "install"), found)

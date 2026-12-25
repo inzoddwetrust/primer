@@ -102,7 +102,7 @@ from pridem.backup import (
 )
 from pridem.backup import problems as backup_problems
 from pridem.backup import read_manifest as read_backup
-from pridem.events import Code, Json
+from pridem.events import Code, Json, strings
 from pridem.runner import TAIL_LINES, CommandFailed, RunnerError, Stream
 from pridem.steps.base import (
     NO_NETWORK,
@@ -629,7 +629,12 @@ class DumpBeforeMigrate(Step):
         return Verified(fact, incomplete=verified.incomplete)
 
 
-_THROWAWAY = ("docker", "run", "--rm", "--network", "none", "--pull", "never")
+_THROWAWAY = ("docker", "run", "--rm", *NO_NETWORK)
+"""The container that archives and unpacks volumes, on ``NGINX_IMAGE``: an
+image of a registry, pinned by its digest, so it may be pulled (DM-414) -- on a
+clean server ``install --restore`` comes to it before ``nginx`` does. With the
+image on the box no registry is asked. ``NO_PULL`` stays where the image is one
+of the box alone: built by the machine, or that of the running database."""
 
 
 def _volumes(ctx: StepContext, compose: ComposeStack) -> list[str]:
@@ -645,7 +650,9 @@ def _volumes(ctx: StepContext, compose: ComposeStack) -> list[str]:
 
 def _has_tar(ctx: StepContext) -> bool:
     """``tar`` in the machine's ``NGINX_IMAGE`` (busybox, measured on stand
-    #191) -- the one image every box has, whatever a stack is made of."""
+    #191) -- the one image every box comes to have, whatever a stack is made
+    of. Its first container of the step: an image that is not there and cannot
+    be pulled is red here, before any volume is touched (DM-414)."""
     code, _ = out(
         ctx,
         [*_THROWAWAY, "--entrypoint", "sh", NGINX_IMAGE, "-c", "command -v tar"],
@@ -653,6 +660,42 @@ def _has_tar(ctx: StepContext) -> bool:
         timeout=ctx.limits.command,
     )
     return code == 0
+
+
+def _holding(ctx: StepContext, compose: ComposeStack, volumes: list[str]) -> list[str]:
+    """Those of ``volumes`` that are on the box already with something in them
+    -- the check ``volume_empty`` -- read before ``compose create``: after it
+    docker has copied into a volume, a new one or an empty one, what the image
+    has at the mount (measured, DM-414), and nothing tells that from the files
+    of people. Every volume of the box is asked by its name, not by a
+    label: compose takes one of that name without its labels too."""
+    _, lines = out(ctx, ["docker", "volume", "ls", "-q"], timeout=ctx.limits.command)
+    there = {line.strip() for line in lines}
+    holding: list[str] = []
+    for volume in volumes:
+        if volume not in there:
+            continue
+        # an ``ls`` that fails is red (1), never an empty volume
+        code, _ = out(
+            ctx,
+            [*_THROWAWAY,
+             "--mount", f"type=volume,source={volume},target=/from,readonly",
+             "--entrypoint", "sh", NGINX_IMAGE,
+             "-c", 'found="$(ls -A /from)" || exit 1; [ -z "$found" ] || exit 3'],
+            expect=(0, 3),
+            timeout=ctx.limits.command,
+        )  # fmt: skip
+        if code == 3:
+            params: dict[str, Json] = {"stack": compose.entry, "volume": volume}
+            refuse(ctx, "volume_empty", "volume-not-empty", params)
+            holding.append(volume)  # off: unpacked over what is there
+    return holding
+
+
+_EMPTY = "find /to -mindepth 1 -delete && "
+_UNPACK = 'tar -xf "/from/$1.tar" -C /to && find /to -type f | wc -l'
+"""An archive into its volume, the files counted; ``_EMPTY`` before it --
+nothing in the volume but the archive."""
 
 
 def _count(lines: list[str]) -> int:
@@ -829,8 +872,11 @@ class VolumeRestore(Step):
     before its first ``up``, its volumes made by ``compose create`` (with
     compose's labels, nothing started) and every archive the backup's
     ``manifest.json`` names for this entry (``volumes/<volume>.tar``, DM-228)
-    unpacked into its volume -- only an empty one (``volume-not-empty``:
-    nothing written); the number of files read back against the manifest. No
+    unpacked into its volume; the number of files read back against the
+    manifest. A volume that had something in it before ``create`` is
+    ``volume-not-empty`` in ``check``: nothing is made or written, in no volume
+    (``_holding``). Any other holds after ``create`` only what docker copied
+    out of the image: it goes, and the volume is its archive (DM-414). No
     archive of the entry -- nothing to do. The archive of its database's
     volume, in a backup made before DM-405, is not unpacked: ``db_restore``
     restores the dump, and the fact names the volume (``database_volumes``)."""
@@ -877,37 +923,31 @@ class VolumeRestore(Step):
             return CheckResult(False, None, data)
         if not _has_tar(ctx):
             raise StepFailed("no-tar", {"stack": self.compose.entry})
+        holding = _holding(ctx, self.compose, [str(m["volume"]) for m in kept])
+        data["holding"] = list[Json](holding)
         return CheckResult(
             True, local_code("unpack", {"entry": self.compose.entry}), data
         )
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:
         out(ctx, self.compose.argv("create"), timeout=ctx.limits.command)
-        # the check volume_empty off: unpacked over what is there (FIX2 DM-309)
-        guard = "" if "volume_empty" in ctx.off else '[ -z "$(ls -A /to)" ] || exit 3; '
+        holding = strings(check.data.get("holding"))
         for manifest in _list(check.data.get("volumes")):
             if not isinstance(manifest, dict):
                 continue
             volume = str(manifest["volume"])
-            code, lines = out(
+            # the check volume_empty off: unpacked over what is there (FIX2 DM-309)
+            emptied = "" if volume in holding else _EMPTY
+            _, lines = out(
                 ctx,
                 [*_THROWAWAY,
                  "--mount", f"type=volume,source={volume},target=/to",
                  "--mount", f"type=bind,source={self.directory / VOLUMES},"
                  "target=/from,readonly",
                  "--entrypoint", "sh", NGINX_IMAGE,
-                 "-c", guard +
-                 'tar -xf "/from/$1.tar" -C /to && find /to -type f | wc -l',
-                 "sh", volume],
-                expect=(0, 3),
+                 "-c", emptied + _UNPACK, "sh", volume],
                 timeout=ctx.limits.dump,
             )  # fmt: skip
-            if code == 3:
-                params: dict[str, Json] = {
-                    "stack": self.compose.entry,
-                    "volume": volume,
-                }
-                refuse(ctx, "volume_empty", "volume-not-empty", params)
             self.found.append({"volume": volume, "files": _count(lines)})
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
@@ -973,9 +1013,7 @@ class VolumeReplace(Step):
                      "--mount", f"type=bind,source={self.directory / VOLUMES},"
                      "target=/from,readonly",
                      "--entrypoint", "sh", NGINX_IMAGE,
-                     "-c", "find /to -mindepth 1 -delete && "
-                     'tar -xf "/from/$1.tar" -C /to && find /to -type f | wc -l',
-                     "sh", volume],
+                     "-c", _EMPTY + _UNPACK, "sh", volume],
                     timeout=ctx.limits.dump,
                 )  # fmt: skip
                 self.found.append({"volume": volume, "files": _count(lines)})

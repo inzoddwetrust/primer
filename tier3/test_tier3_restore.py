@@ -13,6 +13,7 @@ module's fixtures by its names, and the autouse ones (``_group_box``,
 import hashlib
 import os
 import shutil
+import tarfile
 import threading
 import time
 import warnings
@@ -526,6 +527,39 @@ def test_probe_DM_228_a_backup_of_a_server_without_the_machine(tmp_path: Path) -
 
 
 DATABASE_VOLUME = f"{STACK}_pgdata"
+IMAGE_MOUNT = "/usr/share/nginx"
+"""Where the persistent entry of the copy below mounts its volume: a path of
+``NGINX_IMAGE`` with a directory and files in it (read back by the probe)."""
+
+
+def _files_on_the_mount() -> list[str]:
+    """What ``NGINX_IMAGE`` has at ``IMAGE_MOUNT``, printed: docker copies it
+    into a new volume (DM-414). No directory or no regular file there -- red:
+    the probe would hold nothing. The files, named as in an archive."""
+    run = ["docker", "run", "--rm", "--network", "none", "--entrypoint", "find"]
+    of_image = [*run, NGINX_IMAGE, IMAGE_MOUNT, "-mindepth", "1", "-type"]
+    found = {kind: _stdout([*of_image, kind]) for kind in ("d", "f")}
+    warnings.warn(f"DM-414 measure: {IMAGE_MOUNT} of the image {found}", stacklevel=1)
+    assert found["d"] and found["f"], found
+    return [f".{path.removeprefix(IMAGE_MOUNT)}" for path in found["f"]]
+
+
+def _nothing_of_docker_on_the_box() -> tuple[int, int]:
+    """Every image and every volume off the box, ``destroy --all`` behind: a
+    clean server has none (DM-414). A container left would hold its image --
+    red; an image or a volume left -- red. The number of each taken; the build
+    cache is not theirs and stays."""
+    assert _stdout(["docker", "ps", "-aq"]) == [], _run(["docker", "ps", "-a"])
+    volumes = _stdout(["docker", "volume", "ls", "-q"])
+    if volumes:
+        _run(["docker", "volume", "rm", *volumes])
+    images = sorted(set(_stdout(["docker", "image", "ls", "-aq", "--no-trunc"])))
+    for image in images:  # one may go with another: what is left is read below
+        _run(["docker", "image", "rm", "-f", image], expect=(0, 1))
+    assert _stdout(["docker", "volume", "ls", "-q"]) == []
+    left = _stdout(["docker", "image", "ls", "-aq"])
+    assert left == [], _run(["docker", "image", "ls", "-a"])
+    return len(images), len(volumes)
 
 
 def _archive_of_the_database(directory: Path) -> None:
@@ -573,6 +607,13 @@ def test_probe_DM_405_a_persistent_database_moves_under_new_secrets(
     health), the archive named and not unpacked, ``migrate`` run on a database
     at its head and saying why.
 
+    DM-414: before that install there is no image and no volume on the box -- a
+    condition, read back -- as on a clean server: ``volume_restore`` is the
+    first to need ``NGINX_IMAGE``. And the entry of the files runs on that
+    image, its volume at a path with a directory and files in it: ``compose
+    create`` puts them into the new volume, and after the install it holds what
+    its archive holds, name by name. Changed on the dispatcher's word 25.12.
+
     Measured into the run's output (par0 14.3): the facts and the time of each
     step."""
     assert (OPT / "current").is_symlink(), "the group's box is installed"
@@ -595,12 +636,25 @@ def test_probe_DM_405_a_persistent_database_moves_under_new_secrets(
         "    migrate:  python -m alembic upgrade head\n",
         "    migrate:  python -m alembic upgrade head\n    persistent: true\n",
     )
+    files = copy / "deploy" / "files-compose.yml"
+    [image] = [
+        line.strip().removeprefix("image: ")
+        for line in files.read_text(encoding="utf-8").splitlines()
+        if line.strip().startswith("image: ")
+    ]
+    _replace_once(files, image, NGINX_IMAGE)
+    _replace_once(files, "- files:/srv/files\n", f"- files:{IMAGE_MOUNT}\n")
+    _replace_once(files, '"-d", "/srv/files"]', f'"-d", "{IMAGE_MOUNT}"]')
     _push(copy, mirror, "DM-405: the blank's own entry is persistent")
     passport = str(_box_passport(tmp_path, backup=True))
     timed("update", "update", "--passport", passport)
     _psql("CREATE TABLE dm405_kept (v text)")
     _psql("INSERT INTO dm405_kept VALUES ('kept')")
-    _in_volume(FILES_VOLUME, "echo people > /v/dm405.txt")
+    # the volume holds what is written here alone: no file of the image, which
+    # docker had put into it if the group's box came with it empty
+    _in_volume(
+        FILES_VOLUME, "find /v -mindepth 1 -delete && echo people > /v/dm405.txt"
+    )
 
     verdict, printed = timed("backup", "backup")
     dumped = fact(verdict, "volume_dump")
@@ -615,6 +669,11 @@ def test_probe_DM_405_a_persistent_database_moves_under_new_secrets(
     _archive_of_the_database(backup)
     volumes = {item.volume for item in read_backup(backup).volumes}
     assert volumes == {FILES_VOLUME, DATABASE_VOLUME}
+    with tarfile.open(backup / volume_file(FILES_VOLUME)) as tar:
+        archived = sorted(name for name in tar.getnames() if name != ".")
+    assert "./dm405.txt" in archived, archived
+    of_image = _files_on_the_mount()
+    assert not set(of_image) & set(archived), (of_image, archived)
 
     _psql("INSERT INTO dm405_kept VALUES ('after the backup')")
     verdict, printed = timed("restore", "restore", str(backup))
@@ -631,6 +690,7 @@ def test_probe_DM_405_a_persistent_database_moves_under_new_secrets(
     timed("destroy --all", "destroy", "--all", "--confirm", "tier3-env")
     left = _stdout(["docker", "volume", "ls", "-q", "--filter", "label=pridem.stack"])
     assert DATABASE_VOLUME not in left and FILES_VOLUME not in left, left
+    images, others = _nothing_of_docker_on_the_box()
 
     verdict, printed = timed(
         "install --restore", "install", "--passport", passport, "--restore", str(backup)
@@ -638,13 +698,24 @@ def test_probe_DM_405_a_persistent_database_moves_under_new_secrets(
     restored = {
         name: fact(verdict, name) for name in ("volume_restore", "db_swap", "migrate")
     }
-    print("DM-405 measure: install --restore", restored, steps)
-    print(f"group time so far: {_group_elapsed_s():.0f} s")
+    print("DM-405 measure: install --restore", restored)
+    # the steps that pull again, by their time: shown on a green run too
+    slow = {f"{s.stack}/{s.name}": s.duration_s for s in verdict.steps}
+    slow = {name: took for name, took in slow.items() if took and took >= 1}
+    warnings.warn(
+        f"DM-414 measure: {images} images and {others} volumes taken off the "
+        f"box; seconds {steps}; "
+        f"the steps of install --restore {slow}; "
+        f"group time so far: {_group_elapsed_s():.0f} s",
+        stacklevel=1,
+    )
     assert _env()["POSTGRES_PASSWORD"] != before
     assert restored["volume_restore"]["database_volumes"] == [DATABASE_VOLUME]
     assert restored["volume_restore"]["volumes"] == []
     assert restored["migrate"]["acted"] is True
     assert restored["migrate"]["why"] == "the database was restored in this run"
     assert _psql("SELECT v FROM dm405_kept") == ["kept"]
+    there = sorted(_in_volume(FILES_VOLUME, "cd /v && find . -mindepth 1"))
+    assert there == archived, (there, archived)
     assert _in_volume(FILES_VOLUME, "cat /v/dm405.txt") == ["people"]
     assert _app_health()
