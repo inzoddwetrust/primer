@@ -444,8 +444,13 @@ IMAGE_LABEL = '{{index .Config.Labels "pridem.commit"}}'
 
 
 def migrate_at_head(cs: ComposeStack) -> list[FakeCall]:
-    """``db_migrate``'s check on a database at its code's head: the image of
-    the current release, its one head, the database's -- nothing to do."""
+    """``db_migrate`` past the swap on a database at its code's head: the
+    image of the current release, its one head, the database's -- and the
+    migration.
+
+    Changed by DM-405, on the dispatcher's word 25.12: it ran nothing at the head;
+    after a restore it runs there too -- the roles of the cluster are in no
+    dump."""
     heads = cs.argv(
         "run",
         "--rm",
@@ -459,7 +464,16 @@ def migrate_at_head(cs: ComposeStack) -> list[FakeCall]:
         git_call(cs),
         FakeCall(tuple(heads), lines=lines(f"{HEAD} (head)")),
         head_call(cs, HEAD),
-        head_call(cs, HEAD),  # verify reads the head back, nothing done or not
+        FakeCall(
+            tuple(
+                cs.argv(
+                    "run",
+                    "--rm",
+                    operands=("app", "python", "-m", "alembic", "upgrade", "head"),
+                )
+            )
+        ),
+        head_call(cs, HEAD),  # verify reads the head back
     ]
 
 
@@ -468,8 +482,8 @@ def _restore_calls(
 ) -> list[FakeCall]:
     """The ladder of ``db restore`` (DM-186): ``stop_for_restore``,
     ``db_restore`` into ``pridem_restore_new``, ``db_swap``, ``db_migrate``
-    (DM-352: the database to its code's head past the swap -- at it here,
-    nothing to do), ``start_restored``. ``head`` -- the revision the new
+    (DM-352: the database to its code's head past the swap -- at it here, and
+    run all the same: DM-405), ``start_restored``. ``head`` -- the revision the new
     database holds after ``pg_restore``."""
     restore_inside = f"/tmp/pridem-restore-{STACK}.dump"  # noqa: S108 -- the container
     calls = [

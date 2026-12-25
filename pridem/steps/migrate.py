@@ -139,8 +139,16 @@ def unknown_head(ctx: StepContext, argv: Sequence[str], head: str) -> bool:
     raise CommandFailed(tuple(argv), code, (0,), tail)
 
 
+AFTER_RESTORE = "the database was restored in this run"
+"""Why a migration ran on a database at the code's head (DM-405): a role of the
+database is the cluster's and is in no dump, a right given to it is not
+restored -- the product's ``migrate`` brings both."""
+
+
 class Migrate(Step):
-    """The stack's migrations, once, on the image of the new commit."""
+    """The stack's migrations, once, on the image of the new commit; not when
+    the database is at its head -- unless ``restored``, the swap of ``install
+    --restore``, put it there in this run (``AFTER_RESTORE``)."""
 
     name = "migrate"
     title = "Migrate the database"
@@ -173,11 +181,13 @@ class Migrate(Step):
         commit: str,
         root: Path = Path("/"),
         fetched: Fetched | None = None,
+        restored: "Acting | None" = None,
     ) -> None:
         self.compose = ComposeStack(
             stack, entry, release, ref, commit, root, staged=True
         )
         self.fetched = fetched
+        self.restored = restored
         stage = stack.stacks[entry]
         if stage.migrate is None or stage.app is None:
             raise ValueError(f"{entry} has no migrate to run in an app container")
@@ -318,7 +328,10 @@ class Migrate(Step):
                 # the database is at the image's head: nothing to migrate --
                 # nothing stopped, dumped or run again (DM-250: a service whose
                 # /health says no head was migrated on every update)
-                return CheckResult(False, None, {**data, "read": "database"})
+                data["read"] = "database"
+                if self.restored is None or not self.restored.acted:
+                    return CheckResult(False, None, data)
+                data["why"] = AFTER_RESTORE
         params: dict[str, Json] = {"entry": self.compose.entry, "head": head}
         return CheckResult(True, local_code("migrate", params), data)
 
@@ -368,6 +381,8 @@ class Migrate(Step):
         }
         if self.acted:
             fact["attempts"] = self.attempts
+        if "why" in check.data:
+            fact["why"] = check.data["why"]
         return Verified(fact)
 
 

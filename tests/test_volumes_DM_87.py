@@ -7,6 +7,10 @@
 - ``volume_restore`` (``install --restore``): ``compose create``, then each
   archive of the entry into its volume -- only an empty one; its number of
   files read back against the manifest.
+
+Changed by DM-405, on the dispatcher's word 25.12: both steps read the compose
+of the entry first -- the volume of its database is not theirs; the app here
+names no database, and what the tests hold is as it was.
 """
 
 import hashlib
@@ -17,8 +21,8 @@ from pathlib import Path
 
 import pytest
 from data_support import blank_box
+from test_verbs_data import CONFIG, config_call, lines
 from test_verbs_data import compose as data_compose
-from test_verbs_data import lines
 
 from pridem.backup import PARTIAL, VolumeFile, record, seal
 from pridem.events import Code
@@ -47,6 +51,13 @@ def _listed(cs: ComposeStack, *volumes: str) -> FakeCall:
     argv = ("docker", "volume", "ls", "-q", "--filter",
             f"label=com.docker.compose.project={cs.project}")  # fmt: skip
     return FakeCall(argv, lines=lines(*volumes))
+
+
+def _read(cs: ComposeStack) -> FakeCall:
+    """``config`` of the entry, its app naming no ``DATABASE_URL`` (DM-405)."""
+    services = dict(CONFIG["services"])  # type: ignore[arg-type]
+    services["app"] = {"environment": {"OTHER": "x"}}
+    return config_call(cs, {**CONFIG, "services": services})
 
 
 def _tar_here(code: int = 0) -> FakeCall:
@@ -107,7 +118,7 @@ def test_a_volume_is_archived_as_a_regular_file_with_its_manifest(
     directory = tmp_path / "opt" / "pridem" / "backups" / RUN
     archive = directory / "volumes" / f"{VOLUME}.tar"
     step = VolumeDump(cs, directory=directory)
-    calls = [_listed(cs, VOLUME), _tar_here(), _dump_call(directory)]
+    calls = [_read(cs), _listed(cs, VOLUME), _tar_here(), _dump_call(directory)]
 
     def write() -> None:
         archive.write_bytes(b"\x1f\x8b-archive")
@@ -135,7 +146,7 @@ def test_a_volume_is_archived_as_a_regular_file_with_its_manifest(
     other = tmp_path / "second" / RUN
     archive = other / "volumes" / f"{VOLUME}.tar"
     step = VolumeDump(cs, directory=other)
-    calls = [_listed(cs, VOLUME), _tar_here(), _dump_call(other)]
+    calls = [_read(cs), _listed(cs, VOLUME), _tar_here(), _dump_call(other)]
     with _Writes(*calls, make=lambda: os.symlink(secret, archive)) as r:
         found = step.check(_ctx(r))
         with pytest.raises(StepFailed) as failed:
@@ -154,7 +165,7 @@ def test_no_tar_is_said_before_anything(tmp_path: Path) -> None:
     blank_box(tmp_path)
     cs = data_compose(tmp_path)
     step = VolumeDump(cs, directory=tmp_path / "d")
-    with FakeRunner(_listed(cs, VOLUME), _tar_here(code=1)) as runner:
+    with FakeRunner(_read(cs), _listed(cs, VOLUME), _tar_here(code=1)) as runner:
         with pytest.raises(StepFailed) as failed:
             step.check(_ctx(runner))
     assert failed.value.reason == Code("no-tar", {"stack": "blank"})
@@ -210,14 +221,16 @@ def test_a_volume_is_restored_only_into_an_empty_one(tmp_path: Path) -> None:
     _archived(directory)
     create = FakeCall(tuple(cs.argv("create")))
     step = VolumeRestore(cs, directory=directory)
-    with FakeRunner(_tar_here(), create, _restore_call(directory)) as runner:
+    with FakeRunner(_read(cs), _tar_here(), create, _restore_call(directory)) as runner:
         found = step.check(_ctx(runner, "install"))
         step.act(_ctx(runner, "install"), found)
         fact = step.verify(_ctx(runner, "install"), found).fact
     assert fact == {"stack": "blank", "volumes": [{"volume": VOLUME, "files": 2}]}
     # a volume that is not empty
     step = VolumeRestore(cs, directory=directory)
-    with FakeRunner(_tar_here(), create, _restore_call(directory, code=3)) as runner:
+    with FakeRunner(
+        _read(cs), _tar_here(), create, _restore_call(directory, code=3)
+    ) as runner:
         found = step.check(_ctx(runner, "install"))
         with pytest.raises(StepFailed) as failed:
             step.act(_ctx(runner, "install"), found)
@@ -226,7 +239,9 @@ def test_a_volume_is_restored_only_into_an_empty_one(tmp_path: Path) -> None:
     )
     # another count of files
     step = VolumeRestore(cs, directory=directory)
-    with FakeRunner(_tar_here(), create, _restore_call(directory, files="1")) as runner:
+    with FakeRunner(
+        _read(cs), _tar_here(), create, _restore_call(directory, files="1")
+    ) as runner:
         found = step.check(_ctx(runner, "install"))
         step.act(_ctx(runner, "install"), found)
         with pytest.raises(StepFailed) as failed:

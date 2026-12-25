@@ -27,7 +27,10 @@ from test_tier3_whole_install import (  # noqa: F401 -- fixtures, by name
     FILES_VOLUME,
     OPT,
     STACK,
+    _app_health,
     _container,
+    _copy_of_blank,
+    _env,
     _group_box,
     _group_elapsed_s,
     _mirror_back_at_the_pin,
@@ -35,6 +38,8 @@ from test_tier3_whole_install import (  # noqa: F401 -- fixtures, by name
     _passport,
     _pridem,
     _psql,
+    _push,
+    _replace_once,
     _run,
     _stdout,
     _verdict_of,
@@ -44,10 +49,11 @@ from test_tier3_whole_install import (  # noqa: F401 -- fixtures, by name
 from pridem import identity
 from pridem.agent.backups import Giver, give, waiting
 from pridem.agent.client import PanelClient
-from pridem.backup import dump_file, record, seal
+from pridem.backup import VolumeFile, dump_file, record, seal, volume_file
 from pridem.backup import read_manifest as read_backup
 from pridem.protocol import CONTENT_SHA256_HEADER, BackupOffer
 from pridem.report.schema import Verdict
+from pridem.steps.edge import NGINX_IMAGE
 from pridem.steps.identity import HttpTransport
 
 
@@ -517,3 +523,128 @@ def test_probe_DM_228_a_backup_of_a_server_without_the_machine(tmp_path: Path) -
     assert verdict.result in ("green", "incomplete"), printed
     found = _psql("SELECT v FROM dm228_foreign")
     assert found == ["from a server without the machine"]
+
+
+DATABASE_VOLUME = f"{STACK}_pgdata"
+
+
+def _archive_of_the_database(directory: Path) -> None:
+    """The archive of the live database's volume put into the backup of
+    ``directory`` and its manifest, as the machine made them before DM-405."""
+    _run(
+        ["docker", "run", "--rm", "--network", "none",
+         "-v", f"{DATABASE_VOLUME}:/from:ro",
+         "--mount", f"type=bind,source={directory / 'volumes'},target=/to",
+         "--entrypoint", "sh", NGINX_IMAGE,
+         "-c", f"tar -cf /to/{DATABASE_VOLUME}.tar -C /from ."]
+    )  # fmt: skip
+    archive = directory / volume_file(DATABASE_VOLUME)
+    record(
+        directory,
+        VolumeFile(
+            entry=STACK,
+            volume=DATABASE_VOLUME,
+            file=volume_file(DATABASE_VOLUME),
+            bytes=archive.stat().st_size,
+            sha256=hashlib.sha256(archive.read_bytes()).hexdigest(),
+            files=-1,
+        ),
+    )
+    sealed = read_backup(directory).model_dump(mode="json", by_alias=True)
+    for kind in ("databases", "volumes"):
+        sealed.pop(kind)
+    seal(directory, sealed)
+
+
+def test_probe_DM_405_a_persistent_database_moves_under_new_secrets(
+    tmp_path: Path,
+    mirror: Path,  # noqa: F811 -- the fixture taken in by name
+) -> None:
+    """DM-405, group q, on the box the foreign backup left: a copy of the blank
+    whose own entry -- app, frontend and a real Postgres -- is ``persistent``.
+
+    ``backup``: the dump and the files, no archive of the database's volume;
+    the fact names it. That archive is then put into the backup, as the
+    machine made them before. ``restore`` on the live box: a row written after
+    the backup is gone, the volume of the database left alone and named.
+    ``destroy --all`` -- the volumes and the minted secrets gone; ``install
+    --restore`` of the same backup: another ``POSTGRES_PASSWORD``, the row
+    there, the file there, the app up on the database (``up`` waits for its
+    health), the archive named and not unpacked, ``migrate`` run on a database
+    at its head and saying why.
+
+    Measured into the run's output (par0 14.3): the facts and the time of each
+    step."""
+    assert (OPT / "current").is_symlink(), "the group's box is installed"
+    steps: dict[str, float] = {}
+
+    def timed(name: str, *args: str) -> tuple[Verdict, str]:
+        mark = time.monotonic()
+        verdict, printed = _verdict_of(*args)
+        steps[name] = round(time.monotonic() - mark, 1)
+        assert verdict.result in ("green", "incomplete"), printed
+        return verdict, printed
+
+    def fact(verdict: Verdict, name: str) -> dict[str, object]:
+        [found] = [s for s in verdict.steps if (s.stack, s.name) == (STACK, name)]
+        return dict(found.verify or {})
+
+    copy = _copy_of_blank(tmp_path, mirror, "persistent")
+    _replace_once(
+        copy / "primer.yaml",
+        "    migrate:  python -m alembic upgrade head\n",
+        "    migrate:  python -m alembic upgrade head\n    persistent: true\n",
+    )
+    _push(copy, mirror, "DM-405: the blank's own entry is persistent")
+    passport = str(_box_passport(tmp_path, backup=True))
+    timed("update", "update", "--passport", passport)
+    _psql("CREATE TABLE dm405_kept (v text)")
+    _psql("INSERT INTO dm405_kept VALUES ('kept')")
+    _in_volume(FILES_VOLUME, "echo people > /v/dm405.txt")
+
+    verdict, printed = timed("backup", "backup")
+    dumped = fact(verdict, "volume_dump")
+    print("DM-405 measure: volume_dump", dumped)
+    assert dumped["database_volumes"] == [DATABASE_VOLUME], printed
+    made = Path(str(fact(verdict, "db_dump")["path"])).parent
+    held = read_backup(made)
+    assert STACK in [item.entry for item in held.databases]
+    assert [item.volume for item in held.volumes] == [FILES_VOLUME]
+    backup = tmp_path / "backup"
+    shutil.copytree(made, backup)
+    _archive_of_the_database(backup)
+    volumes = {item.volume for item in read_backup(backup).volumes}
+    assert volumes == {FILES_VOLUME, DATABASE_VOLUME}
+
+    _psql("INSERT INTO dm405_kept VALUES ('after the backup')")
+    verdict, printed = timed("restore", "restore", str(backup))
+    print(
+        "DM-405 measure: restore", [(s.stack, s.name, s.verify) for s in verdict.steps]
+    )
+    replaced = [s.verify for s in verdict.steps if s.name == "volume_replace"]
+    named = [f for f in replaced if f and f.get("database_volumes")]
+    assert [f["database_volumes"] for f in named] == [[DATABASE_VOLUME]], printed
+    assert _psql("SELECT v FROM dm405_kept") == ["kept"]
+    assert _app_health()
+
+    before = _env()["POSTGRES_PASSWORD"]
+    timed("destroy --all", "destroy", "--all", "--confirm", "tier3-env")
+    left = _stdout(["docker", "volume", "ls", "-q", "--filter", "label=pridem.stack"])
+    assert DATABASE_VOLUME not in left and FILES_VOLUME not in left, left
+
+    verdict, printed = timed(
+        "install --restore", "install", "--passport", passport, "--restore", str(backup)
+    )
+    restored = {
+        name: fact(verdict, name) for name in ("volume_restore", "db_swap", "migrate")
+    }
+    print("DM-405 measure: install --restore", restored, steps)
+    print(f"group time so far: {_group_elapsed_s():.0f} s")
+    assert _env()["POSTGRES_PASSWORD"] != before
+    assert restored["volume_restore"]["database_volumes"] == [DATABASE_VOLUME]
+    assert restored["volume_restore"]["volumes"] == []
+    assert restored["migrate"]["acted"] is True
+    assert restored["migrate"]["why"] == "the database was restored in this run"
+    assert _psql("SELECT v FROM dm405_kept") == ["kept"]
+    assert _in_volume(FILES_VOLUME, "cat /v/dm405.txt") == ["people"]
+    assert _app_health()

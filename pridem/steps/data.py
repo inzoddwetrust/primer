@@ -47,6 +47,23 @@ restore (``restored``, DM-352), each when the entry declares it; then
 ``start_stopped`` of ``finally`` starts them; once it acted, they stay stopped
 (the KNOWN CEILING of ``StartStopped``, ``steps/migrate.py``).
 
+A DATABASE IS ITS DUMP, NEVER ITS VOLUME (DM-405, the owner's word 25.12).
+Of an entry of ``persistent: true`` a backup holds the dump of its database
+and an archive of every named volume but those of the database's service
+(``database_volumes``): the files of a running Postgres are no copy of it, and
+a cluster brought back opens with the password it was made with, not the one
+the new box minted. A backup made before that holds such an archive all the
+same: it is read against the manifest with the rest, then left where it is --
+``volume_restore`` and ``volume_replace`` name it in their fact. A backup with
+the archive and no dump is red in ``restore_scope``, before any volume or
+database of the box is put back.
+
+A role of the database is the cluster's and is in no dump, a right given to
+one is not restored (``--no-privileges``): the product's ``migrate`` brings
+them. So the migration runs after every restore, at the code's head too --
+``migrate`` of ``install --restore``, ``db_migrate`` of ``restore`` and ``db
+restore`` -- and its fact says why (``AFTER_RESTORE``).
+
 KNOWN CEILING (DM-86, the keeping of dumps):
 1. mechanics: ``/opt/pridem/backups/`` grows by a directory per ``backup`` and
    ``db dump``; nothing removes them -- not ``gc``, not ``destroy``;
@@ -67,7 +84,7 @@ import re
 import shlex
 import shutil
 import stat
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import ClassVar, Literal, Protocol
 
@@ -110,6 +127,7 @@ from pridem.steps.compose import (
 )
 from pridem.steps.edge import NGINX_IMAGE
 from pridem.steps.migrate import (
+    AFTER_RESTORE,
     ALEMBIC,
     ALEMBIC_UNREAD,
     ALL_MODES,
@@ -189,16 +207,41 @@ names no ``DATABASE_URL``: nothing to restore there (DM-87, the gate's Р4)."""
 def _database_of(
     ctx: StepContext, compose: ComposeStack
 ) -> tuple[Database, str, dict[str, Json]] | None:
-    """``_found``, and ``None`` for an entry whose app names no
+    """``_found``, and ``None`` for an entry with no app or whose app names no
     ``DATABASE_URL`` -- what the machine counts as a database is that, not
     ``migrate`` (FIX 2 of DM-87 A: a service of the blank migrates with no
     ``DATABASE_URL``)."""
     try:
         return _found(ctx, compose)
     except StepFailed as failed:
-        if failed.reason.code == "no-database-url":
+        if failed.reason.code in ("no-app", "no-database-url"):
             return None
         raise
+
+
+def _named_volumes(document: dict[str, Json], service: str) -> list[str]:
+    """The named volumes ``service`` mounts, by the names docker has -- the
+    top-level ``volumes`` of ``config`` gives each: ``name:`` as written, else
+    ``<project>_<key>``."""
+    services, top = document.get("services"), document.get("volumes")
+    body = services.get(service) if isinstance(services, dict) else None
+    mounts = body.get("volumes") if isinstance(body, dict) else None
+    found: set[str] = set()
+    for mount in mounts if isinstance(mounts, list) else []:
+        if not isinstance(mount, dict) or mount.get("type") != "volume":
+            continue
+        made = top.get(str(mount.get("source"))) if isinstance(top, dict) else None
+        if isinstance(made, dict):  # an anonymous one has no source
+            found.add(str(made["name"]))
+    return sorted(found)
+
+
+def database_volumes(ctx: StepContext, compose: ComposeStack) -> list[str] | None:
+    """The named volumes of the entry's database -- of the service
+    ``DATABASE_URL`` of its app names (DM-405); ``None`` -- the entry has no
+    database."""
+    known = _database_of(ctx, compose)
+    return None if known is None else _named_volumes(known[2], known[0].service)
 
 
 def _head(ctx: StepContext, compose: ComposeStack) -> str | None:
@@ -544,6 +587,8 @@ class DumpBeforeMigrate(Step):
         migrating = self.migrate.check(ctx)  # read once a run (DM-186, B14)
         if not migrating.needed:
             return CheckResult(False, None, {"why": "no migration"})
+        if "why" in migrating.data:  # at the head, just restored: its dump is there
+            return CheckResult(False, None, {"why": AFTER_RESTORE})
         if self.migrate.live is None and not self.migrate.had_data:
             return CheckResult(False, None, {"why": "no revision"})
         try:
@@ -617,13 +662,16 @@ def _count(lines: list[str]) -> int:
 
 class VolumeDump(Step):
     """``backup`` of an entry of ``persistent: true`` (DM-87 C): every named
-    volume of its compose project archived -- ``tar`` in a throwaway container
-    of ``NGINX_IMAGE``, the volume read only, the box's directory of the run
-    written -- into ``volumes/<volume>.tar`` (DM-228: the owner's layout, no
-    gzip), the file taken by ``own_copy`` (a regular file only, by one
-    descriptor), its size, sha256 and the number of its files recorded for the
-    backup's ``manifest.json``. The files of people are in the backup, not
-    only the databases."""
+    volume of its compose project but its database's (DM-405: the dump is the
+    database; the fact names them, ``database_volumes``) archived -- ``tar`` in
+    a throwaway container of ``NGINX_IMAGE``, the volume read only, the box's
+    directory of the run written -- into ``volumes/<volume>.tar`` (DM-228: the
+    owner's layout, no gzip), the file taken by ``own_copy`` (a regular file
+    only, by one descriptor), its size, sha256 and the number of its files
+    recorded for the backup's ``manifest.json``. The files of people are in the
+    backup, not only the databases. ``dumped`` -- the plan dumps the entry's
+    database; one that ``config`` names and the plan does not dump is
+    ``no-dump``: a backup without the database is never green."""
 
     name = "volume_dump"
     title = "Archive the persistent volumes"
@@ -635,20 +683,30 @@ class VolumeDump(Step):
         "no-tar": "the machine's image has no tar to archive the volumes of {stack}",
         "container-file": "the archive {path} of {stack} came out of its container "
         "as no regular file; nothing on the box was changed",
+        "no-dump": "the backup has no dump of the database of {stack}: its volume "
+        "is no copy of it and is not archived",
     }
 
-    def __init__(self, compose: ComposeStack, *, directory: Path) -> None:
+    def __init__(
+        self, compose: ComposeStack, *, directory: Path, dumped: bool = False
+    ) -> None:
         self.compose = compose
         self.directory = directory
+        self.dumped = dumped
         self.archived: list[VolumeFile] = []
 
     def check(self, ctx: StepContext) -> CheckResult:
-        volumes = _volumes(ctx, self.compose)
+        of_database = database_volumes(ctx, self.compose)
+        if of_database is not None and not self.dumped:
+            raise StepFailed("no-dump", {"stack": self.compose.entry})
+        every = _volumes(ctx, self.compose)
+        volumes = [name for name in every if name not in (of_database or [])]
+        left = [name for name in every if name not in volumes]
+        data: dict[str, Json] = {"volumes": list[Json](volumes), **_left_out(left)}
         if not volumes:
-            return CheckResult(False, None, {"volumes": []})
+            return CheckResult(False, None, data)
         if not _has_tar(ctx):
             raise StepFailed("no-tar", {"stack": self.compose.entry})
-        data: dict[str, Json] = {"volumes": list[Json](volumes)}
         would: dict[str, Json] = {
             "entry": self.compose.entry,
             "volumes": list[Json](volumes),
@@ -701,7 +759,30 @@ class VolumeDump(Step):
                 }
                 refuse(ctx, "backup_integrity", "container-file", path)
         said = [item.model_dump(mode="json") for item in self.archived]
-        return Verified({"stack": self.compose.entry, "volumes": list[Json](said)})
+        return Verified(
+            {"stack": self.compose.entry, "volumes": list[Json](said), **_left(check)}
+        )
+
+
+def _left_out(volumes: Sequence[str]) -> dict[str, Json]:
+    """``database_volumes`` of a step's fact: the volumes of the database it
+    leaves alone (DM-405); absent -- none."""
+    return {"database_volumes": list[Json](volumes)} if volumes else {}
+
+
+def _left(check: CheckResult) -> dict[str, Json]:
+    """``_left_out`` as the step's ``check`` found it, for its fact."""
+    return {k: v for k, v in check.data.items() if k == "database_volumes"}
+
+
+def _without_database(
+    ctx: StepContext, compose: ComposeStack, manifests: list[dict[str, Json]]
+) -> tuple[list[dict[str, Json]], list[str]]:
+    """The archives of a backup to put back, and the volumes of the entry's
+    database among them: those stay as they are (DM-405)."""
+    of_database = database_volumes(ctx, compose) or []
+    kept = [m for m in manifests if m["volume"] not in of_database]
+    return kept, sorted(str(m["volume"]) for m in manifests if m not in kept)
 
 
 def _archives_sound(ctx: StepContext, directory: Path, manifests: list[Json]) -> None:
@@ -738,7 +819,9 @@ def _volumes_back(
                 "files": wanted.get(str(seen["volume"])),
             }
             refuse(ctx, "backup_integrity", "restored-differs", params)
-    return Verified({"stack": compose.entry, "volumes": list[Json](found)})
+    return Verified(
+        {"stack": compose.entry, "volumes": list[Json](found), **_left(check)}
+    )
 
 
 class VolumeRestore(Step):
@@ -748,7 +831,9 @@ class VolumeRestore(Step):
     ``manifest.json`` names for this entry (``volumes/<volume>.tar``, DM-228)
     unpacked into its volume -- only an empty one (``volume-not-empty``:
     nothing written); the number of files read back against the manifest. No
-    archive of the entry -- nothing to do."""
+    archive of the entry -- nothing to do. The archive of its database's
+    volume, in a backup made before DM-405, is not unpacked: ``db_restore``
+    restores the dump, and the fact names the volume (``database_volumes``)."""
 
     name = "volume_restore"
     title = "Restore the persistent volumes"
@@ -786,9 +871,12 @@ class VolumeRestore(Step):
         if not manifests:
             return CheckResult(False, None, {"volumes": []})
         _archives_sound(ctx, self.directory, list[Json](manifests))
+        kept, left = _without_database(ctx, self.compose, manifests)
+        data: dict[str, Json] = {"volumes": list[Json](kept), **_left_out(left)}
+        if not kept:
+            return CheckResult(False, None, data)
         if not _has_tar(ctx):
             raise StepFailed("no-tar", {"stack": self.compose.entry})
-        data: dict[str, Json] = {"volumes": list[Json](manifests)}
         return CheckResult(
             True, local_code("unpack", {"entry": self.compose.entry}), data
         )
@@ -831,7 +919,9 @@ class VolumeReplace(Step):
     manifest names for this entry put in place of its volume -- the entry's
     services stopped first (nothing writes the volume), the volume emptied,
     the archive unpacked, the number of files read back, the services started
-    again whatever came of it. The file of a size or sha256 other than the
+    again whatever came of it. The volume of the entry's database is never
+    touched (DM-405): the fact names it, and with no other archive nothing is
+    stopped. The file of a size or sha256 other than the
     manifest's is red in ``check``, before anything is stopped."""
 
     name = "volume_replace"
@@ -858,9 +948,12 @@ class VolumeReplace(Step):
         if not manifests:
             return CheckResult(False, None, {"volumes": []})
         _archives_sound(ctx, self.directory, list[Json](manifests))
+        kept, left = _without_database(ctx, self.compose, manifests)
+        data: dict[str, Json] = {"volumes": list[Json](kept), **_left_out(left)}
+        if not kept:
+            return CheckResult(False, None, data)
         if not _has_tar(ctx):
             raise StepFailed("no-tar", {"stack": self.compose.entry})
-        data: dict[str, Json] = {"volumes": list[Json](manifests)}
         return CheckResult(
             True, local_code("replace", {"entry": self.compose.entry}), data
         )
@@ -891,6 +984,63 @@ class VolumeReplace(Step):
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         return _volumes_back(ctx, self.compose, self.found, check)
+
+
+class RestoreScope(Step):
+    """What a backup puts back (DM-228), read before the box is touched: of
+    ``restore`` -- the entries its manifest names, each one the box runs, or
+    red before anything is stopped; of ``install --restore`` -- after every
+    build and before the first volume or database is put back (DM-405). An
+    entry whose database's volume is in the backup and whose dump is not is
+    ``restore-missing``: a database is restored from its dump alone."""
+
+    name = "restore_scope"
+    title = "Read what the backup puts back"
+    order = 1
+    modes = RESTORING
+    codes: ClassVar[dict[str, str]] = {
+        "entry-absent": "the backup holds {entries}, which the box does not run",
+        "restore-missing": "the backup holds the volume of the database of {stack} "
+        "and no {expected}: a database is restored from its dump alone",
+    }
+
+    def __init__(self, directory: Path, entries: Mapping[str, ComposeStack]) -> None:
+        self.directory = directory
+        self.entries = entries
+
+    def check(self, ctx: StepContext) -> CheckResult:
+        manifest = read_backup(self.directory)
+        dumped = {item.entry for item in manifest.databases}
+        named = sorted(dumped | {v.entry for v in manifest.volumes})
+        absent = [entry for entry in named if entry not in self.entries]
+        if absent and ctx.mode == "command":  # an install takes what it installs
+            raise StepFailed("entry-absent", {"entries": list[Json](absent)})
+        for entry in named:
+            if entry in dumped or entry in absent:
+                continue
+            archived = {v.volume for v in manifest.volumes if v.entry == entry}
+            of_database = database_volumes(ctx, self.entries[entry]) or []
+            if archived & set(of_database):
+                missing: dict[str, Json] = {
+                    "stack": entry,
+                    "expected": dump_file(entry),
+                }
+                raise StepFailed("restore-missing", missing)
+        found = [entry for entry in named if entry not in absent]
+        return CheckResult(False, None, {"entries": list[Json](found)})
+
+    def act(self, ctx: StepContext, check: CheckResult) -> None:
+        raise AssertionError("restore_scope never acts")
+
+    def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
+        manifest = read_backup(self.directory)
+        return Verified(
+            {
+                "entries": check.data.get("entries", []),
+                "from": manifest.server,
+                "made_at": manifest.made_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            }
+        )
 
 
 class DataUp(Step):
@@ -1794,7 +1944,8 @@ class DbReset(Step):
 class DbMigrate(Step):
     """The entry's migrations on the image of its current release -- after a
     ``db restore`` of an older dump; the point of no return of ``db
-    migrate``. Nothing to do when the database is at the code's head."""
+    migrate``. Nothing to do when the database is at the code's head -- unless
+    ``restored``, the swap of this run, put it there (``AFTER_RESTORE``)."""
 
     name = "db_migrate"
     title = "Migrate the database"
@@ -1806,8 +1957,11 @@ class DbMigrate(Step):
     )
     codes: ClassVar[dict[str, str]] = {**IMAGE_CODES, **MIGRATE_VERB_CODES}
 
-    def __init__(self, compose: ComposeStack) -> None:
+    def __init__(
+        self, compose: ComposeStack, *, restored: Acting | None = None
+    ) -> None:
         self.compose = compose
+        self.restored = restored
         self.acted = False
 
     def check(self, ctx: StepContext) -> CheckResult:
@@ -1823,8 +1977,13 @@ class DbMigrate(Step):
             raise StepFailed("alembic-heads", params)
         now = _head(ctx, self.compose)
         data: dict[str, Json] = {"head": found[0]}
+        params = {"entry": self.compose.entry, "head": found[0]}
         if now == found[0]:
-            return CheckResult(False, None, data)
+            if self.restored is None or not self.restored.acted:
+                return CheckResult(False, None, data)
+            data["why"] = AFTER_RESTORE
+            would = local_code("migrate", {**params, "current": now})
+            return CheckResult(True, would, data)
         app = self.compose.app_service or ""
         show = self.compose.argv(
             "run", "--rm", "--no-deps", operands=(app, *ALEMBIC, "show")
@@ -1832,11 +1991,7 @@ class DbMigrate(Step):
         if now is not None and unknown_head(ctx, [*show, now], now):
             ahead = {"entry": self.compose.entry, "head": now}
             refuse(ctx, "db_ahead", "db-ahead", ahead)
-        params = {
-            "entry": self.compose.entry,
-            "current": now or "none",
-            "head": found[0],
-        }
+        params["current"] = now or "none"
         return CheckResult(True, local_code("migrate", params), data)
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:
@@ -1853,7 +2008,13 @@ class DbMigrate(Step):
                 "current": now or "none",
             }
             refuse(ctx, "database", "not-at-head", params)
-        return Verified({"stack": self.compose.entry, "alembic_head": now or "none"})
+        fact: dict[str, Json] = {
+            "stack": self.compose.entry,
+            "alembic_head": now or "none",
+        }
+        if "why" in check.data:
+            fact["why"] = check.data["why"]
+        return Verified(fact)
 
 
 class Restored(Step):

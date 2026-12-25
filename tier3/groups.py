@@ -218,6 +218,8 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("test_probe_DM_228_a_move_through_the_panel", "q"),
     # a server without the machine: its dumps sealed, restored (DM-228 B4)
     ("test_probe_DM_228_a_backup_of_a_server_without_the_machine", "q"),
+    # a persistent database under new secrets, from its dump alone (DM-405)
+    ("test_probe_DM_405_a_persistent_database_moves_under_new_secrets", "q"),
     # q, on the box restored: a secret file's check, the command after a restore
     # (meet's pack 2), the blank with ports of its own and the server's IP
     # (DM-166, DM-348)

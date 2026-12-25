@@ -6,8 +6,16 @@ button, by its timer, by hand, and of a server without the machine
 
     <directory>/
         db-<entry>.dump        pg_dump -Fc of the database of an entry
-        volumes/<volume>.tar   tar of a named volume of a persistent entry
+        volumes/<volume>.tar   tar of a named volume of a persistent entry,
+                               its database's not among them
         manifest.json          what is in it: last
+
+The database of an entry is in its dump alone (DM-405): the volume of the
+service its ``DATABASE_URL`` names is not archived, and a restore takes no
+such archive from a backup made before that -- the files of a running Postgres
+are no copy of it, and they open with the password of the box they come from.
+The form of the manifest is the same: a volume of it is a file like any other,
+read against its size and sha256.
 
 ``manifest.json`` names the server, its role, when and by what the backup was
 made, the composition of the box, and every file -- its size and sha256, a

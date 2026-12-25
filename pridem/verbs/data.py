@@ -29,7 +29,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, ClassVar, Literal
+from typing import Annotated, Literal
 
 import yaml
 from pydantic import Field
@@ -47,7 +47,7 @@ from pridem.stacks.loader import ContractError
 from pridem.stacks.schema import Ident, Product, Seed, Service, load_primer_yaml
 from pridem.state import Box
 from pridem.steps.backups import FetchBackup
-from pridem.steps.base import CheckResult, Step, StepContext, StepFailed, Verified
+from pridem.steps.base import Step, StepFailed
 from pridem.steps.compose import ComposeStack, verb_entry, verb_service
 from pridem.steps.data import (
     BACKUPS,
@@ -62,6 +62,7 @@ from pridem.steps.data import (
     DbSwap,
     ProjectVerb,
     Restored,
+    RestoreScope,
     SeedPlan,
     SeedReset,
     SeedRun,
@@ -164,14 +165,15 @@ def _target(ctx: Context, entry: str) -> ComposeStack:
     raise Refused("no-entry", {"verb": "db", "entry": entry})
 
 
-def after_swap(compose: ComposeStack) -> list[Step]:
+def after_swap(compose: ComposeStack, swap: DbSwap) -> list[Step]:
     """What a restore runs past its swap, before the product starts (DM-352):
-    ``migrate`` -- the database to its release's head -- then the product's
-    command after a restore, each when the entry declares it."""
+    ``migrate`` -- the database to its release's head, run at that head too
+    (DM-405: the roles of the cluster and their rights are in no dump) -- then
+    the product's command after a restore, each when the entry declares it."""
     stage = compose.stack.stacks[compose.entry]
     steps: list[Step] = []
     if stage.migrate is not None:
-        steps.append(DbMigrate(compose))  # order 12
+        steps.append(DbMigrate(compose, restored=swap))  # order 12
     if stage.restored is not None and compose.app_service is not None:
         steps.append(Restored(compose, order=13))
     return steps
@@ -269,7 +271,7 @@ def _db(args: Strict, ctx: Context) -> int:
             StopForRestore(restoring, stopped, acting=swap),
             restoring,
             swap,
-            *after_swap(compose),
+            *after_swap(compose, swap),
             StartRestored(compose, stopped, order=14),
         ]
         return Planned(
@@ -370,7 +372,7 @@ def _backup(args: Strict, ctx: Context) -> int:
                         if c in dumped
                         else []
                     ),
-                    VolumeDump(c, directory=directory),
+                    VolumeDump(c, directory=directory, dumped=c in dumped),
                 ],
             )
             for c in kept
@@ -421,46 +423,6 @@ class RestoreArgs(Strict):
     confirm: str | None = None
 
 
-class RestoreScope(Step):
-    """What ``restore`` puts back (DM-228): the entries the backup's manifest
-    names -- each one the box runs, or red before anything is stopped."""
-
-    name = "restore_scope"
-    title = "Read what the backup puts back"
-    order = 1
-    modes = frozenset({"command"})
-    codes: ClassVar[dict[str, str]] = {
-        "entry-absent": "the backup holds {entries}, which the box does not run",
-    }
-
-    def __init__(self, directory: Path, entries: frozenset[str]) -> None:
-        self.directory = directory
-        self.entries = entries
-
-    def check(self, ctx: StepContext) -> CheckResult:
-        manifest = read_backup(self.directory)
-        named = sorted(
-            {i.entry for i in manifest.databases} | {v.entry for v in manifest.volumes}
-        )
-        absent = [entry for entry in named if entry not in self.entries]
-        if absent:
-            raise StepFailed("entry-absent", {"entries": list[Json](absent)})
-        return CheckResult(False, None, {"entries": list[Json](named)})
-
-    def act(self, ctx: StepContext, check: CheckResult) -> None:
-        raise AssertionError("restore_scope never acts")
-
-    def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
-        manifest = read_backup(self.directory)
-        return Verified(
-            {
-                "entries": check.data.get("entries", []),
-                "from": manifest.server,
-                "made_at": manifest.made_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
-            }
-        )
-
-
 def _restore(args: Strict, ctx: Context) -> int:
     """``restore`` (DM-228): a whole backup put back on a live server, in one
     run. Every database the manifest names: the entry's services stopped,
@@ -469,11 +431,12 @@ def _restore(args: Strict, ctx: Context) -> int:
     (``db_migrate``: an older copy brought to the code), the product's
     command after a restore (``restored``, DM-352), the services
     started -- no dump of the live one first (package 21.12, the owner's law:
-    a loss of data is better than a safety copy); every volume it names:
-    the entry stopped, the volume emptied, the archive unpacked, the entry
-    started. A backup of a directory is
-    checked whole before the lock; one of the Panel (``panel:<id>``) is
-    fetched and checked by the plan's first step -- before anything stops.
+    a loss of data is better than a safety copy); every volume it names
+    but a database's, which is its dump (DM-405): the entry stopped, the
+    volume emptied, the archive unpacked, the entry started. A backup of a
+    directory is checked whole before the lock; one of the Panel
+    (``panel:<id>``) is fetched and checked by the plan's first step -- before
+    anything stops.
     On prod and preview the server's name (``--confirm``); a test box asks
     none (DM-248)."""
     if not isinstance(args, RestoreArgs):
@@ -510,7 +473,7 @@ def _restore(args: Strict, ctx: Context) -> int:
                 restoring,
                 swap,
             ]
-            steps += after_swap(compose)
+            steps += after_swap(compose, swap)
             steps.append(StartRestored(compose, stopped_all, order=14))
             found.append(StackSteps(item.entry, steps))
         for entry in sorted({v.entry for v in manifest.volumes} & set(entries)):
@@ -530,7 +493,13 @@ def _restore(args: Strict, ctx: Context) -> int:
 
     def plan(session: Session) -> Planned:
         scope = StackSteps(
-            machine.RESTORE, [RestoreScope(directory, frozenset(entries))]
+            machine.RESTORE,
+            [
+                RestoreScope(
+                    directory,
+                    {e: compose_of(ctx, s, m, e) for e, (s, m) in entries.items()},
+                )
+            ],
         )
         fetching: list[Stack] = []
         if backup_id is not None:

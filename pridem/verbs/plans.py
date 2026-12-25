@@ -103,6 +103,7 @@ from pridem.steps.data import (
     DbSwap,
     DumpBeforeMigrate,
     Restored,
+    RestoreScope,
     Seeds,
     VolumeRestore,
     manifest_of_dump,
@@ -225,6 +226,9 @@ class _Known:
     """The second half of the services' entries -- from ``stop_for_migrate``
     on: made by ``services`` with the first, run after the first half of the
     product's entries (DM-126)."""
+    composes: list[ComposeStack] = field(default_factory=list)
+    """The entries of the services: what ``restore_scope`` reads with the
+    product's (DM-405)."""
 
 
 @dataclass(frozen=True)
@@ -458,6 +462,7 @@ def deploy_plan(
             )
         ]
         known.later = []
+        known.composes = []
         for name in here:
             service = resolved.services[name]
             before, after = _service_stacks(
@@ -485,6 +490,18 @@ def deploy_plan(
             )
             made += before
             known.later += after
+            known.composes += [
+                ComposeStack(
+                    service,
+                    entry,
+                    resolved.releases[name],
+                    service_ref(resolved, name),
+                    resolved.commits[name],
+                    root,
+                    staged=True,
+                )
+                for entry in service.stacks
+            ]
         return made
 
     def fit() -> Sequence[StackSteps] | None:
@@ -522,8 +539,9 @@ def deploy_plan(
         the three steps find it at their ``check`` (the compose is read there,
         not here) and do nothing, its dump not asked (FIX 2). The dump is
         ``db-<entry>.dump`` of the backup, which its ``manifest.json`` names
-        (DM-228); none named -- ``restore-missing``. None without
-        ``--restore``."""
+        (DM-228); none named -- ``restore-missing``. A persistent entry gets
+        them with no ``migrate`` too: its database's volume is not put back
+        (DM-405), so its dump is. None without ``--restore``."""
         stage = stack.stacks[entry]
         if wanted.restore is None:
             return []
@@ -533,7 +551,7 @@ def deploy_plan(
             if stage.persistent
             else []
         )
-        if stage.migrate is None or stage.app is None:
+        if stage.app is None or not (stage.migrate or stage.persistent):
             return volumes
         dump = wanted.restore / dump_file(entry)
         restore = DbRestore(
@@ -544,6 +562,19 @@ def deploy_plan(
             seeds_restored=any(s.when == "install" for s in stage.seeds.values()),
         )
         return [*volumes, DataUp(compose), restore, DbSwap(restore, order=10)]
+
+    def _swap(steps: Sequence[Step]) -> DbSwap | None:
+        """The swap of a restore among ``steps``: ``migrate`` runs after it,
+        the database at the code's head too (DM-405)."""
+        return next((step for step in steps if isinstance(step, DbSwap)), None)
+
+    def restore_scope(composes: Sequence[ComposeStack]) -> list[StackSteps]:
+        """The backup read against the entries of the box, every build behind
+        and nothing put back yet (DM-405); none without ``--restore``."""
+        if wanted.restore is None:
+            return []
+        entries = {compose.entry: compose for compose in composes}
+        return [StackSteps(machine.RESTORE, [RestoreScope(wanted.restore, entries)])]
 
     def _service_stacks(
         service: Service,
@@ -613,6 +644,7 @@ def deploy_plan(
                     commit=commit,
                     root=root,
                     fetched=fetched,
+                    restored=_swap(steps),
                 )
                 steps += [
                     StopForMigrate(migrate, known.stopped),
@@ -737,7 +769,7 @@ def deploy_plan(
             ]
             made.append(StackSteps(entry, steps))
             steps = restoring(product, entry, release, ref, commit)
-            restores = any(isinstance(step, DbSwap) for step in steps)  # a database
+            restores = _swap(steps) is not None  # a database
             if stage.migrate is not None and stage.app is not None:
                 migrate = Migrate(
                     product,
@@ -747,6 +779,7 @@ def deploy_plan(
                     commit=commit,
                     root=root,
                     fetched=fetched,
+                    restored=_swap(steps),
                 )
                 steps += [
                     StopForMigrate(migrate, known.stopped),
@@ -785,7 +818,12 @@ def deploy_plan(
         # services from stop_for_migrate on, then the product (DM-126). The
         # product's tests are not in a deploy on any role -- the ``test``
         # command runs them (DM-309)
-        made += [*known.later, *after]
+        mine = [
+            ComposeStack(product, entry, release, ref, commit, root, staged=True)
+            for entry in names
+        ]
+        scope = restore_scope([*known.composes, *mine])
+        made += [*scope, *known.later, *after]
         made.append(
             StackSteps(machine.SEAMS, [_seams_verify(product, release, ref, commit)])
         )
