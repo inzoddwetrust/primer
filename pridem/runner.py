@@ -457,8 +457,8 @@ def _pump(
 ) -> Ended:
     """Read both pipes to EOF, emitting lines: ``running`` -- both are closed
     (the process may still run); ``exited`` -- the command's own process
-    ended and a round of reading found nothing more: a child it left behind
-    holds a pipe, and the command is done all the same (DM-190, B2);
+    ended and a round of reading after its end found nothing more: a child it
+    left behind holds a pipe, and the command is done all the same (DM-190, B2);
     ``timeout`` -- the deadline passed; ``interrupted`` -- a signal stops the
     command.
 
@@ -495,12 +495,19 @@ def _pump(
                 return cut
             ready = selector.select(timeout=min(remaining, _LOOK_SECONDS))
             if not ready and process.poll() is not None:
-                cut = "exited"  # what is left holds a pipe, not the command
-                for stream, splitter in splitters.items():
-                    text = decoders[stream].decode(b"", final=True)
-                    for line, continued in [*splitter.feed(text), *splitter.finish()]:
-                        emit(stream, line, continued)
-                return cut
+                # it may have written after the look and ended before the poll
+                # (DM-420): all it wrote is in the pipes by now -- looked at
+                # once more, with no wait, before the command is done
+                ready = selector.select(timeout=0)
+                if not ready:  # what is left holds a pipe, not the command
+                    for stream, splitter in splitters.items():
+                        text = decoders[stream].decode(b"", final=True)
+                        for line, continued in [
+                            *splitter.feed(text),
+                            *splitter.finish(),
+                        ]:
+                            emit(stream, line, continued)
+                    return "exited"
             for key, _ in ready:
                 stream = pipes[key.fd]
                 chunk = os.read(key.fd, _READ_SIZE)
