@@ -57,7 +57,7 @@ from pridem.identity import (
     write_registration,
 )
 from pridem.protocol import CodeToken, CodeTokenRequest, signed_headers, signing_string
-from pridem.runner import Stream, SubprocessRunner
+from pridem.runner import CommandFailed, Stream, SubprocessRunner
 from pridem.steps.identity import Answer, Cause, PanelUnreachable
 
 PANEL = "https://panel.example.org"
@@ -475,18 +475,43 @@ class ProcessArguments:
             thread.join()
 
 
+SEARCHES = 5
+GONE = ": No such file or directory"
+
+
 def holders_of(value: str, *roots: Path) -> list[str]:
-    """The files under ``roots`` with ``value`` in them, by ``grep -rlF``."""
-    out: list[str] = []
+    """The files under ``roots`` with ``value`` in them, by ``grep -rlF``.
 
-    def keep(stream: Stream, line: str, cut: bool) -> None:
-        if stream is Stream.STDOUT:
-            out.append(line)
+    The box lives while it is searched: a service of the system takes its
+    directory out of ``/tmp`` and grep, which had it listed, ends with 2. When
+    that is all it says -- every line of stderr is ``GONE`` -- the whole search
+    is made anew, ``SEARCHES`` times at most; any other error is raised at
+    once. What a search found is kept whatever its code: it is returned with
+    the last one's, or named in the note of the error."""
+    found: list[str] = []
+    for left in reversed(range(SEARCHES)):
+        errors: list[str] = []
 
-    SubprocessRunner().run(
-        ["grep", "-rlF", "--", value, *(str(root) for root in roots)],
-        expect=(0, 1),
-        timeout=120,
-        on_line=keep,
-    )
-    return out
+        def keep(
+            stream: Stream, line: str, cut: bool, errors: list[str] = errors
+        ) -> None:
+            if stream is Stream.STDERR:
+                errors.append(line)
+            elif line not in found:
+                found.append(line)
+
+        try:
+            SubprocessRunner().run(
+                ["grep", "-rlF", "--", value, *(str(root) for root in roots)],
+                expect=(0, 1),
+                timeout=120,
+                on_line=keep,
+            )
+            break
+        except CommandFailed as failed:
+            gone = bool(errors) and all(line.endswith(GONE) for line in errors)
+            if left and failed.code == 2 and gone:
+                continue
+            failed.add_note(f"found before it failed: {found}")
+            raise
+    return found
