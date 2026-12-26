@@ -51,7 +51,11 @@ def _made(
 
     Changed by DM-127: the keys of the passport's packages are stacks of their own
     before pridem-sources -- the sources stack is found by its name, not as the
-    first part built."""
+    first part built.
+
+    Changed by DM-420, on the dispatcher's word 26.12: ``pridem-code``
+    (``code_ahead`` of ``reinstall``) is the one deferred stack that may be made
+    of nothing, and only under ``deploy-keys``, the mode of this passport."""
     data = passport_example()
     section(data, "server")["role"] = role
     if role != "test":  # passport rule 4: a release tag there
@@ -79,6 +83,10 @@ def _made(
             stacks.append(stack)
             continue
         built = stack.build()
+        if stack.name == "pridem-code":
+            assert planned.fetched.passport.access.mode == "deploy-keys"
+            assert built == [], "by keys nothing is reached ahead"
+            continue
         assert built, f"{stack.name} is not made once {stack.after} has read"
         for part in built:  # a deferred part: validated as the run reaches it
             ladder([StackSteps(part.name, list(part.steps), root=True)])

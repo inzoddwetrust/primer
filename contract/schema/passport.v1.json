@@ -2,9 +2,13 @@
   "$defs": {
     "Access": {
       "additionalProperties": false,
+      "description": "How the box reaches the repositories of its product, its packages and\nits services: ``deploy-keys`` -- a key a repository, minted on the box and\nadded in GitHub by a person; ``github-app`` (DM-420) -- a pass of the Panel\nfor an hour, no key to read on the box.",
       "properties": {
         "mode": {
-          "const": "deploy-keys",
+          "enum": [
+            "deploy-keys",
+            "github-app"
+          ],
           "title": "Mode",
           "type": "string"
         }

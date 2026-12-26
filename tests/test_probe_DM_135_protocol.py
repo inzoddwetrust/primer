@@ -104,7 +104,9 @@ def _samples(verdict: Body, lines: list[Body]) -> dict[str, Body]:
     refusal before a run.
 
     Changed by DM-309 (the owner's word 14.12): ``CommandStopped`` -- the agent ran
-    ``stop-run``. Changed by DM-377: ``CommandKeyAsked`` -- ``key-look``."""
+    ``stop-run``. Changed by DM-377: ``CommandKeyAsked`` -- ``key-look``. Changed by
+    DM-420, on the dispatcher's word 26.12: ``CodeTokenRequest`` and ``CodeToken``
+    -- the pass to a repository."""
     envelope: Body = {
         "verdict": verdict,
         "signature": "c2lnbmF0dXJl",
@@ -149,6 +151,12 @@ def _samples(verdict: Body, lines: list[Body]) -> dict[str, Body]:
         "CommandStopped": {"run_id": str(verdict["run_id"])},  # DM-309
         "CommandKeyAsked": {"run_id": str(verdict["run_id"])},  # DM-377
         "PassportDelivery": {"passport": "server:\n    name: ENC[AES256_GCM,data:x]\n"},
+        "CodeTokenRequest": {"repo": "acc/one"},
+        "CodeToken": {
+            "repo": "acc/one",
+            "token": "ghs_invented_value_01",
+            "expires_at": "2026-12-26T11:00:00Z",
+        },
         "BackupOffer": {"run_id": "2026-12-06T10:00:00Z-ab12", "manifest": MANIFEST},
         "BackupAccepted": {"backup_id": "bk-1", "have": ["db-blank.dump"]},
         "EventBatch": {"from_seq": 1, "events": list[Json](lines)},

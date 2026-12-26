@@ -58,11 +58,13 @@ from pridem.steps.base import (
     StepContext,
     StepFailed,
     Verified,
+    Way,
     local_code,
     refuse,
 )
+from pridem.steps.code_pass import remote_url
 from pridem.steps.git import Repo, repo, run_git
-from pridem.steps.keys import KEY_CODES, by_key
+from pridem.steps.keys import REACH_CODES, through
 
 ALL_MODES: frozenset[Mode] = frozenset({"install", "deploy", "reinstall"})
 
@@ -124,17 +126,24 @@ class Resolved:
     link not at the commit taken (package 21.12: ``nothing_new`` reads it)."""
     hold: Hold | None = None
     """``update <component>`` (DM-237): what stays as the box runs it."""
+    on_disk: bool = False
+    """``rollback`` of a box that reads the code by passes (DM-420): what is on
+    the disk already -- a release and its tag -- is taken from there, no remote
+    asked: a Panel that is away does not hold a rollback. What is not there is
+    asked of its remote as ever."""
 
 
 @dataclass(frozen=True)
 class Target:
     """A ref of a repository on the remote: its commit and the release dir id.
-    ``pinned`` -- the ref is a commit itself (DM-248): no branch to push to."""
+    ``pinned`` -- the ref is a commit itself (DM-248): no branch to push to;
+    ``here`` -- found on the disk (``Resolved.on_disk``): nothing to fetch."""
 
     ref: str
     tag: bool
     commit: str
     pinned: bool = False
+    here: bool = False
 
     @property
     def release(self) -> str:
@@ -184,8 +193,12 @@ def remote_target(
     name of a release directory.
     """
     full = f"refs/tags/{ref}" if tag else f"refs/heads/{ref}"
-    argv = ["ls-remote", found.url(), full, f"{full}^{{}}"]
-    _, lines = by_key(ctx, found, lambda: run_git(ctx, root, argv))
+
+    def ask(way: Way) -> tuple[int, list[str]]:
+        argv = ["ls-remote", way.url, full, f"{full}^{{}}"]
+        return run_git(ctx, root, argv, env=way.env, stderr=way.errors)
+
+    _, lines = through(ctx, root, found, ask)
     commits: dict[str, str] = {}
     for line in lines:
         commit, _, name = line.partition("\t")
@@ -353,9 +366,38 @@ class Checkout:
         self.releases = self.home / "releases"
 
     def git(
-        self, ctx: StepContext, *args: str, expect: tuple[int, ...] = (0,)
+        self,
+        ctx: StepContext,
+        *args: str,
+        expect: tuple[int, ...] = (0,),
+        way: Way | None = None,
     ) -> tuple[int, list[str]]:
-        return run_git(ctx, self.root, ["-C", str(self.bare), *args], expect=expect)
+        """git in the bare repository; ``way`` -- a command to its remote."""
+        return run_git(
+            ctx,
+            self.root,
+            ["-C", str(self.bare), *args],
+            expect=expect,
+            env=None if way is None else way.env,
+            stderr=None if way is None else way.errors,
+        )
+
+    def from_remote(
+        self,
+        ctx: StepContext,
+        *args: str,
+        expect: tuple[int, ...] = (0,),
+        waits: bool = True,
+    ) -> tuple[int, list[str]]:
+        """``git fetch <args>`` of the bare repository through the door
+        (``through``, DM-420): no fetch of the machine goes past it."""
+        return through(
+            ctx,
+            self.root,
+            self.repo,
+            lambda way: self.git(ctx, "fetch", *args, expect=expect, way=way),
+            waits=waits,
+        )
 
     def fetch(self, ctx: StepContext) -> None:
         """The bare repository with every branch and tag of the remote; the
@@ -368,12 +410,11 @@ class Checkout:
         if not (self.bare / "HEAD").exists():
             self.bare.parent.mkdir(parents=True, exist_ok=True)
             run_git(ctx, self.root, ["init", "--quiet", "--bare", str(self.bare)])
-            self.git(ctx, "remote", "add", "origin", self.repo.url())
+            self.git(ctx, "remote", "add", "origin", remote_url(ctx, self.repo))
         else:
-            self.git(ctx, "remote", "set-url", "origin", self.repo.url())
-        args = ("fetch", "--quiet", "--prune", "--tags", "--force", "origin")
-        refs = "+refs/heads/*:refs/heads/*"
-        by_key(ctx, self.repo, lambda: self.git(ctx, *args, refs))
+            self.git(ctx, "remote", "set-url", "origin", remote_url(ctx, self.repo))
+        args = ("--quiet", "--prune", "--tags", "--force", "origin")
+        self.from_remote(ctx, *args, "+refs/heads/*:refs/heads/*")
 
     def show(self, ctx: StepContext, commit: str, path: str) -> str | None:
         """``git show <commit>:<path>``: the target commit's file, or ``None``
@@ -452,13 +493,36 @@ class Checkout:
         self.git(ctx, "worktree", "move", str(temp), str(final))
 
 
+def disk_target(
+    ctx: StepContext, checkout: Checkout, ref: str, release: str
+) -> Target | None:
+    """``ref`` as the box has it (``Resolved.on_disk``): its release on the
+    disk and its tag in the bare repository -- or, a whole commit, its release;
+    ``None`` -- not all of it is there."""
+    if not (checkout.releases / release / ".git").exists():
+        return None
+    if not (checkout.bare / "HEAD").exists():
+        return None
+    commit = COMMIT.fullmatch(ref) is not None
+    name = f"{ref}^{{commit}}" if commit else f"refs/tags/{ref}^{{commit}}"
+    code, lines = checkout.git(
+        ctx, "rev-parse", "--verify", "--quiet", name, expect=(0, 1, 128)
+    )
+    found = lines[0].strip() if code == 0 and lines else ""
+    if COMMIT.fullmatch(found) is None:
+        return None
+    return Target(ref, not commit, found, pinned=commit, here=True)
+
+
 def have_commit(ctx: StepContext, checkout: Checkout, commit: str) -> bool:
     """A commit a part stands on (DM-354): in the bare repository after the
     fetch of its branches and tags, or asked of the remote by its hash --
     GitHub gives any commit it can reach. ``False`` -- the remote has none."""
     for asked in (False, True):
         if asked:
-            checkout.git(ctx, "fetch", "--quiet", "origin", commit, expect=(0, 1, 128))
+            checkout.from_remote(
+                ctx, "--quiet", "origin", commit, expect=(0, 1, 128), waits=False
+            )
         code, kind = checkout.git(ctx, "cat-file", "-t", commit, expect=(0, 1, 128))
         if code == 0 and kind == ["commit"]:
             return True
@@ -490,6 +554,18 @@ Chosen = Callable[[Product], Sequence[str]]
 class _SourceStep(Step):
     modes = ALL_MODES
 
+    def _tagged(
+        self, ctx: StepContext, service: str, address: str, tag: str
+    ) -> Target | None:
+        """The tag of a service: on the disk (``Resolved.on_disk``), else on
+        its remote."""
+        found = repo(address)
+        if self.resolved.on_disk:
+            here = disk_target(ctx, Checkout(self.root, service, found), tag, tag)
+            if here is not None:
+                return here
+        return remote_target(ctx, self.root, found, tag, True)
+
     def __init__(
         self, resolved: Resolved, root: Path = Path("/"), chosen: Chosen | None = None
     ) -> None:
@@ -520,7 +596,7 @@ class FetchRoot(_SourceStep):
     checks: ClassVar[frozenset[str]] = frozenset({"foreign_dirs", "release_tree"})
     codes: ClassVar[dict[str, str]] = {
         **NOT_A_COMMIT,
-        **KEY_CODES,
+        **REACH_CODES,
         "fetch": "fetch {entry} at {ref}",
         "missing-ref": "{ref} is not on {repo}",
         "no-primer-yaml": "{ref} has no primer.yaml",
@@ -563,6 +639,10 @@ class FetchRoot(_SourceStep):
             # the product as the box runs it (update of a brand or a service
             # alone, DM-237): its release, no remote asked
             return self._held(ctx, hold.release)
+        if self.resolved.on_disk:
+            here = disk_target(ctx, self.checkout, self.ref, self.ref)
+            if here is not None:
+                return here
         kinds = (True, False) if self.tag is None else (self.tag,)
         for tag in kinds:
             found = remote_target(ctx, self.root, self.checkout.repo, self.ref, tag)
@@ -681,21 +761,36 @@ class FetchRoot(_SourceStep):
         self.resolved.releases[self.stack] = self.checkout.release_dir(target)
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:
-        self.checkout.fetch(ctx)
+        target = self._fetched(ctx)
+        self._read_config(ctx, target)
+        self.checkout.materialize(ctx, target)
+
+    def read_target(self, ctx: StepContext) -> Product:
+        """``primer.yaml`` of the target, the bare repository fetched for it
+        and nothing checked out: what ``reinstall`` needs is known before it
+        removes anything (DM-420, ``code_ahead``)."""
+        self.target = self._target(ctx)
+        if self.target is None and not self._by_hex():
+            raise self._missing()
+        self._read_config(ctx, self._fetched(ctx))
+        return _known(self.resolved.product, "primer.yaml")
+
+    def _fetched(self, ctx: StepContext) -> Target:
+        """The bare repository fetched and the target in it."""
+        if self.target is None or not self.target.here:
+            self.checkout.fetch(ctx)
         if self.target is None:  # a commit by its hex (DM-248)
             self.target = self._commit(ctx)
         if self.target is None and COMMIT.fullmatch(self.ref) is not None:
             # not on a branch or a tag of the remote: asked for by its hash --
             # GitHub gives any commit it can reach, a pull request's included
-            self.checkout.git(
-                ctx, "fetch", "--quiet", "origin", self.ref, expect=(0, 1, 128)
+            self.checkout.from_remote(
+                ctx, "--quiet", "origin", self.ref, expect=(0, 1, 128), waits=False
             )
             self.target = self._commit(ctx)
         if self.target is None:
             raise self._missing()
-        target = self.target
-        self._read_config(ctx, target)
-        self.checkout.materialize(ctx, target)
+        return self.target
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         target = _known(self.target, "the target")
@@ -728,7 +823,7 @@ class CheckLock(_SourceStep):
     order = 3
     codes: ClassVar[dict[str, str]] = {
         **NOT_A_COMMIT,
-        **KEY_CODES,
+        **REACH_CODES,
         "lock-missing": "primer.lock is missing and the product has dependencies",
         "lock-range": "primer.lock breaks primer.yaml: {codes}",
         "lock-commit": "{service}: tag {tag} is {found}, the lock says {commit}",
@@ -848,8 +943,12 @@ class CheckLock(_SourceStep):
     def _newest(self, ctx: StepContext, name: str, address: str, wanted: str) -> str:
         """The newest release ``vX.Y.Z`` of a service in the product's range."""
         found = repo(address)
-        argv = ["ls-remote", "--tags", found.url()]
-        _, lines = by_key(ctx, found, lambda: run_git(ctx, self.root, argv))
+
+        def ask(way: Way) -> tuple[int, list[str]]:
+            argv = ["ls-remote", "--tags", way.url]
+            return run_git(ctx, self.root, argv, env=way.env, stderr=way.errors)
+
+        _, lines = through(ctx, self.root, found, ask)
         versions: list[Version] = []
         for line in lines:
             ref = line.partition("\t")[2]
@@ -910,11 +1009,10 @@ class CheckLock(_SourceStep):
         for name in self._used(product):
             dependency = product.dependencies[name]
             entry = lock.dependencies[name]
-            found = repo(dependency.repo)
             if name in self.resolved.by_commit:  # no tag: the commit (DM-354)
                 pinned.append({"service": name, "commit": entry.commit})
                 continue
-            target = remote_target(ctx, self.root, found, entry.tag, True)
+            target = self._tagged(ctx, name, dependency.repo, entry.tag)
             if target is None:
                 raise StepFailed(
                     "missing-tag",
@@ -957,7 +1055,7 @@ class FetchServices(_SourceStep):
     checks: ClassVar[frozenset[str]] = frozenset({"foreign_dirs", "release_tree"})
     codes: ClassVar[dict[str, str]] = {
         **NOT_A_COMMIT,
-        **KEY_CODES,
+        **REACH_CODES,
         "fetch": "fetch {services}",
         "missing-tag": "{service}: tag {tag} is not on {repo}",
         "missing-commit": "{service}: the commit {commit} is not in {repo}",
@@ -990,7 +1088,7 @@ class FetchServices(_SourceStep):
                     )
                 )
                 continue
-            target = remote_target(ctx, self.root, found, entry.tag, True)
+            target = self._tagged(ctx, name, dependency.repo, entry.tag)
             if target is None:  # check_lock says it in its verify; doctor runs
                 # none -- the remote holds no such tag: this step's code, never
                 # an exception (DM-92 FIX)
@@ -1060,7 +1158,8 @@ class FetchServices(_SourceStep):
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:
         for checkout, target in self._targets(ctx):
-            checkout.fetch(ctx)
+            if not target.here:
+                checkout.fetch(ctx)
             if target.pinned and not have_commit(ctx, checkout, target.commit):
                 raise StepFailed(
                     "missing-commit",
@@ -1137,7 +1236,7 @@ class FetchPackages(_SourceStep):
     checks: ClassVar[frozenset[str]] = frozenset({"foreign_dirs", "release_tree"})
     codes: ClassVar[dict[str, str]] = {
         **NOT_A_COMMIT,
-        **KEY_CODES,
+        **REACH_CODES,
         "fetch": "fetch {packages}",
         "undeclared": "{slot}: the product declares no such package slot",
         "missing-tag": "{slot}: tag {tag} is not on {repo}",
@@ -1202,14 +1301,20 @@ class FetchPackages(_SourceStep):
             checkout = Checkout(self.root, self.stack, found, bare=bare)
             if head is not None:
                 # named as a tag's release is, by its directory: <repo>@<commit12>
-                target = Target(release, True, head.commit, pinned=head.pinned)
+                target = Target(
+                    release, True, head.commit, pinned=head.pinned, here=head.here
+                )
             else:
-                tagged = remote_target(ctx, self.root, found, tag, True)
+                tagged = (
+                    disk_target(ctx, checkout, tag, release)
+                    if self.resolved.on_disk
+                    else None
+                ) or remote_target(ctx, self.root, found, tag, True)
                 if tagged is None:
                     raise StepFailed(
                         "missing-tag", {"slot": slot, "tag": tag, "repo": package.repo}
                     )
-                target = Target(release, True, tagged.commit)
+                target = Target(release, True, tagged.commit, here=tagged.here)
             path = (
                 f"{package.subpath}/{PACKAGE_FILE}" if package.subpath else PACKAGE_FILE
             )
@@ -1288,7 +1393,8 @@ class FetchPackages(_SourceStep):
         product or a service updated, the brand as it runs); ``None`` -- not
         held, or no link yet (its first fetch takes the head)."""
         hold = self.resolved.hold
-        if hold is None or not hold.packages or package.branch is None:
+        holds = self.resolved.on_disk or (hold is not None and hold.packages)
+        if not holds or package.branch is None:
             return None
         target = _link_target(self._releases() / package_link(package))
         if target is None:
@@ -1302,7 +1408,7 @@ class FetchPackages(_SourceStep):
                 "not-a-commit",
                 {"repo": package.repo, "ref": package.branch, "commit": commit[:80]},
             )
-        return Target(package.branch, False, commit)
+        return Target(package.branch, False, commit, here=self.resolved.on_disk)
 
     def _linked(self, slot: str, target: Target) -> bool:
         """A package by branch (DM-237): its commit's release is the link's or
@@ -1317,7 +1423,8 @@ class FetchPackages(_SourceStep):
     def act(self, ctx: StepContext, check: CheckResult) -> None:
         done: set[str] = set()
         for slot, checkout, target, path in self._plan(ctx):
-            checkout.fetch(ctx)
+            if not target.here:
+                checkout.fetch(ctx)
             if target.pinned:
                 self._commit(ctx, slot, checkout, target)
             self._contract(ctx, slot, checkout, target, path)  # before any worktree
@@ -1370,11 +1477,15 @@ def source_steps(
     chosen: Chosen | None = None,
     hold: Hold | None = None,
     pins: Mapping[str, str] | None = None,
+    on_disk: bool = False,
 ) -> tuple[Resolved, list[Step]]:
     """The ``sources`` ladder a plan builder puts after ``host``; ``chosen`` --
     the dependencies the box uses (``None`` -- every one); ``pins`` -- the
-    passport's versions of services (rule 20)."""
-    resolved = Resolved(tries=dict(tries or {}), pins=dict(pins or {}), hold=hold)
+    passport's versions of services (rule 20); ``on_disk`` -- what the box has
+    is asked of no remote (DM-420)."""
+    resolved = Resolved(
+        tries=dict(tries or {}), pins=dict(pins or {}), hold=hold, on_disk=on_disk
+    )
     steps: list[Step] = [
         FetchRoot(resolved, root, stack=stack, address=address, ref=ref, tag=tag),
         CheckLock(resolved, root, chosen),

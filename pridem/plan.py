@@ -116,6 +116,7 @@ from pridem.steps.base import (
     MODES,
     CheckResult,
     Mode,
+    Passes,
     Role,
     Step,
     StepContext,
@@ -342,6 +343,7 @@ class Plan:
         notice: Callable[[Notice], None] | None = None,
         limits: Callable[[], Limits] = lambda: NO_LIMITS,
         checks: Callable[[], frozenset[str]] = frozenset,
+        code: Callable[[], Passes | None] = lambda: None,
     ) -> None:
         # the plan connects its console itself, whoever builds it (DM-107 FIX 2)
         if isinstance(sink, Attachable):
@@ -358,6 +360,9 @@ class Plan:
         self._off = checks
         """The checks the run's passport turns off (FIX2 DM-309), read at each
         step as the limits are."""
+        self._code = code
+        """The passes to the code when the run's passport reaches it by them
+        (DM-420), read at each step as the limits are."""
         self._runner = runner
         self._sink = sink
         self._clock = clock
@@ -479,6 +484,7 @@ class Plan:
             limits=self._limits(),
             off=self._off(),
             presses=None if self._mode == "doctor" else self._presses,
+            code=self._code(),
         )
 
     def _record(self, phase: Phase, record: StepRecord) -> StepRecord:

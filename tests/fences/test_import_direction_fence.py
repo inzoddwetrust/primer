@@ -94,6 +94,8 @@ LAYERS: Layers = (
             "pridem.steps",
             "pridem.steps.base",
             "pridem.steps.build",
+            "pridem.steps.code_access",  # DM-420
+            "pridem.steps.code_pass",  # DM-420
             "pridem.steps.compose",
             "pridem.steps.data",
             "pridem.steps.declared",  # DM-324, DM-325

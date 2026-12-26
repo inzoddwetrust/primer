@@ -57,6 +57,9 @@ DECLARED = "pridem-declared"
 FIT = "pridem-fit"
 """``product_fit``: the passport against what the commit declares, before
 anything is built or stopped (DM-325)."""
+CODE = "pridem-code"
+"""``code_ahead``: the code reached before ``reinstall`` removes anything
+(DM-420)."""
 SAME = "pridem-same"
 """``nothing_new``: an update with nothing new ends here (package 21.12)."""
 
@@ -65,7 +68,7 @@ MACHINE_STACKS: frozenset[str] = frozenset(
         HOST, PASSPORT, HOST_POLICY, NETWORK, TIMERS, SOURCES, DEPENDENCIES,
         ROLLBACK, POINTS, SERVICES, PRODUCT, SEAMS, EDGE, FRONTEND, FINALIZE,
         DESTROY, STOPPED, BOX, BACKUP, SEED, IDENTITY, AGENT, MACHINE,
-        VERDICT, KEYS, LOGS, DECLARED, FIT, SAME,
+        VERDICT, KEYS, LOGS, DECLARED, FIT, CODE, SAME,
     }
 )  # fmt: skip
 

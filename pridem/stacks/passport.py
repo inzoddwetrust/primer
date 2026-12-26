@@ -370,7 +370,12 @@ class ProductRef(Strict):
 
 
 class Access(Strict):
-    mode: Literal["deploy-keys"]
+    """How the box reaches the repositories of its product, its packages and
+    its services: ``deploy-keys`` -- a key a repository, minted on the box and
+    added in GitHub by a person; ``github-app`` (DM-420) -- a pass of the Panel
+    for an hour, no key to read on the box."""
+
+    mode: Literal["deploy-keys", "github-app"]
 
 
 # Length before PEM: a value under 16 characters is never PEM, so the rule-12

@@ -418,6 +418,52 @@
       "title": "Busy",
       "type": "object"
     },
+    "CodeToken": {
+      "additionalProperties": false,
+      "description": "The pass: a token of the Panel's GitHub App for that repository alone,\n``contents: read``, and when it ends. Every answer is a new pass for a\nwhole hour: the Panel keeps none it gave. The token is a secret: hidden in\n``repr`` and in the text of any error, given by its JSON form alone.",
+      "properties": {
+        "expires_at": {
+          "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ$",
+          "title": "Expires At",
+          "type": "string"
+        },
+        "repo": {
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+          "title": "Repo",
+          "type": "string"
+        },
+        "token": {
+          "format": "password",
+          "minLength": 16,
+          "title": "Token",
+          "type": "string",
+          "writeOnly": true
+        }
+      },
+      "required": [
+        "repo",
+        "token",
+        "expires_at"
+      ],
+      "title": "CodeToken",
+      "type": "object"
+    },
+    "CodeTokenRequest": {
+      "additionalProperties": false,
+      "description": "``POST code-token``: a pass to read one repository. What a server may\nask is the Panel's to say: every repository of the list of its project,\nand the machine's own -- to any server, whatever its ``access.mode``.",
+      "properties": {
+        "repo": {
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+          "title": "Repo",
+          "type": "string"
+        }
+      },
+      "required": [
+        "repo"
+      ],
+      "title": "CodeTokenRequest",
+      "type": "object"
+    },
     "Coded": {
       "additionalProperties": false,
       "description": "Any other refusal: its code and its parameters (DM-241).",
@@ -2284,7 +2330,10 @@
             "signature-bad",
             "box-unknown",
             "run-foreign",
-            "passport-none"
+            "passport-none",
+            "code-repo-foreign",
+            "code-app-absent",
+            "code-github-down"
           ],
           "title": "Code",
           "type": "string"

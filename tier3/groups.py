@@ -174,6 +174,8 @@ GROUPS: tuple[tuple[str, str], ...] = (
     # Panel's queue and a busy box that names it (DM-138), a stream through a path
     # of a route (DM-147), a body over the route's limit through a path (DM-267),
     # a route that opens its paths alone (DM-271), then what nginx serves (DM-185)
+    # the first of i by its file: the code by passes of the Panel (DM-420)
+    ("test_probe_DM_420_a_live_box_goes_over_to_passes", "i"),
     ("test_tier3_types_are_made_by_the_products_commands", "i"),  # DM-63
     ("test_tier3_alembic_runs_with_the_apps_environment", "i"),  # DM-124
     ("test_tier3_a_service_takes_a_point_of_the_product", "i"),  # DM-23

@@ -64,9 +64,11 @@ from pridem.steps.base import (
     StepContext,
     StepFailed,
     Verified,
+    Way,
     local_code,
     refuse,
 )
+from pridem.steps.code_pass import CODE_CODES, by_pass
 from pridem.steps.git import KEYS, Repo, collisions, repo, run_git
 
 ALL_MODES: frozenset[Mode] = frozenset({"install", "deploy", "reinstall"})
@@ -168,6 +170,11 @@ def _blocks(text: str) -> dict[str, str]:
     return found
 
 
+def key_blocks(keys: Path) -> dict[str, str]:
+    """The ``Host`` blocks of the machine's ``ssh_config`` in ``keys``."""
+    return _blocks(_present(keys / "ssh_config"))
+
+
 def _present(path: Path) -> str:
     return path.read_text(encoding="utf-8") if path.exists() else ""
 
@@ -221,6 +228,9 @@ KEY_CODES: dict[str, str] = {
 there through a key (DM-190, E4): the key's own step and every step of
 sources."""
 
+REACH_CODES: dict[str, str] = {**KEY_CODES, **CODE_CODES}
+"""The codes of a command to a repository, by a key or by a pass (DM-420)."""
+
 
 @dataclass(frozen=True)
 class Look:
@@ -258,14 +268,22 @@ def look_access(ctx: StepContext, root: Path, found: Repo) -> Look:
     machine says the outcome (DM-247) -- ``access to <repo>: <n> branches``,
     or ``no access to <repo>`` with the server's lines of stderr above it."""
     errors: list[str] = []
-    code, branches = run_git(
-        ctx,
-        root,
-        ["ls-remote", "--heads", found.url()],
-        expect=(0, 128),
-        stderr=errors,
-        journal_stdout=False,
-    )
+
+    def look(way: Way) -> tuple[int, list[str]]:
+        way.errors.clear()
+        found_heads = run_git(
+            ctx,
+            root,
+            ["ls-remote", "--heads", way.url],
+            expect=(0, 128),
+            env=way.env,
+            stderr=way.errors,
+            journal_stdout=False,
+        )
+        errors.extend(way.errors)
+        return found_heads
+
+    code, branches = through(ctx, root, found, look, waits=False)
     if code != 0 and any(HOST_KEY in line for line in errors):
         # not a key to wait for: refused at once
         raise StepFailed("host-key-mismatch", {"repo": found.address})
@@ -292,6 +310,27 @@ def by_key[T](ctx: StepContext, found: Repo, call: Callable[[], T]) -> T:
             if ask is None or not any(REFUSED in line for _, line in error.tail):
                 raise
             ask(ctx)
+
+
+def through[T](
+    ctx: StepContext,
+    root: Path,
+    found: Repo,
+    call: Callable[[Way], T],
+    *,
+    waits: bool = True,
+) -> T:
+    """The one door of a command that reads ``found`` on its remote (DM-420):
+    ``call`` with the way there -- a pass of the Panel under ``github-app``
+    (``by_pass``), the key's alias under ``deploy-keys``; ``waits`` -- there, a
+    key not spread yet is asked for again (``by_key``). ``file://`` needs
+    neither."""
+    if ctx.code is not None and not found.local:
+        return by_pass(ctx, ctx.code, root, found, call)
+    way = Way(found.url())
+    if waits:
+        return by_key(ctx, found, lambda: call(way))
+    return call(way)
 
 
 def has_access(ctx: StepContext, root: Path, found: Repo) -> bool:
@@ -664,7 +703,8 @@ class WriteKey(LeftUndone, DeployKey):
 
 
 class KeyCheck(Step):
-    """``key-check`` (DM-309): one look with each read key of the box at its
+    """``key-check`` (DM-309): under ``github-app`` (DM-420) the look is by a
+    pass of the Panel. One look with each read key of the box at its
     repository, at once, in a run of its own. The fact names every
     repository and whether its key works, with the server's words to a
     refusal (or the machine's code when ssh never reached it: ``unreachable``,
@@ -677,7 +717,7 @@ class KeyCheck(Step):
     order = 1
     modes = frozenset[Mode]({"command"})
     codes: ClassVar[dict[str, str]] = {
-        **KEY_CODES,
+        **REACH_CODES,
         "no-access": "no access with the key of {repos}: add it to its repository",
     }
 

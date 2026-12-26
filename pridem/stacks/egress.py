@@ -67,6 +67,12 @@ LISTING: tuple[Listed, ...] = (
         "the machine's releases for the Panel (DM-293)",
         "permanent",
     ),
+    Listed(
+        "release-assets.githubusercontent.com",
+        "primer-panel",
+        "the files of the machine's releases, its repository closed (DM-420)",
+        "permanent",
+    ),
 )
 """First edition, 03.11, the owner's word (card DM-64); the hosts of velo were
 taken by velo from its own code. The blank's row under its own name,
@@ -86,7 +92,11 @@ under velo's option ``meet``. The blank's second row, 22.12, the
 dispatcher's answer to the gate of DM-296: a test row, for tier 3 alone -- the
 client half of a product calling another's API through the proxy under an
 option; the host is an echo service the machine already asks directly
-(``ECHO_SERVICES``). Telegram and the Panel's other channels are comms',
+(``ECHO_SERVICES``). The Panel's way to the files of the machine's releases,
+26.12, the owner's word (card DM-420): the repository of the machine is closed,
+and the API of GitHub answers for a file of a release with a 302 to
+``release-assets.githubusercontent.com`` -- that name alone, for the Panel
+alone. Telegram and the Panel's other channels are comms',
 which has its own way out."""
 
 

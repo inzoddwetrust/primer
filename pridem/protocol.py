@@ -9,6 +9,7 @@ request                                body                  answer
 =====================================  ====================  ==================
 ``POST register``                      ``RegisterRequest``   ``RegisterResponse``
 ``GET passport``                       --                    ``PassportDelivery``
+``POST code-token``                    ``CodeTokenRequest``  ``CodeToken``
 ``POST heartbeat``                     ``Heartbeat``         empty
 ``GET commands/next`` (long-poll)      --                    ``Command`` / 204
 ``POST commands/<id>/refusal``         ``CommandRefusal``    empty
@@ -145,11 +146,17 @@ RefusalCode = Literal[
     "box-unknown",
     "run-foreign",
     "passport-none",
+    "code-repo-foreign",
+    "code-app-absent",
+    "code-github-down",
 ]
 """Why the Panel refuses a request: registration (``PRIMER-PANEL-TZ-2`` 4),
 the time of the signature (3), the version (11), a signature that does not
 hold, a box the Panel does not know, a run of another box (7, 8); the Panel
-holds no passport encrypted for this box yet (DM-241: ``GET passport``)."""
+holds no passport encrypted for this box yet (DM-241: ``GET passport``); no
+pass to a repository (DM-420: ``POST code-token``) -- it is not among those of
+the server's project, the GitHub App is not set or not installed on it, GitHub
+did not answer the Panel."""
 
 CommandRefusalCode = Literal[
     "verb-unknown",
@@ -221,6 +228,37 @@ class PassportDelivery(Strict):
     encrypted for the box yet: ``Refusal {passport-none}``."""
 
     passport: Annotated[str, Field(min_length=1, max_length=PASSPORT_MAX)]
+
+
+# --- the code (DM-420) ------------------------------------------------------------
+
+CODE_REPO = r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+"""A repository of GitHub, ``<owner>/<name>``."""
+
+
+class CodeTokenRequest(Strict):
+    """``POST code-token``: a pass to read one repository. What a server may
+    ask is the Panel's to say: every repository of the list of its project,
+    and the machine's own -- to any server, whatever its ``access.mode``."""
+
+    repo: Annotated[str, Field(pattern=CODE_REPO)]
+
+
+class CodeToken(Strict):
+    """The pass: a token of the Panel's GitHub App for that repository alone,
+    ``contents: read``, and when it ends. Every answer is a new pass for a
+    whole hour: the Panel keeps none it gave. The token is a secret: hidden in
+    ``repr`` and in the text of any error, given by its JSON form alone."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    repo: Annotated[str, Field(pattern=CODE_REPO)]
+    token: Annotated[SecretStr, Field(min_length=16)]
+    expires_at: Moment
+
+    @field_serializer("token", when_used="json")
+    def _token_on_the_wire(self, token: SecretStr) -> str:
+        return token.get_secret_value()
 
 
 # --- backups (DM-228) ---------------------------------------------------------------
@@ -472,6 +510,8 @@ MESSAGES: tuple[type[Strict], ...] = (
     RegisterRequest,
     RegisterResponse,
     PassportDelivery,
+    CodeTokenRequest,
+    CodeToken,
     BackupOffer,
     BackupAccepted,
     Heartbeat,

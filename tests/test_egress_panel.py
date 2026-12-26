@@ -41,9 +41,18 @@ def test_probe_DM_146_the_panel_reaches_its_host_not_another() -> None:
 
     Changed by DM-293 (the owner's word 13.12): the Panel reaches the API of
     GitHub for the machine's releases -- ``api.github.com`` is a row of
-    ``primer-panel`` too, beside the blank's."""
+    ``primer-panel`` too, beside the blank's.
+
+    Changed by DM-420 (the owner's word 26.12): the files of the machine's
+    releases -- ``release-assets.githubusercontent.com`` is a row of
+    ``primer-panel`` alone."""
     assert listed("primer-panel") == frozenset(
-        {"ssh.github.com", "5.45.76.50", "api.github.com"}
+        {
+            "ssh.github.com",
+            "5.45.76.50",
+            "api.github.com",
+            "release-assets.githubusercontent.com",
+        }
     )
     assert unlisted(_product("primer-panel", "ssh.github.com")) == []
     assert unlisted(_product("primer-panel", "github.com")) == ["github.com"]

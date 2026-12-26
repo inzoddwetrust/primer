@@ -56,6 +56,7 @@ from pridem.steps.base import (
     refuse,
 )
 from pridem.steps.git import repo
+from pridem.steps.keys import REACH_CODES
 from pridem.steps.passport import Fetched
 from pridem.steps.sources import Checkout, RepoDamaged, Resolved
 
@@ -95,6 +96,7 @@ class Declared(Step):
     order = 1
     modes = COMMAND_MODES
     codes: ClassVar[dict[str, str]] = {
+        **REACH_CODES,
         "no-passport": "the box has no passport: no product to read",
         "no-current": "{stack} has no release in place: name the ref to read",
         "ref-missing": "{ref} is neither on {repo} nor in its bare repository",

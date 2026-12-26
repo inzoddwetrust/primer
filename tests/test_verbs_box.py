@@ -414,14 +414,18 @@ def test_the_machine_makes_the_whole_ladder_of_protocol_6(
 
     Changed by DM-325: ``pridem-fit`` (``product_fit``) -- the passport
     against what the commit declares -- right after the dependencies are
-    read, before anything is built or stopped."""
+    read, before anything is built or stopped.
+
+    Changed by DM-420, on the dispatcher's word 26.12: ``pridem-code`` stands
+    right before ``destroy`` of ``reinstall`` -- under ``github-app`` the code
+    is reached before anything is removed; by keys it is made of nothing."""
     box = Box(tmp_path / "opt" / "pridem")
     wanted = Wanted(mode=mode, source=Source(file=tmp_path / "x"))
     planned = deploy_plan(
         Session(box, "r1", Fetched(), NO_SECRETS), tmp_path, wanted, None
     )
     names = [stack.name for stack in planned.stacks]
-    middle = ["pridem-destroy"] if mode == "reinstall" else []
+    middle = ["pridem-code", "pridem-destroy"] if mode == "reinstall" else []
     assert names == [
         "pridem-host",
         "pridem-passport",
@@ -446,7 +450,9 @@ def test_the_machine_makes_the_whole_ladder_of_protocol_6(
         "pridem-box",
     ]
     deferred = {s.name for s in planned.stacks if isinstance(s, Deferred)}
+    ahead = {"pridem-code"} if mode == "reinstall" else set()
     assert deferred == {
+        *ahead,
         "pridem-sources",
         "pridem-dependencies",
         "pridem-fit",

@@ -20,7 +20,10 @@ What a stack needs and when it is known:
   ``fetch_passport`` (``deploy <ref>`` gives the ref; on a test box it is a tag
   if the remote has one, else a branch; on prod and preview a tag); the
   product repository's deploy key first (``deploy_key``), then ``fetch_root``
-  and ``fetch_packages``;
+  and ``fetch_packages``. Under ``access.mode: github-app`` (DM-420) no key is
+  made anywhere: ``code_access`` stands in its place, here and in
+  ``dependencies``; ``reinstall`` has ``code_ahead`` before ``destroy``; the
+  last step of the ladder is ``drop_read_keys``;
 - ``dependencies`` -- deferred on ``fetch_root``: the deploy key of every
   dependency the edition uses (a stack named as the dependency), then
   ``check_lock`` and ``fetch_services`` -- a service the edition leaves out is
@@ -96,6 +99,7 @@ from pridem.stacks.seams import Pair, SeamMemory, installed, pairs
 from pridem.steps.backups import FetchBackup, incoming
 from pridem.steps.base import Step, StepContext
 from pridem.steps.build import Build
+from pridem.steps.code_access import CodeAccess, CodeAhead, DropReadKeys
 from pridem.steps.compose import ComposeStack
 from pridem.steps.data import (
     DataUp,
@@ -258,6 +262,9 @@ class Wanted:
     the Panel: its secrets are the Panel's, DM-241)."""
     requests: Callable[[], Requests] = panel_requests
     """How ``fetch_passport`` reaches the Panel."""
+    from_disk: bool = False
+    """``rollback``: of a box that reads the code by passes, what is on the
+    disk is asked of no remote (DM-420)."""
     nothing_new: bool = False
     """``update`` by the passport -- no component, no ``--try`` (package
     21.12): it ends green at ``nothing_new`` when nothing is new."""
@@ -278,6 +285,16 @@ def _min_free(passport: Passport | None) -> int:
     if host is None or host.disk_min_free is None:
         return 0
     return size_bytes(host.disk_min_free)
+
+
+def by_pass(passport: Passport) -> bool:
+    """The box reads its repositories by passes of the Panel (DM-420)."""
+    return passport.access.mode == "github-app"
+
+
+def _own_repos(passport: Passport) -> list[str]:
+    """The product's repository and its packages': the passport's own."""
+    return [passport.product.repo, *(p.repo for p in passport.packages.values())]
 
 
 def service_ref(resolved: Resolved, name: str) -> str:
@@ -312,6 +329,9 @@ def deploy_plan(
         root, secrets=secrets, panel=panel, file=source.file, ask=ask
     )
 
+    def on_disk(passport: Passport) -> bool:
+        return wanted.from_disk and by_pass(passport)
+
     def sources() -> Sequence[StackSteps] | None:
         passport = _passport(fetched)
         if passport is None:
@@ -337,6 +357,7 @@ def deploy_plan(
             chosen=chosen,
             hold=wanted.hold,
             pins={name: pin.ref for name, pin in passport.services.items()},
+            on_disk=on_disk(passport),
         )
         known.resolved = resolved
         known.fetch_root = next(s for s in steps if isinstance(s, FetchRoot))
@@ -347,6 +368,11 @@ def deploy_plan(
         for step in steps:
             if isinstance(step, FetchRoot | FetchPackages):
                 own.append(step)
+        if by_pass(passport):  # no key to read, nobody waited for (DM-420)
+            if on_disk(passport):  # asked for only when something is missing
+                return [StackSteps(machine.SOURCES, own)]
+            access = CodeAccess(_own_repos(passport), root)
+            return [StackSteps(machine.SOURCES, [access, *own])]
         # file:// none
         named = signature_of(passport.server.name)
         key = DeployKey(passport.product.repo, root, signature=named)
@@ -386,6 +412,12 @@ def deploy_plan(
             *(d.repo for d in product.dependencies.values()),
         ]
         made: list[StackSteps] = []
+        if by_pass(passport):
+            services = [
+                product.dependencies[n].repo for n in product.dependencies if n in used
+            ]
+            access = [] if on_disk(passport) else [CodeAccess(services, root)]
+            return [StackSteps(machine.DEPENDENCIES, [*access, *known.dependencies])]
         for name in [n for n in product.dependencies if n in used]:
             address = product.dependencies[name].repo
             others = [a for a in addresses if a != address]
@@ -394,6 +426,38 @@ def deploy_plan(
             made.append(StackSteps(name, [key]))
         made.append(StackSteps(machine.DEPENDENCIES, list(known.dependencies)))
         return made
+
+    def ahead() -> Sequence[StackSteps] | None:
+        """``code_ahead``: under ``github-app``, before ``destroy`` (DM-420);
+        by keys nothing is added -- they are in place."""
+        passport = _passport(fetched)
+        if passport is None:
+            return None
+        if not by_pass(passport):
+            return []
+        read = FetchRoot(
+            Resolved(),
+            root,
+            stack=repo(passport.product.repo).name,
+            address=passport.product.repo,
+            ref=wanted.ref if wanted.ref is not None else passport.product.ref,
+            tag=None if passport.server.role == "test" else True,
+        )
+
+        def chosen(product: Product) -> list[str]:
+            return installed(product, passport.edition, on=switched_on(passport))
+
+        step = CodeAhead(read, _own_repos(passport), chosen, root)
+        return [StackSteps(machine.CODE, [step])]
+
+    def drop() -> list[Step]:
+        """``drop_read_keys``: the last of the ladder, under ``github-app``."""
+        passport, resolved = _passport(fetched), known.resolved
+        product = None if resolved is None else resolved.product
+        if passport is None or product is None or not by_pass(passport):
+            return []
+        services = [d.repo for d in product.dependencies.values()]
+        return [DropReadKeys([*_own_repos(passport), *services], root)]
 
     def rollback() -> Sequence[StackSteps] | None:
         """``rollback_check``: every entry that migrates, of the services the
@@ -1000,6 +1064,7 @@ def deploy_plan(
                         root=root,
                     ),
                     *types(),
+                    *drop(),
                 ],
                 root=True,
             )
@@ -1034,6 +1099,7 @@ def deploy_plan(
         StackSteps(machine.HOST_POLICY, host_policy_steps(root, fetched=fetched)),
     ]
     if wanted.mode == "reinstall":
+        stacks.append(Deferred(machine.CODE, ahead, after="fetch_passport"))
         stacks.append(
             StackSteps(
                 DESTROY_STACK,

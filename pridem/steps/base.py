@@ -32,7 +32,8 @@ import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import ClassVar, Literal, TypeVar
+from pathlib import Path
+from typing import ClassVar, Literal, Protocol, TypeVar
 
 from pridem.events import Code, Fact, Json, Notice
 from pridem.interrupt import Interrupt
@@ -150,9 +151,34 @@ class StepContext:
     """How a person's "Check the key" reaches the step (DM-377); ``None`` --
     nobody to press: a run of a timer or of the Panel by itself, ``doctor``. A
     step does not wait then."""
+    code: "Passes | None" = None
+    """The passes to the code (DM-420), under ``access.mode: github-app`` of
+    the run's passport; ``None`` -- repositories are reached by deploy keys."""
     seen: dict[str, list[Code]] = field(default_factory=dict)
     """What each check that is off would have stopped the step on, in order:
     the plan says it in the check's warning."""
+
+
+@dataclass(frozen=True)
+class Way:
+    """How a command of git reaches a repository on its remote (DM-420): its
+    address, its environment (``None`` -- the machine's own, ``git_env``) and
+    where git's stderr goes for the door to read."""
+
+    url: str
+    env: Mapping[str, str] | None = None
+    errors: list[str] = field(default_factory=list)
+
+
+class Passes(Protocol):
+    """The passes to the code of a run (``CodePasses`` of ``code_pass.py``)."""
+
+    def way(
+        self, ctx: StepContext, root: Path, address: str, *, new: bool = False
+    ) -> Way:
+        """The way to the repository ``address`` by a pass; ``new`` -- by one
+        asked now."""
+        ...
 
 
 def refuse(

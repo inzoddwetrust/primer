@@ -357,6 +357,7 @@ def _rollback(args: Strict, ctx: Context) -> int:
             source=source,
             ref=chosen["ref"],
             rollback="test" not in chosen,  # a test box: nothing measured
+            from_disk=True,
             ask=_asker(ctx, "rollback"),
         )
         return deploy_plan(session, ctx.fs_root, wanted, preread)

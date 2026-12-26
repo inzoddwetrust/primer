@@ -91,7 +91,9 @@ from pridem.state import (
     StateSchema,
 )
 from pridem.steps.base import Role, Step, StepContext, StepFailed
+from pridem.steps.code_pass import CodePasses
 from pridem.steps.destroy import machine_stacks
+from pridem.steps.identity import HttpTransport, Requests
 from pridem.steps.passport import PASSPORT_COPY, Fetched, passport_secrets
 from pridem.steps.tests import TestReport
 from pridem.verbs.base import Context, Refused
@@ -130,6 +132,13 @@ class Planned:
 
 
 Make = Callable[[Session], Planned]
+
+
+def code_requests() -> Requests:
+    """How a pass to the code is asked of the Panel (DM-420): ``http.client``
+    -- a test puts its own Panel here."""
+    return HttpTransport()
+
 
 Before = Callable[[Box], None]
 """What a verb checks under the lock before its journal opens -- after
@@ -458,6 +467,24 @@ def _verdict(
         def checks() -> frozenset[str]:
             return off_of(run_passport(read, copy))
 
+        def domains() -> list[str]:
+            found = run_passport(read, copy)
+            return [] if found is None else list(found.domains.values())
+
+        passes = CodePasses(
+            box.root,
+            owner=os.geteuid(),
+            requests=code_requests,
+            now=lambda: datetime.now(UTC),
+            secrets=secrets,
+            domains=domains,
+        )
+
+        def code() -> CodePasses | None:
+            found = run_passport(read, copy)
+            by_pass = found is not None and found.access.mode == "github-app"
+            return passes if by_pass else None
+
         plan = Plan(
             planned.stacks,
             mode=mode,
@@ -473,6 +500,7 @@ def _verdict(
             presses=None
             if ctx.timer or ctx.unattended
             else Presses[StepContext](box.root, run_id),
+            code=code,
         )
         if console is not None:
             server = passport.server.name if passport is not None else None
