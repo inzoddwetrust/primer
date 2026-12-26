@@ -9,6 +9,14 @@ repository opens to the pass of its own name alone, given as GitHub takes it:
 the user ``x-access-token``, the pass as the password. ``ends`` -- the pass
 that opened the refs is refused at the pack, as one whose hour is over;
 ``holds`` -- the pack is not answered until ``go``; ``away`` -- no connection.
+``releases`` -- the files of a repository's releases: by their address of
+``github.com`` when it is open, by ``api.github.com`` with a pass in a header
+when it is not; both answer with a redirect to a third host, which refuses a
+request that brought the pass along.
+
+``ConnectPanel`` is the Panel's side of ``POST /connect/code-token``, a server
+of the loopback for a box that has no key yet: the registration token in a
+header, not spent by it.
 
 ``CodePanel`` is the Panel's side of ``POST /agent/v1/code-token``: the
 signature checked by the box's public half, a new pass for every answer. Told
@@ -53,6 +61,8 @@ from pridem.runner import Stream, SubprocessRunner
 from pridem.steps.identity import Answer, Cause, PanelUnreachable
 
 PANEL = "https://panel.example.org"
+FILES = "release-assets.githubusercontent.com"
+NAMES = ("github.com", "api.github.com", FILES)
 USER = "x-access-token"
 
 
@@ -69,9 +79,7 @@ def _certificate(directory: Path) -> tuple[Path, Path]:
         .not_valid_before(now - timedelta(days=1))
         .not_valid_after(now + timedelta(days=2))
         .add_extension(
-            x509.SubjectAlternativeName(
-                [x509.DNSName("github.com"), x509.DNSName("api.github.com")]
-            ),
+            x509.SubjectAlternativeName([x509.DNSName(name) for name in NAMES]),
             critical=False,
         )
         .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
@@ -102,6 +110,10 @@ class ClosedGithub:
         """Repositories anybody reads."""
         self.asked: list[tuple[str, str, bool]] = []
         """Every request: its repository, the pass, whether it opened."""
+        self.releases: dict[tuple[str, str], dict[str, bytes]] = {}
+        """``(<repository>, <tag>)`` -> the files of the release."""
+        self.led: list[str] = []
+        """What came to the host of the files with a pass."""
         self.ends = 0
         """How many packs more find the pass over."""
         self.away = False
@@ -117,7 +129,7 @@ class ClosedGithub:
                 pass
 
             def do_CONNECT(self) -> None:
-                if outer.away or self.path != "github.com:443":
+                if outer.away or self.path not in {f"{name}:443" for name in NAMES}:
                     self.send_error(502)
                     self.close_connection = True
                     return
@@ -176,6 +188,8 @@ class ClosedGithub:
         if repo in self.public:
             return True
         user = token = ""
+        if authorization.startswith("Bearer "):
+            user, token = USER, authorization[7:]
         if authorization.startswith("Basic "):
             try:
                 text = base64.b64decode(authorization[6:]).decode()
@@ -194,6 +208,9 @@ class ClosedGithub:
         self, method: str, path: str, headers: Mapping[str, str], body: bytes
     ) -> tuple[int, list[tuple[str, str]], bytes]:
         where, _, query = path.partition("?")
+        host = headers.get("Host", "")
+        if host != "github.com" or "/releases/download/" in where:
+            return self._file(host, where, headers)
         found = re.match(r"^/([^/]+/[^/]+?)\.git/", where)
         repo = found[1].lower() if found else ""
         pack = method == "POST" and b"command=ls-refs" not in body
@@ -217,6 +234,47 @@ class ClosedGithub:
             "GIT_PROTOCOL": headers.get("Git-Protocol", ""),
         }
         return _backend(env, body, self.repos.parent)
+
+    def _file(
+        self, host: str, where: str, headers: Mapping[str, str]
+    ) -> tuple[int, list[tuple[str, str]], bytes]:
+        """A file of a release, or the API's answer of one."""
+        authorization = headers.get("Authorization", "")
+        files = [
+            (repo, tag, name, data)
+            for (repo, tag), found in self.releases.items()
+            for name, data in found.items()
+        ]
+        if host == FILES:
+            if authorization:
+                self.led.append(authorization)
+                return 400, [], b""
+            return 200, [], files[int(where.removeprefix("/"))][3]
+        if host == "github.com":
+            for number, (repo, tag, name, _) in enumerate(files):
+                asked = f"/{repo}/releases/download/{tag}/{name}"
+                if where.lower() == asked.lower() and repo.lower() in self.public:
+                    return 302, [("Location", f"https://{FILES}/{number}")], b""
+            return 404, [], b""
+        found = re.match(r"^/repos/([^/]+/[^/]+)/releases/(tags|assets)/(.+)$", where)
+        assert found is not None, where
+        repo, kind, what = found[1].lower(), found[2], found[3]
+        if not self._opens(repo, authorization, pack=False):
+            return (401 if authorization else 404), [], b"{}"
+        mine = [
+            (number, tag, name)
+            for number, (whose, tag, name, _) in enumerate(files)
+            if whose.lower() == repo
+        ]
+        if kind == "tags":
+            assets = [{"id": n, "name": name} for n, tag, name in mine if tag == what]
+            if not assets:
+                return 404, [], b"{}"
+            return 200, [], json.dumps({"tag_name": what, "assets": assets}).encode()
+        assert headers.get("Accept") == "application/octet-stream"
+        if int(what) not in [number for number, _, _ in mine]:
+            return 404, [], b"{}"
+        return 302, [("Location", f"https://{FILES}/{what}")], b""
 
 
 def _backend(
@@ -246,6 +304,15 @@ def _backend(
         else:
             headers.append((key, value))
     return status, headers, data
+
+
+def outside(github: ClosedGithub) -> dict[str, str]:
+    """Where the network is, for git and curl alike."""
+    return {
+        "https_proxy": github.proxy,
+        "GIT_SSL_CAINFO": str(github.cert),
+        "CURL_CA_BUNDLE": str(github.cert),
+    }
 
 
 def networked(
@@ -307,6 +374,53 @@ class CodePanel:
             {"repo": repo, "token": token, "expires_at": ends}
         )
         return Answer(200, made.model_dump_json().encode())
+
+
+class ConnectPanel:
+    """The Panel of a first contact (see the module); ``token`` -- the
+    registration token it gave, ``repo`` -- the machine's repository."""
+
+    def __init__(self, github: ClosedGithub, token: str, repo: str) -> None:
+        self.asked: list[tuple[str, str, bytes]] = []
+        """Every request: its path, its token, its body."""
+        self.given: list[str] = []
+        self.always: tuple[int, bytes] | None = None
+        """What it answers instead of a pass."""
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                given = self.headers.get("X-Primer-Token", "")
+                outer.asked.append((self.path, given, body))
+                if outer.always is not None:
+                    status, answer = outer.always
+                elif given != token:
+                    status, answer = refusal("token-unknown")
+                else:
+                    ends = datetime.now(UTC) + timedelta(hours=1)
+                    made = {
+                        "repo": repo,
+                        "token": github.give(repo),
+                        "expires_at": ends.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    }
+                    outer.given.append(made["token"])
+                    status, answer = 200, json.dumps(made).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(answer)))
+                self.end_headers()
+                self.wfile.write(answer)
+
+            def log_message(self, format: str, *args: object) -> None:
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    @property
+    def origin(self) -> str:
+        return f"http://127.0.0.1:{self.server.server_address[1]}"
 
 
 def refusal(code: str, status: int = 403) -> tuple[int, bytes]:

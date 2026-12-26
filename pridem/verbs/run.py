@@ -115,6 +115,9 @@ class Session:
     copy: Fetched
     """The box's passport copy, as it was when the command began."""
     secrets: Secrets
+    passes: CodePasses | None = None
+    """The run's passes of the Panel (DM-420), whatever its ``access.mode``:
+    the machine's own repository is reached by them (``self-update``)."""
 
 
 @dataclass(frozen=True)
@@ -441,8 +444,22 @@ def _verdict(
     if box.lock_fd is not None and isinstance(ctx.runner, Holding):
         ctx.runner.hold(box.lock_fd)
     lost: tuple[Incomplete, ...] = ()
+    read: Fetched | None = None
+
+    def domains() -> list[str]:
+        found = run_passport(read, copy)
+        return [] if found is None else list(found.domains.values())
+
+    passes = CodePasses(
+        box.root,
+        owner=os.geteuid(),
+        requests=code_requests,
+        now=lambda: datetime.now(UTC),
+        secrets=secrets,
+        domains=domains,
+    )
     try:
-        planned = make(Session(box, run_id, copy, secrets))
+        planned = make(Session(box, run_id, copy, secrets, passes))
         read = planned.fetched
 
         def role() -> Role:
@@ -466,19 +483,6 @@ def _verdict(
 
         def checks() -> frozenset[str]:
             return off_of(run_passport(read, copy))
-
-        def domains() -> list[str]:
-            found = run_passport(read, copy)
-            return [] if found is None else list(found.domains.values())
-
-        passes = CodePasses(
-            box.root,
-            owner=os.geteuid(),
-            requests=code_requests,
-            now=lambda: datetime.now(UTC),
-            secrets=secrets,
-            domains=domains,
-        )
 
         def code() -> CodePasses | None:
             found = run_passport(read, copy)

@@ -15,16 +15,31 @@ button after a failed ``gh release create`` (it deletes only a tag that is
 still its own). A tag is made by the button alone (DM-125), by ``POST
 git/refs`` -- refused when the ref is there, so no check and make race.
 
+The repository may be closed (DM-420): with ``GH_TOKEN`` in the environment --
+the job's token, ``contents: read`` -- git reads ``https://github.com`` by it,
+through its credential helper: never an argument, never the address.
+
 Commands go through ``pridem.runner.SubprocessRunner`` (par0 10: no
 ``subprocess`` but in ``runner.py``).
 """
 
+import os
 import sys
 from typing import Literal
 
-from pridem.runner import Stream, SubprocessRunner
+from pydantic import SecretStr
+
+from pridem.runner import Stream, SubprocessRunner, clean_env
+from pridem.steps.code_pass import pass_env
 
 State = Literal["new", "same", "moved"]
+
+
+def _env() -> dict[str, str]:
+    """git's environment: the machine's own, with the job's token if there is
+    one."""
+    token = os.environ.get("GH_TOKEN", "")
+    return {**clean_env(), **(pass_env(SecretStr(token)) if token else {})}
 
 
 def tag_commit(remote: str, tag: str) -> str | None:
@@ -40,6 +55,7 @@ def tag_commit(remote: str, tag: str) -> str | None:
     SubprocessRunner().run(
         ["git", "ls-remote", "--tags", remote, ref, f"{ref}^{{}}"],
         timeout=120,
+        env=_env(),
         on_line=keep,
     )
     found: dict[str, str] = {}

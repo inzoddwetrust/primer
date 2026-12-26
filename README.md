@@ -45,7 +45,8 @@ contracts, the parts the machine is built from and its verbs:
   with `PRIDEM_REGISTER_TOKEN` in the environment the box's registration, no
   passport needed (DM-241), anew on a box registered before (`register
   --reconnect`, DM-242), and its agent's service, `pridem agent install`,
-  DM-143). In the
+  DM-143). When GitHub refuses the machine's repository, the clone and the
+  wheel come by a pass the Panel gives for the same token (DM-420). In the
   repository it is a template with five pins -- tag, commit, the wheel's sha256,
   the repository and the wheel's address -- and refuses until they are set;
 - `contract/schema/` -- the JSON Schema of each contract, exported from the

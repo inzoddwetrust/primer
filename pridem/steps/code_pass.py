@@ -147,6 +147,11 @@ def pass_env(token: SecretStr) -> dict[str, str]:
     return env
 
 
+def refused(errors: Iterable[str]) -> bool:
+    """git's stderr says that the server refused: no pass, or not this one."""
+    return _REFUSED.search("\n".join(errors)) is not None
+
+
 def _refusal(body: bytes) -> str | None:
     """The code of a refusal of contract 4, or ``None``."""
     try:
@@ -325,7 +330,7 @@ def by_pass[T](
         except CommandFailed as error:
             failed = error
         text = "\n".join(way.errors)
-        if _REFUSED.search(text) is not None:
+        if refused(way.errors):
             if new:
                 answer: dict[str, Json] = {
                     "repo": found.address, "answer": _said(way.errors),

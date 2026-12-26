@@ -24,6 +24,7 @@ from pridem.steps.self_update import (
     RELEASES,
     AgentRestart,
     Build,
+    Home,
     Leftover,
     Release,
     ReleaseOf,
@@ -54,6 +55,7 @@ def _run(args: Strict, ctx: Context) -> int:
             source=source,
             named=named,
             work=ctx.root / "tmp" / f"self-update-{session.run_id}",
+            home=Home(session.passes),
         )
         steps: Sequence[Step] = [
             ReleaseOf(ctx.root, release),

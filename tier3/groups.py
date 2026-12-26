@@ -64,6 +64,9 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("test_probe_DM_16_box_files_are_private_on_the_runner", "a"),
     ("test_tier3_install_sh_shows_its_own_lines_alone", "a"),
     ("test_tier3_install_sh_refused_shows_why_the_tail_and_the_log", "a"),
+    # the box with no /opt/pridem, given back after: the first install and a
+    # self-update out of the machine's closed repository (DM-420)
+    ("test_probe_DM_420_a_clean_box_gets_a_closed_machine", "a"),
     # a measure before the host's probes: docker-ce and provision_host (DM-190)
     ("test_tier3_provision_host_on_a_host_with_docker_ce", "a"),
     ("test_probe_DM_12_host_steps_on_a_clean_runner", "a"),

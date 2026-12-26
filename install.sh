@@ -22,7 +22,7 @@
 #   curl -fsSLO <install.sh> && PRIDEM_REGISTER_TOKEN=<t> PRIDEM_PANEL=<api> bash install.sh
 # The token comes in the environment alone: this script never reads it into a
 # variable, never prints it, never passes it as an argument -- `pridem
-# register` takes it from the environment it inherits. With the token the box
+# register` and ask_pass take it from the environment they inherit. With the token the box
 # registers -- before it has a passport (DM-241): the Panel issued the token
 # for the server whose passport it holds, gets the box's age key with the
 # registration and puts `install` in the box's queue once the passport is
@@ -30,6 +30,15 @@
 # is connected anew (DM-242). Without the token a box registered already keeps
 # its registration and has its service made sure of; else the machine is all
 # there is, said why.
+#
+# The machine's repository may be closed (DM-420). It is read with no pass
+# first; when GitHub refuses it, the Panel is asked for one by the same token
+# -- which this does not spend: POST <PRIDEM_PANEL>/connect/code-token, the
+# token in the header X-Primer-Token -- and the clone and the wheel go by the
+# pass, an hour's token to read that repository alone. The pass is a variable
+# of this script: in the environment of git and curl while they run, never an
+# argument, never a file, never a line of the log. The pins and the sums are
+# held the same on both ways.
 #
 # The screen gets this script's own lines, 1/6 ... 6/6, and nothing else: what
 # apt, git, curl and pip print goes to the install's log,
@@ -54,6 +63,7 @@ TARGET="$HOME_DIR/versions/$TAG"
 BIN="$ROOT/usr/local/bin"
 
 LOG="" # the install's log, once it is open
+PASS="" # the pass to a closed REPO, once the Panel gave it
 
 say() { # a line of this script: the screen, and the log once it is open
     printf '%s\n' "$*" >&3
@@ -85,8 +95,114 @@ trap 'fail "a command failed (exit $?, line $LINENO)"' ERR
 # curl with its retries: 5 more tries, on any error, 2 s apart
 curl_get=(curl -fsSL --retry 5 --retry-all-errors --retry-delay 2)
 
-fetch() { # <url> <file>
+fetch() { # <url> <file>; with the pass a file of the release comes by the API
+    if [[ -n ${PASS:-} && $1 == "$REPO/releases/download/$TAG/"* ]]; then
+        local asset
+        api "releases/tags/$TAG" application/vnd.github+json "$work/release.json"
+        asset=$(asset_of "${1##*/}" "$work/release.json") ||
+            fail "the release $TAG of $REPO has no ${1##*/}"
+        api "releases/assets/$asset" application/octet-stream "$2"
+        return 0
+    fi
     "${curl_get[@]}" -o "$2" "$1" || fail "cannot download $1"
+}
+
+api() { # <path> <accept> <file>: GitHub's API of the repository by the pass;
+    # curl makes the header itself out of its environment and leaves it behind
+    # when it is sent to another host, where the files are
+    PRIDEM_CODE_PASS="$PASS" "${curl_get[@]}" --variable %PRIDEM_CODE_PASS \
+        --expand-header "Authorization: Bearer {{PRIDEM_CODE_PASS}}" \
+        -H "Accept: $2" -o "$3" \
+        "https://api.github.com/repos/${REPO#https://github.com/}/$1" ||
+        fail "cannot download $1 of $REPO by the pass"
+}
+
+asset_of() { # <name> <the API's answer of a release>: the id of its file
+    python3 -c '
+import json, sys
+
+name, answer = sys.argv[1:]
+with open(answer, encoding="utf-8") as file:
+    assets = json.load(file)["assets"]
+print(next(int(asset["id"]) for asset in assets if asset["name"] == name))
+' "$1" "$2"
+}
+
+by_pass() { # <command>: with the pass in its environment, for git's credential
+    # helper, and no git configuration of the box (none is no file), whose helper
+    # would keep it
+    # shellcheck disable=SC2016 # the helper names the variable, never its value
+    PRIDEM_CODE_PASS="$PASS" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$work/none" \
+        GIT_CONFIG_COUNT=1 \
+        GIT_CONFIG_KEY_0="credential.https://github.com.helper" \
+        GIT_CONFIG_VALUE_0='!f() { test "$1" = get && printf "username=x-access-token\npassword=%s\n" "$PRIDEM_CODE_PASS"; }; f' \
+        "$@"
+}
+
+closed() { # <repository>: GitHub refuses it with no pass
+    [[ $1 == https://* ]] || return 1
+    local said
+    said=$(GIT_TERMINAL_PROMPT=0 git ls-remote "$1" HEAD 2>&1) && return 1
+    [[ $said =~ (could not read Username|Authentication failed|error: 40[13]|not found) ]]
+}
+
+ask_pass() { # PASS -- the Panel's, by the registration token of the environment
+    [[ -n ${PRIDEM_REGISTER_TOKEN:-} && -n ${PRIDEM_PANEL:-} ]] ||
+        fail "$REPO is closed: a pass to it is given for PRIDEM_REGISTER_TOKEN by PRIDEM_PANEL -- use the command of the Panel"
+    PASS=$(python3 -c '
+import http.client, json, os, sys, time
+from urllib.parse import urlsplit
+
+
+def no(said):
+    print(said)
+    sys.exit(1)
+
+
+repo, at = sys.argv[1], urlsplit(os.environ["PRIDEM_PANEL"])
+here = at.scheme == "http" and at.hostname in ("127.0.0.1", "::1", "localhost")
+if not at.hostname or not (here or at.scheme == "https"):
+    no("PRIDEM_PANEL is not https://<host>")
+kind = http.client.HTTPConnection if here else http.client.HTTPSConnection
+head = {"X-Primer-Token": os.environ["PRIDEM_REGISTER_TOKEN"]}
+for attempt in range(3):
+    if attempt:
+        time.sleep(2)
+    try:
+        link = kind(at.netloc, timeout=60)
+        link.request("POST", "/connect/code-token", headers=head)
+        answer = link.getresponse()
+        status, body = answer.status, answer.read(65536)
+    except (OSError, http.client.HTTPException) as error:
+        said = f"it does not answer ({type(error).__name__})"
+        continue
+    try:
+        found = json.loads(body)
+    except ValueError:
+        found = None
+    found = found if isinstance(found, dict) else {}
+    if status < 500 or "code" in found:
+        break
+    said = f"it answers {status}"
+else:
+    no(said)
+token, code = found.get("token"), found.get("code")
+if status == 200:
+    good = isinstance(token, str) and token.isascii() and token.isprintable()
+    if not good or " " in token or str(found.get("repo")).lower() != repo.lower():
+        no("its answer is no pass to it")
+    print(token)
+elif isinstance(code, str) and code.startswith("token-"):
+    no(f"{code} -- take a new command in the Panel")
+elif isinstance(code, str):
+    no(code)
+elif status in (404, 405):
+    no("it gives no passes yet -- update the Panel first")
+else:
+    no(f"it answers {status}")
+' "${REPO#https://github.com/}") ||
+        fail "$REPO is closed and the Panel $PRIDEM_PANEL gave no pass to it: $PASS"
+    echo "$REPO is closed: the Panel gave a pass to it"
 }
 
 apt_update() { # the update of apt; a failed one is tried once more, 30 s later:
@@ -104,11 +220,14 @@ apt_update() { # the update of apt; a failed one is tried once more, 30 s later:
 clone() { # <tag> <repository> <directory>: 5 tries, 2 s apart
     local try
     for try in 1 2 3 4 5; do
-        if git clone --quiet --depth 1 --branch "$1" "$2" "$3"; then
+        if GIT_TERMINAL_PROMPT=0 ${PASS:+by_pass} git clone --quiet --depth 1 --branch "$1" "$2" "$3"; then
             return 0
         fi
         rm -rf "$3"
         echo "install.sh: git clone of $2 failed (try $try of 5)" >&2
+        if [[ -z ${PASS:-} ]] && closed "$2"; then
+            ask_pass
+        fi
         [[ $try == 5 ]] || sleep 2
     done
     fail "cannot clone $2 at $1"

@@ -16,7 +16,7 @@ import sys
 import threading
 import time
 import warnings
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -69,12 +69,33 @@ SERVICE_FILE = "file:///srv/tier3/primer-blank-service.git"
 
 
 @contextmanager
+def _github(
+    tmp: Path, names: Sequence[str] = ("github.com",)
+) -> Iterator[ClosedGithub]:
+    """GitHub of the runner's own under ``names``, trusted by the system; taken
+    away after, whatever happened."""
+    github = ClosedGithub(tmp, ADDRESS)
+    hosts = HOSTS.read_text(encoding="utf-8")
+    try:
+        ours = "".join(f"{ADDRESS[0]} {name}\n" for name in names)
+        HOSTS.write_text(ours + hosts, encoding="utf-8")
+        shutil.copy(github.cert, TRUSTED)
+        _run(["update-ca-certificates"])
+        yield github
+    finally:
+        github.go.set()
+        HOSTS.write_text(hosts, encoding="utf-8")
+        TRUSTED.unlink(missing_ok=True)
+        _run(["update-ca-certificates", "--fresh"])
+        github.server.shutdown()
+        github.server.server_close()
+
+
+@contextmanager
 def _closed(tmp: Path) -> Iterator[tuple[ClosedGithub, CodePanel]]:
     """GitHub and the Panel up, the box registered in it; all of it taken away
     after, whatever happened."""
     assert not (HOME / "agent").exists(), "the group's box is in no Panel"
-    github = ClosedGithub(tmp, ADDRESS)
-    hosts = HOSTS.read_text(encoding="utf-8")
     found: list[CodePanel] = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -99,23 +120,14 @@ def _closed(tmp: Path) -> Iterator[tuple[ClosedGithub, CodePanel]]:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     origin = f"http://127.0.0.1:{server.server_address[1]}"
     try:
-        HOSTS.write_text(f"{ADDRESS[0]} github.com\n{hosts}", encoding="utf-8")
-        shutil.copy(github.cert, TRUSTED)
-        _run(["update-ca-certificates"])
-        register_box(HOME, origin)
-        found.append(
-            CodePanel(github, public_key(load_seed(HOME, os.geteuid())), origin)
-        )
-        yield github, found[0]
+        with _github(tmp) as github:
+            register_box(HOME, origin)
+            public = public_key(load_seed(HOME, os.geteuid()))
+            found.append(CodePanel(github, public, origin))
+            yield github, found[0]
     finally:
-        github.go.set()
-        HOSTS.write_text(hosts, encoding="utf-8")
-        TRUSTED.unlink(missing_ok=True)
-        _run(["update-ca-certificates", "--fresh"])
         shutil.rmtree(HOME / "agent", ignore_errors=True)
         server.shutdown()
-        github.server.shutdown()
-        github.server.server_close()
 
 
 def _by_pass(tmp: Path, version: int) -> str:
