@@ -58,6 +58,17 @@ same: it is read against the manifest with the rest, then left where it is --
 the archive and no dump is red in ``restore_scope``, before any volume or
 database of the box is put back.
 
+A BACKUP HOLDS EVERY VOLUME ITS COMPOSE DECLARES (DM-423, the owner's word
+26.12). What the top-level ``volumes`` of an entry's ``config`` names -- the
+volumes its services mount -- is archived, or is its database's; one that is
+not on the box is ``volumes-missing``: red, no manifest, the backups before it
+as they were. Asked twice: of every persistent entry before the first dump
+(``backup_volumes``), and by ``volume_dump`` of the list it archives by, which
+is another answer of docker. A volume of that name without compose's label is
+the entry's all the same -- the machine lets a volume have no name but
+``<project>_<key>`` (``steps/compose.py``) -- and is archived. A volume of the
+project that ``config`` no longer names is archived too and is never missing.
+
 A role of the database is the cluster's and is in no dump, a right given to
 one is not restored (``--no-privileges``): the product's ``migrate`` brings
 them. So the migration runs after every restore, at the code's head too --
@@ -182,15 +193,25 @@ def sha256_of(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _app_of(compose: ComposeStack) -> str:
+    if compose.app_service is None:
+        raise StepFailed("no-app", {"stack": compose.entry})
+    return compose.app_service
+
+
 def _found(
     ctx: StepContext, compose: ComposeStack
 ) -> tuple[Database, str, dict[str, Json]]:
     """The entry's database, the image of its service and ``config``."""
-    app = compose.app_service
-    if app is None:
-        raise StepFailed("no-app", {"stack": compose.entry})
-    document = config(ctx, compose)
-    found = database(document, app)
+    _app_of(compose)  # with no app the compose is not read
+    return _found_in(config(ctx, compose), compose)
+
+
+def _found_in(
+    document: dict[str, Json], compose: ComposeStack
+) -> tuple[Database, str, dict[str, Json]]:
+    """``_found`` in a ``config`` read already."""
+    found = database(document, _app_of(compose))
     services = document.get("services")
     body = services.get(found.service) if isinstance(services, dict) else None
     image = body.get("image") if isinstance(body, dict) else None
@@ -211,8 +232,14 @@ def _database_of(
     ``DATABASE_URL`` -- what the machine counts as a database is that, not
     ``migrate`` (FIX 2 of DM-87 A: a service of the blank migrates with no
     ``DATABASE_URL``)."""
+    return _if_any(lambda: _found(ctx, compose))
+
+
+def _if_any(
+    read: Callable[[], tuple[Database, str, dict[str, Json]]],
+) -> tuple[Database, str, dict[str, Json]] | None:
     try:
-        return _found(ctx, compose)
+        return read()
     except StepFailed as failed:
         if failed.reason.code in ("no-app", "no-database-url"):
             return None
@@ -242,6 +269,92 @@ def database_volumes(ctx: StepContext, compose: ComposeStack) -> list[str] | Non
     database."""
     known = _database_of(ctx, compose)
     return None if known is None else _named_volumes(known[2], known[0].service)
+
+
+def _declared(
+    ctx: StepContext, compose: ComposeStack
+) -> tuple[list[str], list[str] | None]:
+    """The volumes the entry's compose declares, by the names docker has, and
+    those of its database (``database_volumes``) -- of one ``config``, read for
+    an entry with no app too (DM-423). ``config`` names a volume a service
+    mounts, and no other: not an anonymous one, not one of a service whose
+    profile is off, not one nobody mounts (measured, compose v5.8.1)."""
+    document = config(ctx, compose)
+    top = document.get("volumes")
+    named = sorted(
+        str(body["name"])
+        for body in (top.values() if isinstance(top, dict) else ())
+        if isinstance(body, dict)
+    )
+    known = _if_any(lambda: _found_in(document, compose))
+    return named, None if known is None else _named_volumes(document, known[0].service)
+
+
+def _held(
+    ctx: StepContext,
+    compose: ComposeStack,
+    named: Sequence[str],
+    of_database: Sequence[str] | None,
+) -> tuple[list[str], list[str]]:
+    """The volumes of the entry on the box, and those ``named`` that are not
+    there, its database's aside (DM-423). A name the project's label did not
+    give is looked for among every volume of the box: one made without
+    compose's label holds the files all the same."""
+    every = _volumes(ctx, compose)
+    wanted = [name for name in named if name not in (of_database or ())]
+    if set(wanted) <= set(every):
+        return every, []
+    _, lines = out(ctx, ["docker", "volume", "ls", "-q"], timeout=ctx.limits.command)
+    there = {line.strip() for line in lines}
+    every = sorted({*every, *(name for name in wanted if name in there)})
+    return every, [name for name in wanted if name not in every]
+
+
+VOLUMES_MISSING: dict[str, str] = {
+    "volumes-missing": "volumes the compose declares are not on the server: "
+    "{volumes}; there is no backup without them",
+}
+
+
+def _of_entry(compose: ComposeStack, volumes: Sequence[str]) -> list[str]:
+    return [f"{compose.entry}: {name}" for name in volumes]
+
+
+class BackupVolumes(Step):
+    """The first step of ``backup`` (DM-423): every volume the compose of each
+    entry of ``persistent: true`` declares is on the box, its database's aside
+    -- before the first dump, so that a red one leaves nothing in
+    ``backups/``, and of every entry at once: the reason names each volume
+    with its entry. No check of the passport turns it off."""
+
+    name = "backup_volumes"
+    title = "Find every volume to archive"
+    said = "{volumes}"
+    order = 1
+    modes = COMMAND
+    codes: ClassVar[dict[str, str]] = {**VOLUMES_MISSING}
+
+    def __init__(self, entries: Sequence[ComposeStack]) -> None:
+        self.entries = tuple(entries)
+
+    def check(self, ctx: StepContext) -> CheckResult:
+        found: list[str] = []
+        missing: list[str] = []
+        for compose in self.entries:
+            named, of_database = _declared(ctx, compose)
+            every, lost = _held(ctx, compose, named, of_database)
+            own = [name for name in every if name not in (of_database or ())]
+            found += _of_entry(compose, own)
+            missing += _of_entry(compose, lost)
+        if missing:
+            raise StepFailed("volumes-missing", {"volumes": list[Json](missing)})
+        return CheckResult(False, None, {"volumes": list[Json](found)})
+
+    def act(self, ctx: StepContext, check: CheckResult) -> None:
+        raise AssertionError("backup_volumes never acts")
+
+    def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
+        return Verified({"volumes": check.data["volumes"]})
 
 
 def _head(ctx: StepContext, compose: ComposeStack) -> str | None:
@@ -714,7 +827,9 @@ class VolumeDump(Step):
     recorded for the backup's ``manifest.json``. The files of people are in the
     backup, not only the databases. ``dumped`` -- the plan dumps the entry's
     database; one that ``config`` names and the plan does not dump is
-    ``no-dump``: a backup without the database is never green."""
+    ``no-dump``: a backup without the database is never green. A volume the
+    compose declares and docker does not list is ``volumes-missing`` (DM-423):
+    this list is not the one ``backup_volumes`` read."""
 
     name = "volume_dump"
     title = "Archive the persistent volumes"
@@ -722,6 +837,7 @@ class VolumeDump(Step):
     modes = COMMAND
     checks: ClassVar[frozenset[str]] = frozenset({"backup_integrity"})
     codes: ClassVar[dict[str, str]] = {
+        **VOLUMES_MISSING,
         "archive": "archive the volumes {volumes} of {entry}",
         "no-tar": "the machine's image has no tar to archive the volumes of {stack}",
         "container-file": "the archive {path} of {stack} came out of its container "
@@ -739,10 +855,13 @@ class VolumeDump(Step):
         self.archived: list[VolumeFile] = []
 
     def check(self, ctx: StepContext) -> CheckResult:
-        of_database = database_volumes(ctx, self.compose)
+        named, of_database = _declared(ctx, self.compose)
         if of_database is not None and not self.dumped:
             raise StepFailed("no-dump", {"stack": self.compose.entry})
-        every = _volumes(ctx, self.compose)
+        every, lost = _held(ctx, self.compose, named, of_database)
+        if lost:
+            missing = list[Json](_of_entry(self.compose, lost))
+            raise StepFailed("volumes-missing", {"volumes": missing})
         volumes = [name for name in every if name not in (of_database or [])]
         left = [name for name in every if name not in volumes]
         data: dict[str, Json] = {"volumes": list[Json](volumes), **_left_out(left)}

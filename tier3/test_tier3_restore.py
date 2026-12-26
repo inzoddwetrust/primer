@@ -196,6 +196,41 @@ def _in_volume(volume: str, script: str) -> list[str]:
     )  # fmt: skip
 
 
+def _a_volume_gone() -> None:
+    """DM-423, on the box of the move, its first backup made: the containers
+    on the persistent volume removed and the volume with them -- ``backup`` is
+    red before any dump, the volume named, the directories of the backups the
+    same. The volume made again by hand, with no label and a file in it --
+    ``backup`` is green and holds it. Measured into the run's output (par0
+    14.3): the labels docker gives such a volume."""
+    home = Path("/opt/pridem/backups")
+    before = sorted(home.iterdir())
+    held = _stdout(["docker", "ps", "-aq", "--filter", f"volume={FILES_VOLUME}"])
+    assert held, "the entry of the files runs on its volume"
+    _run(["docker", "rm", "-f", *held])
+    _run(["docker", "volume", "rm", FILES_VOLUME])
+    verdict, printed = _verdict_of("backup")
+    assert verdict.result == "red", printed
+    [failed] = [s for s in verdict.steps if s.status == "failed"]
+    assert failed.reason is not None, printed
+    named = f"{FILES_VOLUME.removesuffix('_files')}: {FILES_VOLUME}"
+    assert failed.reason.model_dump() == {
+        "code": "backup_volumes:volumes-missing",
+        "volumes": [named],
+    }, printed
+    assert sorted(home.iterdir()) == before
+
+    _run(["docker", "volume", "create", FILES_VOLUME])
+    _in_volume(FILES_VOLUME, "echo bare > /v/dm423.txt")
+    labels = ["docker", "volume", "inspect", "-f", "{{json .Labels}}", FILES_VOLUME]
+    warnings.warn(f"DM-423 measure: labels {_stdout(labels)}", stacklevel=1)
+    verdict, printed = _verdict_of("backup")
+    assert verdict.result == "green", printed
+    [made] = set(home.iterdir()) - set(before)
+    archived = read_backup(made)
+    assert [(v.volume, v.files) for v in archived.volumes] == [(FILES_VOLUME, 1)]
+
+
 def test_probe_DM_87_a_move_keeps_data_and_files(tmp_path: Path) -> None:
     """DM-87 (C), group q, after the probe of part A (its box restored): the
     move of the blank. Data in its database (``dm87_moved``) and a file with a
@@ -213,7 +248,13 @@ def test_probe_DM_87_a_move_keeps_data_and_files(tmp_path: Path) -> None:
 
     Changed by the FIX of the package 21.12 (the dispatcher's word): that
     ``update`` ends at ``nothing_new`` -- ``migrate`` is skipped, nothing
-    acts."""
+    acts.
+
+    Changed by DM-423, on the dispatcher's word 26.12: between the backup and
+    ``destroy`` the volume of the files is taken off the server
+    (``_a_volume_gone``) -- ``backup`` is red and names it -- then made anew
+    without compose's label, and ``backup`` archives it by its name. The restore
+    is of the first backup, as before."""
     assert (OPT / "current").is_symlink(), "the group's box is installed"
     started = time.monotonic()
     steps: dict[str, float] = {}
@@ -265,6 +306,10 @@ def test_probe_DM_87_a_move_keeps_data_and_files(tmp_path: Path) -> None:
     )
     assert archived and dumps, printed
     directory = Path(str((dumps[0].verify or {})["path"])).parent
+
+    mark = time.monotonic()
+    _a_volume_gone()
+    steps["DM-423: red, then by its name"] = round(time.monotonic() - mark, 1)
 
     mark = time.monotonic()
     verdict, printed = _verdict_of("destroy", "--confirm", "tier3-env")

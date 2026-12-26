@@ -55,6 +55,7 @@ from pridem.steps.data import (
     BackupPrune,
     BackupScope,
     BackupSeal,
+    BackupVolumes,
     DbDump,
     DbMigrate,
     DbReset,
@@ -358,7 +359,11 @@ def _backup(args: Strict, ctx: Context) -> int:
 
     def every(session: Session) -> Planned:
         directory = backups_dir(session.box.root, session.run_id)
-        stacks: list[StackSteps] = [
+        stacks: list[StackSteps] = []
+        if kept:  # before the first dump: every volume to archive is there (DM-423)
+            ahead = [BackupVolumes(kept)]
+            stacks.append(StackSteps(machine.BACKUP + "-volumes", ahead))
+        stacks += [
             StackSteps(c.entry, [DbDump(c, directory=directory, run_id=session.run_id)])
             for c in dumped
             if c not in kept

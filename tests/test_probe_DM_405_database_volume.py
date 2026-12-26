@@ -229,7 +229,11 @@ def test_probe_DM_405_a_backup_leaves_the_database_volume_out(
     the database is not, and the fact names it. The pairs: the database's the
     one volume -- the dump alone, no ``tar`` asked for; a database the plan
     does not dump -- ``no-dump``, before a volume is looked at; ``backup``
-    itself tells the step that the dump is taken."""
+    itself tells the step that the dump is taken.
+
+    Changed by DM-423, on the dispatcher's word 26.12: where the database's is
+    the one volume of the box, ``config`` declares it alone -- a volume declared
+    and not on the box is ``volumes-missing`` now."""
     cs = _box(tmp_path)
     directory = backups_dir(tmp_path / "opt" / "pridem", RUN_ID)
     dumping = [*dump_calls(cs, directory), head_call(cs), git_call(cs)]
@@ -256,7 +260,12 @@ def test_probe_DM_405_a_backup_leaves_the_database_volume_out(
     assert fact == {"stack": STACK, "volumes": held, "database_volumes": [database]}
 
     alone = VolumeDump(cs, directory=directory, dumped=True)
-    with FakeRunner(config, _listed(database)) as runner:
+    single = _config(database)
+    single["volumes"] = {"pgdata": {"name": database}}
+    services = single["services"]
+    assert isinstance(services, dict) and isinstance(services["app"], dict)
+    del services["app"]["volumes"]
+    with FakeRunner(config_call(cs, single), _listed(database)) as runner:
         found = alone.check(_ctx(runner))
         assert found.needed is False
         assert alone.verify(_ctx(runner), found).fact == {
@@ -383,9 +392,14 @@ def test_probe_DM_405_a_live_restore_leaves_the_database_volume(
 def test_probe_DM_405_an_entry_without_a_database_is_as_before(
     tmp_path: Path, app: bool
 ) -> None:
-    """An app that names no ``DATABASE_URL``, and an entry with no app -- its
-    compose is not read at all: every volume is archived, unpacked and put in
-    place, and no fact names a volume left out."""
+    """An app that names no ``DATABASE_URL``, and an entry with no app -- a
+    restore does not read its compose: every volume is archived, unpacked and
+    put in place, and no fact names a volume left out.
+
+    Changed by DM-423, on the dispatcher's word 26.12: ``volume_dump`` reads
+    ``config`` of an entry with no app too -- the volumes it declares are held
+    against docker's; ``volume_restore``, ``volume_replace`` and
+    ``restore_scope`` read none of it, as before."""
     gone = {"app": None, "frontend": None, "migrate": None, "test": None, "seeds": None}
     cs = _box(tmp_path, **({} if app else gone))
     read = [config_call(cs, _config(url=False))] if app else []
@@ -395,7 +409,8 @@ def test_probe_DM_405_an_entry_without_a_database_is_as_before(
     made = tmp_path / "made"
     dumping = [_archive_call(made, volume) for volume in sorted(both)]
     dump = VolumeDump(cs, directory=made)
-    with _Tars(*read, _listed(*both), _tar_here(), *dumping) as runner:
+    declared = config_call(cs, _config(url=False))
+    with _Tars(declared, _listed(*both), _tar_here(), *dumping) as runner:
         found = dump.check(_ctx(runner))
         dump.act(_ctx(runner), found)
         fact = dump.verify(_ctx(runner), found).fact
