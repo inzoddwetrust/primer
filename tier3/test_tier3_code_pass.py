@@ -265,6 +265,7 @@ def test_probe_DM_420_a_live_box_goes_over_to_passes(
         assert verdict.result == "green", printed
 
     copy = _copy_of_blank(tmp_path, mirror, "dm420-back")
+    (copy / "DM-420").write_text("dm420-back\n", encoding="utf-8")
     _push(copy, mirror, "DM-420: the service by file:// again")
     verdict, printed = _verdict_of(
         "update", "--passport", str(_passport(tmp_path, version=404))
