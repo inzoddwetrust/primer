@@ -138,7 +138,7 @@ from pridem.steps.passport import (
     PanelSource,
     passport_steps,
 )
-from pridem.steps.points import PairNetworks
+from pridem.steps.points import PairNetworks, PairNetworksLeft
 from pridem.steps.rollback import ROLLBACK_CHECK, RollbackCheck
 from pridem.steps.services import (
     DataCopy,
@@ -230,6 +230,9 @@ class _Known:
     """The second half of the services' entries -- from ``stop_for_migrate``
     on: made by ``services`` with the first, run after the first half of the
     product's entries (DM-126)."""
+    pairs: list[Pair] = field(default_factory=list)
+    """The pairs that stand, read by ``pair_networks`` (DM-432); the stacks
+    after it are made when the ladder reaches them, and take them from here."""
     composes: list[ComposeStack] = field(default_factory=list)
     """The entries of the services: what ``restore_scope`` reads with the
     product's (DM-405)."""
@@ -679,7 +682,7 @@ def deploy_plan(
                 root=root,
                 fetched=fetched,
                 data=mine,
-                points=points(product),
+                points=known.pairs,
                 routed=routed_into(product, service.name),
             )
             steps: list[Step] = [render] if index == 0 else []
@@ -725,7 +728,7 @@ def deploy_plan(
                     commit=commit,
                     root=root,
                     fetched=fetched,
-                    points=points(product),
+                    points=known.pairs,
                 )
             )
             steps += _seeds(service, entry, release, tag, commit)
@@ -754,9 +757,11 @@ def deploy_plan(
         on = switched_on(passport) if passport is not None else frozenset()
         return frozenset(dependency_routes(product, on).get(dependency, set()))
 
-    def points(product: Product) -> list[Pair]:
-        """The pairs of the box (DM-62): each ``build`` puts its side of them
-        into its override."""
+    def possible(product: Product) -> list[Pair]:
+        """The pairs of the box (DM-62), those that may be among them
+        (DM-432): ``pair_networks`` leaves the ones that stand in
+        ``known.pairs``, and each ``build`` puts its side of them into its
+        override."""
         passport, resolved = _passport(fetched), known.resolved
         if passport is None or resolved is None:
             return []
@@ -770,7 +775,20 @@ def deploy_plan(
         found = target()
         if found is None:
             return None
-        return [StackSteps(machine.POINTS, [PairNetworks(points(found[0]))])]
+        product, release, ref, commit = found
+
+        def settle(stand: Sequence[Pair]) -> None:
+            known.pairs[:] = stand
+
+        step = PairNetworks(
+            possible(product),
+            product=[
+                ComposeStack(product, entry, release, ref, commit, root, staged=True)
+                for entry in product.stacks
+            ],
+            settled=settle,
+        )
+        return [StackSteps(machine.POINTS, [step])]
 
     def target() -> tuple[Product, Path, str, str] | None:
         """The product, its release, ref and commit, once the commit is read
@@ -822,7 +840,7 @@ def deploy_plan(
                 commit=commit,
                 root=root,
                 fetched=fetched,
-                points=points(product),
+                points=known.pairs,
             )
             steps: list[Step] = []
             if index == 0:
@@ -883,7 +901,7 @@ def deploy_plan(
                     commit=commit,
                     root=root,
                     fetched=fetched,
-                    points=points(product),
+                    points=known.pairs,
                 )
             )
             steps += _seeds(product, entry, release, ref, commit)
@@ -899,7 +917,13 @@ def deploy_plan(
         scope = restore_scope([*known.composes, *mine])
         made += [*scope, *known.later, *after]
         made.append(
-            StackSteps(machine.SEAMS, [_seams_verify(product, release, ref, commit)])
+            StackSteps(
+                machine.SEAMS,
+                [
+                    _seams_verify(product, release, ref, commit),
+                    PairNetworksLeft(known.pairs),
+                ],
+            )
         )
         return made
 

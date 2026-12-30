@@ -271,16 +271,23 @@ def seams_under_option(
 
 @dataclass(frozen=True)
 class Pair:
-    """A point and one stack that takes its address (protocol 4.4, DM-62).
+    """A point and one stack that takes its address (protocol 4.4, DM-62), or
+    a service's ``app`` and the product that takes its address (DM-432).
 
     ``provider`` -- the compose project of the point (the service's name, an
     entry of the product); ``consumer`` -- the stack whose ``env`` holds the
     address in ``variable`` (the product as a whole, or a service). The point
     is on a network of the pair alone, not on ``pridem``: a stack that did
-    not declare it does not reach it."""
+    not declare it does not reach it.
+
+    ``endpoint`` is ``None`` for the address of the ``app`` (``source:
+    address`` with none). The ``app`` is on ``pridem``, and so are the
+    product's own ``app`` and the services its routes go to; the pair is for
+    the others that name the address -- a worker -- and stands only when there
+    is one (``steps.points.PairNetworks``)."""
 
     provider: str
-    endpoint: str
+    endpoint: str | None
     service: str
     consumer: str
     variable: str
@@ -292,8 +299,14 @@ class Pair:
         return f"{self.provider}-{self.service}"
 
     @property
+    def point(self) -> str:
+        """``<provider>/<endpoint>``; of an ``app`` -- ``<provider>/``: a
+        point has a name, so no point is ever called that."""
+        return f"{self.provider}/{self.endpoint or ''}"
+
+    @property
     def network(self) -> str:
-        key = f"{self.provider}/{self.endpoint}/{self.consumer}"
+        key = f"{self.point}/{self.consumer}"
         return f"pridem-pt-{hashlib.sha256(key.encode()).hexdigest()[:8]}"
 
 
@@ -308,7 +321,11 @@ def pairs(
     whose provider's variable is an address with ``endpoint``) or of its own
     entry (``address`` with ``stack``); a service takes a point of an entry
     of the product (``ProvideAddress``). A variable of an option off, a
-    service not installed -- no pair, no network."""
+    service not installed -- no pair, no network.
+
+    The address of a service's ``app`` (no ``endpoint``) gives a pair too
+    (DM-432), and that one is a pair that may be: whether a service of the
+    product needs it is in its compose, which ``pair_networks`` reads."""
     here = set(installed(product, edition, on=on))
     out: list[Pair] = []
 
@@ -323,13 +340,15 @@ def pairs(
             out.append(Pair(var.stack, var.endpoint, found.service, product.name, key))
         if isinstance(var, Seam) and var.from_ in here:
             given = services[var.from_].env.get(key)
-            if isinstance(given, Address) and given.endpoint is not None:
-                if off(given.when, on):
-                    continue
-                found = point(services[var.from_], var.from_, given.endpoint)
-                out.append(
-                    Pair(var.from_, given.endpoint, found.service, product.name, key)
-                )
+            if isinstance(given, Address) and not off(given.when, on):
+                if given.endpoint is not None:
+                    found = point(services[var.from_], var.from_, given.endpoint)
+                    service = found.service
+                elif (app := services[var.from_].stacks[var.from_].app) is not None:
+                    service = app.service
+                else:
+                    continue  # no app, no address: ``address-no-app``
+                out.append(Pair(var.from_, given.endpoint, service, product.name, key))
     for name in sorted(here):
         for key, var in services[name].env.items():
             offer = product.provides.get(key)
@@ -344,7 +363,7 @@ def pairs(
 def network_collisions(found: Sequence[Pair]) -> list[str]:
     """Two pairs with one network name (8 hex of a hash): refused before any
     act -- they would share a network (``seams_check:point-network``)."""
-    seen: dict[str, tuple[str, str, str]] = {}
+    seen: dict[str, tuple[str, str | None, str]] = {}
     out: list[str] = []
     for pair in found:
         key = (pair.provider, pair.endpoint, pair.consumer)

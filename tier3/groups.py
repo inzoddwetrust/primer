@@ -120,6 +120,8 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("test_tier3_an_option_off_is_the_literal_and_on_the_value", "c"),
     ("test_tier3_product_derive_reaches_nothing", "c"),
     ("test_tier3_only_the_declared_consumer_reaches_a_point", "c"),
+    # a service with no route and the address of the dependency (DM-432)
+    ("test_probe_DM_432_a_background_service_reaches_its_dependency", "c"),
     ("test_tier3_state_of_the_box_with_its_lock_held", "c"),
     ("test_tier3_services_stopped_for_migrate_come_back", "c"),
     ("test_tier3_a_dump_of_the_blank_restores_what_was_in_it", "c"),

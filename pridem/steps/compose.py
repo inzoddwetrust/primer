@@ -1140,13 +1140,71 @@ def built_services(document: Mapping[str, Json]) -> list[str]:
 _REFERENCE = "${{{}"
 
 
+def on_pridem(compose: ComposeStack) -> set[str]:
+    """The services of the entry the machine puts on ``pridem`` by its own
+    file: its ``app``, and of a product those its routes go to."""
+    app = compose.app_service
+    found = {app} if app is not None else set()
+    if isinstance(compose.stack, Product):
+        found |= set(routed_services(compose.stack, compose.entry))
+    return found
+
+
+def takers(
+    compose: ComposeStack, references: Mapping[str, Json], pair: Pair
+) -> list[str]:
+    """The services of the entry, a consumer of ``pair``, that join its
+    network: each whose ``environment`` names the pair's variable in
+    ``references`` -- the product's ``config --no-interpolate``, where compose
+    leaves the environment as the file has it, a mapping or a list. The
+    address of an ``app`` (no ``endpoint``) is reached on ``pridem`` by who is
+    there already: those do not join (DM-432). One function for the override
+    and for ``pair_networks``: a network made is a network joined."""
+    reference = _REFERENCE.format(pair.variable)
+    there = on_pridem(compose) if pair.endpoint is None else set()
+    found: list[str] = []
+    for name, body in _mapping(references.get("services")).items():
+        environment = _mapping(body).get("environment")
+        values = (
+            list(environment.values())
+            if isinstance(environment, dict)
+            else as_list(environment)
+        )
+        if name not in there and any(
+            isinstance(v, str) and _names(v, reference, pair.variable) for v in values
+        ):
+            found.append(name)
+    return found
+
+
+def own_first(networks: Mapping[str, Json]) -> dict[str, Json]:
+    """``networks`` -- a service's own, of its compose project -- each with
+    ``gw_priority: 1``: docker's resolver asks them before the machine's.
+
+    A name in two networks of a container is answered by the first one asked,
+    and compose gives every service its name as an alias in each network it
+    joins: ``app`` of the product and ``app`` of its dependency meet on a pair
+    and on ``pridem``. The order is ``Endpoint.Less`` of moby
+    (``daemon/libnetwork/sandbox.go``, docker-v29.1.3): the priority, the
+    gateway's network, internal after not internal, a gateway, then the
+    network's name. Every network of a product is internal, as the machine's
+    are, so without a priority the alphabet decided: ``<project>_default``
+    after ``pridem-pt-…`` -- and the product's worker got the ``app`` of the
+    dependency (measured, docker 29.1.3 and compose 2.40.3, DM-432). A
+    service's default network is not internal and is asked first as it is."""
+    return {
+        name: {**_mapping(options), "gw_priority": 1}
+        for name, options in networks.items()
+    }
+
+
 def _pair_networks(
     compose: ComposeStack, references: Mapping[str, Json], points: Sequence[Pair]
 ) -> tuple[dict[str, dict[str, Json]], dict[str, Json]]:
     """This entry's side of the pairs of the box (DM-62), by service and the
     networks to declare. As the provider: the point's service joins each of
-    its pairs' networks under the one alias. As the consumer: each service
-    whose ``environment`` names the pair's variable joins it. Either side
+    its pairs' networks under the one alias. As the consumer: each of its
+    ``takers`` joins it. Either side
     declares the network ``external``: the machine makes every network of the
     box's pairs before any stack (``pair_networks``, DM-23) -- internal,
     labelled -- so a consumer that runs before its provider (a service that
@@ -1167,15 +1225,9 @@ def _pair_networks(
             joins.setdefault(pair.service, {})[key] = {"aliases": [pair.alias]}
             declared[key] = {"name": pair.network, "external": True}
         if pair.consumer == own:
-            reference = _REFERENCE.format(pair.variable)
-            for name, body in _mapping(references.get("services")).items():
-                environment = _mapping(_mapping(body).get("environment"))
-                if any(
-                    isinstance(v, str) and _names(v, reference, pair.variable)
-                    for v in environment.values()
-                ):
-                    joins.setdefault(name, {}).setdefault(key, None)
-                    declared.setdefault(key, {"name": pair.network, "external": True})
+            for name in takers(compose, references, pair):
+                joins.setdefault(name, {}).setdefault(key, None)
+                declared.setdefault(key, {"name": pair.network, "external": True})
     return joins, declared
 
 
@@ -1287,16 +1339,21 @@ def override_text(
     other service has ``pridem.stack``: a label of the release on a service
     of a registry image changed its configuration with every commit, and
     compose recreated it -- the database too. A job keeps them: it runs again
-    on every deploy (``steps/up.py``)."""
+    on every deploy (``steps/up.py``).
+
+    A product's service on ``pridem`` or on the network of a pair -- where
+    other stacks are -- has its own networks asked for a name first
+    (``own_first``, DM-432). ``pridem-egress`` and ``pridem-open`` hold the
+    product's services and the proxy alone: a service on no other network of
+    the machine, a database behind the proxy, has no priority and is not
+    recreated for one."""
     services: dict[str, Json] = {}
     joins, networks_of_pairs = _pair_networks(compose, references, points)
-    app = compose.app_service
-    aliased = {app} if app is not None else set()
+    aliased = on_pridem(compose)
     product = isinstance(compose.stack, Product)
     egress = proxy
     opened: set[str] = set()  # services publishing a port of host.ports (DM-166)
     if isinstance(compose.stack, Product):
-        aliased |= set(routed_services(compose.stack, compose.entry))
         ports = declared_ports(compose.stack)
         opened = {
             name
@@ -1326,6 +1383,8 @@ def override_text(
             networks: dict[str, Json] = dict(_mapping(_mapping(body).get("networks")))
             if not networks:
                 networks["default"] = None
+            if product and (name in aliased or name in joins):  # others are there
+                networks = own_first(networks)
             if name in opened:  # beside its internal networks, never instead
                 networks[OPEN_NETWORK] = None
             if name in aliased:

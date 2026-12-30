@@ -284,6 +284,11 @@ def rendered(
 
 
 def test_without_egress_a_product_is_on_internal_networks_alone() -> None:
+    """No ``egress``: every network internal, no proxy, ``app`` on ``pridem``.
+
+    Changed by DM-432 (the dispatcher's word of 30.12): ``default`` of ``app``
+    is asked for a name before ``pridem`` -- ``gw_priority: 1``; it had no
+    options. ``postgres`` is on its own network alone: no word on it."""
     found = rendered(product([]))
     networks = found["networks"]
     assert isinstance(networks, dict)
@@ -301,9 +306,10 @@ def test_without_egress_a_product_is_on_internal_networks_alone() -> None:
         assert EGRESS_NETWORK not in keys(body.get("networks") or {}), name
     # the pair: app is still on pridem under its alias, nginx reaches it there
     assert at(services, "app", "networks") == {
-        "default": None,
+        "default": {"gw_priority": 1},
         NETWORK: {"aliases": ["blank-app"]},
     }
+    assert "networks" not in keys(at(services, "postgres"))
 
 
 def test_with_egress_every_service_joins_the_proxy_and_gets_its_address() -> None:

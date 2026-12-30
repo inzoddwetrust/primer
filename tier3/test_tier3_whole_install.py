@@ -3459,6 +3459,222 @@ def test_tier3_only_the_declared_consumer_reaches_a_point(
     assert (diff, failed) == ([], []), doctor.model_dump_json()
 
 
+BACKGROUND = """\
+  {name}:
+    build:
+      context: ./backend
+      target: runtime
+    command: ["sleep", "infinity"]
+    environment:
+      ROLE: background
+{more}    healthcheck:
+      test: ["CMD", "true"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    stop_grace_period: 1s
+    restart: unless-stopped
+"""
+"""A service of the copy with no route: the application's image, waiting."""
+
+ASK = (
+    "import sys, urllib.request\n"
+    "try:\n"
+    "    r = urllib.request.urlopen(sys.argv[1] + '/health', timeout=5)\n"
+    "    print('answered', r.status)\n"
+    "except Exception as error:\n"
+    "    print(type(error).__name__ + ': ' + str(error))\n"
+)
+"""Prints ``answered 200`` or what stopped it; ``docker exec`` never fails."""
+
+WATCH = (
+    "import sys, time, urllib.request\n"
+    "while True:\n"
+    "    try:\n"
+    "        urllib.request.urlopen(sys.argv[1] + '/health', timeout=1)\n"
+    "        print(time.time(), flush=True)\n"
+    "    except Exception:\n"
+    "        pass\n"
+    "    time.sleep(0.2)\n"
+)
+"""The time of every answer, from a container on ``pridem``: the widest gap is
+how long the dependency's API did not answer."""
+
+
+def _blank_with_background_services(
+    tmp: Path, mirror: Path, name: str, *, named: bool
+) -> None:
+    """The blank with ``caller`` and ``stranger`` in its own compose file;
+    ``named`` -- ``caller`` is given the address of the dependency."""
+    copy = _copy_of_blank(tmp, mirror, name)
+    more = "      SERVICE_API_URL: ${SERVICE_API_URL:?}\n" if named else ""
+    _replace_once(
+        copy / "docker-compose.yml",
+        "  postgres:\n    image:",
+        BACKGROUND.format(name="caller", more=more)
+        + BACKGROUND.format(name="stranger", more="")
+        + "  postgres:\n    image:",
+    )
+    _push(copy, mirror, f"DM-432: background services, {name}")
+
+
+def _addresses(container: str) -> dict[str, str]:
+    """The networks of ``container`` and its address on each."""
+    [line] = _stdout(
+        ["docker", "inspect", "-f", "{{json .NetworkSettings.Networks}}", container]
+    )
+    return {name: str(net["IPAddress"]) for name, net in json.loads(line).items()}
+
+
+def _asked(service: str, url: str) -> str:
+    """What ``service`` of the product got of ``url``."""
+    container = _container(STACK, service)
+    [line] = _stdout(["docker", "exec", container, "python", "-c", ASK, url])
+    return line
+
+
+def _names_app(container: str) -> list[str]:
+    """Every address ``app`` was from inside ``container``, asked twenty
+    times: where two own the name on one network, docker mixes them."""
+    script = "for i in $(seq 20); do getent hosts app; done"
+    lines = _stdout(["docker", "exec", container, "sh", "-c", script])
+    return sorted({line.split()[0] for line in lines})
+
+
+def _names_app_unordered(networks: list[str]) -> list[str]:
+    """The same from a container of the blank's image on ``networks``, none of
+    them with a priority: the order docker takes by itself."""
+    [image] = _stdout(["docker", "inspect", "-f", "{{.Image}}", _app()])
+    first, *more = networks
+    [made] = _stdout(
+        [
+            "docker", "run", "-d", "--network", first,
+            "--label", "pridem.probe=dm-432", image, "sleep", "infinity",
+        ]
+    )  # fmt: skip
+    try:
+        for network in more:
+            _run(["docker", "network", "connect", network, made])
+        return _names_app(made)
+    finally:
+        _run(["docker", "rm", "-f", made])
+
+
+def _pair_networks_of(provider: str) -> list[str]:
+    """The networks of the pairs for the ``app`` of ``provider``."""
+    return _stdout(
+        [
+            "docker", "network", "ls",
+            "--filter", f"label=pridem.point={provider}/", "--format", "{{.Name}}",
+        ]
+    )  # fmt: skip
+
+
+def test_probe_DM_432_a_background_service_reaches_its_dependency(
+    tmp_path: Path, mirror: Path
+) -> None:
+    """DM-432 (a test box, 27.12) on the box the earlier tests left: a service
+    of the product with no route, given the address of the dependency, gets an
+    answer of its API; its neighbour without the address does not -- by name
+    or by any IP of the dependency.
+
+    First a box as it stood: ``caller`` does not name the address, nothing is
+    made for it, and it is put on ``pridem`` by hand. The next update names
+    it: ``caller`` is on the network of the pair, internal, and on ``pridem``
+    no more; ``app`` of both stacks stays there; ``doctor`` is empty. The last
+    update names it no more: the network is gone.
+
+    ``app`` is a service of both stacks, and from inside ``caller`` it is the
+    product's own. The control: a container on the same two networks with no
+    ``gw_priority`` gets the dependency's -- else the probe proves nothing.
+    ``frontend``, routed and in no pair, meets both on ``pridem``: its own,
+    every time.
+
+    Measured into the run's log (par0 14.3): the addresses ``app`` was, on
+    ``pridem`` without a priority too, and for how long the dependency's API
+    did not answer while its ``app`` was recreated."""
+    assert (OPT / "current").is_symlink(), "the whole install runs first"
+    url = f"http://{SERVICE}-app:8000"
+
+    _blank_with_background_services(tmp_path, mirror, "before", named=False)
+    verdict, printed = _install(_passport(tmp_path, version=61), "update")
+    assert verdict.result == "green", printed
+    assert _pair_networks_of(SERVICE) == []
+    assert _asked("app", url) == "answered 200"
+    assert _asked("caller", url) != "answered 200"
+    _run(["docker", "network", "connect", "pridem", _container(STACK, "caller")])
+    assert _asked("caller", url) == "answered 200"  # as it stands on that box
+
+    _blank_with_background_services(tmp_path, mirror, "named", named=True)
+    [image] = _stdout(["docker", "inspect", "-f", "{{.Image}}", _app()])
+    [watch] = _stdout(
+        [
+            "docker", "run", "-d", "--network", "pridem",
+            "--label", "pridem.probe=dm-432", image, "python", "-c", WATCH, url,
+        ]
+    )  # fmt: skip
+    old = _container(SERVICE, "app")
+    passport = _passport(tmp_path, version=62)
+    try:
+        verdict, printed = _install(passport, "update")
+        answers = [float(line) for line in _stdout(["docker", "logs", watch])]
+    finally:
+        _run(["docker", "rm", "-f", watch])
+    gaps = [after - before for before, after in zip(answers, answers[1:], strict=False)]
+    spent = {
+        f"{s.stack}:{s.name}": s.duration_s
+        for s in verdict.steps
+        if s.name == "up" and s.stack in (SERVICE, STACK)
+    }
+    caller, provider = _container(STACK, "caller"), _container(SERVICE, "app")
+    seen = {
+        "caller": _addresses(caller),
+        "app": _addresses(_app()),
+        "dependency": _addresses(provider),
+    }
+    assert verdict.result == "green", printed
+    [network] = _pair_networks_of(SERVICE)
+    default = f"{STACK}_default"
+    names = {
+        "caller": _names_app(caller),
+        "frontend": _names_app(_container(STACK, "frontend")),
+        "on the pair, no priority": _names_app_unordered([default, network]),
+        "on pridem, no priority": _names_app_unordered([default, "pridem"]),
+    }
+    print(
+        "DM-432 measure:",
+        {
+            "no answer, s": round(max(gaps, default=0.0), 1),
+            "up, s": spent,
+            "app is": names,
+            "networks": seen,
+        },
+    )
+    foreign = [seen["dependency"][network]]
+    assert names["on the pair, no priority"] == foreign, (names, seen)
+    own = [seen["app"][default]]  # the product's own, no other's
+    assert names["caller"] == names["frontend"] == own, (names, seen)
+    assert _env()["SERVICE_API_URL"] == url
+    assert _asked("caller", url) == "answered 200", seen
+    assert _asked("app", url) == "answered 200", seen
+    assert provider != old  # recreated by the update, no command by hand
+    assert set(seen["caller"]) == {default, network}, seen
+    assert network in seen["dependency"] and network not in seen["app"], seen
+    assert "pridem" in seen["dependency"] and "pridem" in seen["app"], seen
+    assert _internal(network) == "true"
+    for target in [url, *(f"http://{ip}:8000" for ip in seen["dependency"].values())]:
+        assert _asked("stranger", target) != "answered 200", (target, seen)
+    diff, failed, doctor = _doctor(passport)
+    assert (diff, failed) == ([], []), doctor.model_dump_json()
+
+    _blank_with_background_services(tmp_path, mirror, "after", named=False)
+    verdict, printed = _install(_passport(tmp_path, version=63), "update")
+    assert verdict.result == "green", printed
+    assert _pair_networks_of(SERVICE) == []
+    assert _asked("caller", url) != "answered 200"
+    assert _asked("app", url) == "answered 200"
+
+
 READER_TAG = "v1.2.0"
 """The tag of the copy of the service with a second reader of its data
 (DM-100): pushed to the service's mirror beside ``v1.0.0``, which stays."""

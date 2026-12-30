@@ -216,7 +216,11 @@ def test_probe_DM_18_every_created_object_has_labels(tmp_path: Path) -> None:
 
     Changed by DM-350 (gate decision R11, the Master's word): the release's
     labels are on the services the machine builds alone -- ``postgres``, of a
-    registry image, has the stack's: a new commit no longer recreates it."""
+    registry image, has the stack's: a new commit no longer recreates it.
+
+    Changed by DM-432 (the dispatcher's word of 30.12): ``app`` is on
+    ``pridem`` beside the ``app`` of a dependency, so its own network is asked
+    for a name first -- ``gw_priority: 1``; it had no options."""
     cs = compose(tmp_path)
     rendered = json.loads(override_text(cs, CONFIG, proxy=False, references=CONFIG))
     release = {"pridem.stack": "blank", "pridem.release": "main", "pridem.commit": SHA}
@@ -237,7 +241,7 @@ def test_probe_DM_18_every_created_object_has_labels(tmp_path: Path) -> None:
     }
     # app keeps its default network and joins pridem under <name>-<service>
     assert rendered["services"]["app"]["networks"] == {
-        "default": None,
+        "default": {"gw_priority": 1},
         NETWORK: {"aliases": ["blank-app"]},
     }
     assert "networks" not in rendered["services"]["frontend"]
@@ -276,13 +280,16 @@ def test_override_names_default_when_config_lists_no_network_of_app(
     tmp_path: Path,
 ) -> None:
     """A service's ``networks`` in an override replaces the implicit
-    ``default``: the override names it even when ``config`` lists none."""
+    ``default``: the override names it even when ``config`` lists none.
+
+    Changed by DM-432 (the dispatcher's word of 30.12): a product's own
+    network has ``gw_priority: 1`` where its service is on ``pridem`` too."""
     cs = compose(tmp_path)
     document = json.loads(json.dumps(CONFIG))
     del document["services"]["app"]["networks"]
     rendered = json.loads(override_text(cs, document, proxy=False, references=document))
     assert rendered["services"]["app"]["networks"] == {
-        "default": None,
+        "default": {"gw_priority": 1},
         NETWORK: {"aliases": ["blank-app"]},
     }
 
