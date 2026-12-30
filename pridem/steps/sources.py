@@ -849,6 +849,18 @@ class CheckLock(_SourceStep):
     installs no such service (rule 20, DM-326)."""
 
     def check(self, ctx: StepContext) -> CheckResult:
+        """Nothing to act. ``doctor``, which runs no ``verify``, takes here the
+        versions a run takes there -- the passport's (rule 20) by ``_tried``,
+        held ones and ``--try`` none: it compares the box with what a plain
+        ``update`` would put on it (DM-430). Memory and ``git ls-remote``
+        alone; a run keeps it to ``verify`` -- twice is the lock tried
+        again."""
+        product, lock = self.resolved.product, self.resolved.lock
+        if ctx.doctor and product is not None and lock is not None:
+            if product.dependencies:
+                self.tried, self.by_passport, self.warnings = set(), set(), []
+                self.resolved.by_commit = {}
+                self._tried(ctx, product, lock)
         return CheckResult(False)  # it reads; it never acts
 
     def _tried(self, ctx: StepContext, product: Product, lock: Lock) -> Lock:

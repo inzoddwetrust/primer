@@ -552,7 +552,17 @@ class RenderEnv(Step):
         self._app_for_derive()
         if self._env.exists():
             _mode_held(ctx, self._env, "env-mode")
-        minted, resolved = self._known(ctx)
+        try:
+            minted, resolved = self._known(ctx)
+        except StepFailed as failed:
+            if ctx.doctor and failed.reason.code == "seam-before-health":
+                # a provider whose ladder would act -- a new version, read or
+                # not -- gave no seam: in ``doctor`` the file would be rendered
+                # after its health, a difference; in a run it is the plan's
+                # order, red. This code alone, and the difference is said
+                # every time: never an empty report over it (DM-430)
+                return needed
+            raise
         if resolved.missing_files:  # never asked: a file goes in the passport
             raise StepFailed("asked-file-missing", {"key": resolved.missing_files[0]})
         if resolved.missing:

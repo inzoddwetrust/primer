@@ -578,7 +578,7 @@ def _minted_length(value: int) -> int:
 class Minted(_Var):
     """``length`` -- the exact length of the value, of the machine's alphabet
     ``[A-Za-z0-9_-]``, no shorter than 32 (DM-22: a consumer that takes no
-    longer one); absent -- ``token_urlsafe(32)``, 43 characters."""
+    longer one); absent -- 43 characters. Never ``-`` first (DM-429)."""
 
     source: Literal["minted"]
     length: Annotated[int, AfterValidator(_minted_length)] | None = None

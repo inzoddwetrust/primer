@@ -514,8 +514,6 @@ def deploy_plan(
             return None
         product, release, _, _ = found
         here = installed(product, passport.edition, on=switched_on(passport))
-        if any(name not in resolved.services for name in here):
-            return None
         fetch = known.fetch_root
         if fetch is None or fetch.target is None:
             return None
@@ -571,9 +569,12 @@ def deploy_plan(
     def fit() -> Sequence[StackSteps] | None:
         """``product_fit`` (DM-325): the passport against what the commit
         declares, before anything is built or stopped; ``asked`` and
-        ``params`` only when nobody is there to ask."""
+        ``params`` only when nobody is there to ask. Built once the commit is
+        read whole (``target``): ``doctor`` on a box whose branch, or a service,
+        went on has the stack unresolved -- a difference, never a red step
+        (DM-430)."""
         resolved, fetch = known.resolved, known.fetch_root
-        if resolved is None or fetch is None:
+        if resolved is None or fetch is None or target() is None:
             return None
 
         def ref() -> str:
@@ -772,8 +773,12 @@ def deploy_plan(
         return [StackSteps(machine.POINTS, [PairNetworks(points(found[0]))])]
 
     def target() -> tuple[Product, Path, str, str] | None:
-        """The product, its release, ref and commit, once ``fetch_root`` read
-        them."""
+        """The product, its release, ref and commit, once the commit is read
+        whole: ``fetch_root`` read the product and ``fetch_services`` every
+        service the box installs. A service not read -- ``doctor`` runs no
+        fetch, and the version a run takes is not on the box -- leaves every
+        ladder built over it unresolved, never built over half the services
+        (DM-430)."""
         resolved, fetch = known.resolved, known.fetch_root
         if resolved is None or fetch is None or fetch.target is None:
             return None
@@ -781,6 +786,11 @@ def deploy_plan(
         release = resolved.releases.get(fetch.stack)
         if product is None or release is None:
             return None
+        passport = _passport(fetched)
+        if passport is not None:
+            here = installed(product, passport.edition, on=switched_on(passport))
+            if any(name not in resolved.services for name in here):
+                return None
         known.product = product
         return product, release, fetch.target.ref, fetch.target.commit
 

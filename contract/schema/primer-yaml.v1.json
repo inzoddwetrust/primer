@@ -374,7 +374,7 @@
     },
     "Minted": {
       "additionalProperties": false,
-      "description": "``length`` -- the exact length of the value, of the machine's alphabet\n``[A-Za-z0-9_-]``, no shorter than 32 (DM-22: a consumer that takes no\nlonger one); absent -- ``token_urlsafe(32)``, 43 characters.",
+      "description": "``length`` -- the exact length of the value, of the machine's alphabet\n``[A-Za-z0-9_-]``, no shorter than 32 (DM-22: a consumer that takes no\nlonger one); absent -- 43 characters. Never ``-`` first (DM-429).",
       "properties": {
         "length": {
           "title": "Length",

@@ -131,7 +131,7 @@ def test_doctor_of_a_product_with_a_seam_from_a_healthy_service_is_empty(
     finds nothing to do -- the product's ``render_env`` takes the seams. The
     pair: the service's environment is not whole -- a ``derived`` value still
     to be computed: ``derive_env`` names it, nothing reaches the memory, and
-    the product's ``render_env`` is the honest ``seam-before-health``.
+    the product's ``render_env`` names the file it would render after.
 
     Changed by DM-126 (owner's decision of 19.11): a seam is ready with the
     provider's environment, not its health. A service that is ``degraded``
@@ -139,7 +139,14 @@ def test_doctor_of_a_product_with_a_seam_from_a_healthy_service_is_empty(
     it -- so the pair is the environment that is not ready.
 
     Changed by DM-182: the compose check reads the executable form -- its calls are
-    in the scenario."""
+    in the scenario.
+
+    Changed by DM-430 (the dispatcher's word of 30.12): the pair's product
+    ``render_env`` was red ``seam-before-health``; a provider whose ladder
+    would act gives no seam in ``doctor``, and the file to render after it is
+    a difference, ``render_env:render`` -- no step is red. A run keeps it red
+    (``test_probe_DM_14_seam_before_provider_health_refuses_plan``,
+    ``test_probe_DM_126_first_install``)."""
     app = LiveApp()
     try:
         made, _ = planned(
@@ -184,9 +191,9 @@ def test_doctor_of_a_product_with_a_seam_from_a_healthy_service_is_empty(
         doctor, _ = _plan(tmp_path, app.port, "doctor", calls, again=True)
     finally:
         app.close()
-    diff = [(d.stack, d.name) for d in doctor.doctor_diff]
-    assert diff == [("comms", "derive_env")], doctor.doctor_diff
-    [failed] = [r for r in doctor.steps if r.status == "failed"]
-    assert (failed.stack, failed.name) == ("aivis", "render_env"), doctor.steps
-    assert failed.reason is not None
-    assert failed.reason.code == "render_env:seam-before-health", failed.reason
+    codes = [(d.stack, d.name, d.reason.code) for d in doctor.doctor_diff]
+    assert codes == [
+        ("comms", "derive_env", "derive_env:derive"),
+        ("aivis", "render_env", "render_env:render"),
+    ], doctor.doctor_diff
+    assert not [r for r in doctor.steps if r.status == "failed"], doctor.steps

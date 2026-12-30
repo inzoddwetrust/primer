@@ -3917,7 +3917,12 @@ def test_tier3_a_job_runs_before_its_dependent_on_every_deploy(
     ``--no-deps --wait`` and ``run --rm``.
 
     Changed by the FIX of the package 21.12 (the dispatcher's word): the update
-    with nothing changed ends at ``nothing_new`` -- no ``up``, no job."""
+    with nothing changed ends at ``nothing_new`` -- no ``up``, no job.
+
+    Changed by DM-430 (the dispatcher's answer to the gate, 30.12): before the
+    deploy of the new commit, ``doctor`` -- a box whose branch went on: no step
+    red, ``fetch_root:fetch`` names the new version, ``product_fit``'s stack is
+    ``ladder:unresolved``. Red before DM-430: ``product-fit-unread``."""
     assert (OPT / "current").is_symlink(), "the whole install runs first"
     _blank_with_a_job(tmp_path, mirror, "job", JOB_RUN)
     first = _passport(tmp_path, version=40)
@@ -3936,6 +3941,13 @@ def test_tier3_a_job_runs_before_its_dependent_on_every_deploy(
     # the passport's number alone changes nothing in the entry
     _blank_with_a_job(tmp_path, mirror, "job-again", JOB_RUN)
     second = _passport(tmp_path, version=41)
+    # DM-430: ``doctor`` on the box whose branch went on -- the new version a
+    # difference, no step red; ``product_fit`` waits for the commit read whole
+    diff, failed, doctor = _doctor(second)
+    assert failed == [], doctor.model_dump_json()
+    assert isinstance(diff, list) and "fetch_root:fetch" in diff, diff
+    fit = [i.code for i in doctor.report.doctor_diff or [] if i.stack == "pridem-fit"]
+    assert fit == ["ladder:unresolved"], diff
     verdict, printed = _install(second, "update")
     assert verdict.result == "green", printed
     assert _up_fact(verdict).get("jobs") == ["init"], verdict.steps

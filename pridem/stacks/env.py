@@ -5,12 +5,12 @@ no command into values and keeps the three files of a stack's environment
 under ``/opt/<name>/env/`` (0700), ``<name>`` being the ``name`` of its
 ``primer.yaml``:
 
-- ``minted.yaml`` (0600): the ``minted`` secrets, minted once by
-  ``secrets.token_urlsafe(32)`` -- 43 characters of ``[A-Za-z0-9_-]``, safe in
-  a URL, an env file and a command -- or, for a key with ``length``, exactly
-  that many characters of the same alphabet (DM-22). A key is never minted
-  again; a key the schema no longer has stays (the stack's data; ``destroy``
-  removes it).
+- ``minted.yaml`` (0600): the ``minted`` secrets, minted once by ``mint`` --
+  43 characters of ``[A-Za-z0-9_-]``, or, for a key with ``length``, exactly
+  that many (DM-22); never ``-`` first, so safe in a URL, an env file and a
+  command, as an argument too (DM-429). A key is never minted again, one that
+  starts with ``-`` minted before DM-429 included; a key the schema no longer
+  has stays (the stack's data; ``destroy`` removes it).
 - ``.env`` (0600): every variable as ``KEY='value'`` -- a single-quoted value
   is taken as it is by compose's ``--env-file``, with no interpolation. A value
   with ``'`` or a line break cannot be written so: refused, by its key only.
@@ -79,12 +79,18 @@ ENV_DIR = "env"
 MINTED_FILE = "minted.yaml"
 ENV_FILE = ".env"
 STAGED_FILE = "next.env"
-MINT_BYTES = 32
-"""``token_urlsafe(32)``: 43 characters of ``[A-Za-z0-9_-]`` (measured)."""
+MINT_LENGTH = 43
+"""The length of a minted value with no ``length``: that of the
+``token_urlsafe(32)`` the machine minted before DM-429."""
 
 MINTED_FORM = re.compile(r"[A-Za-z0-9_-]{32,}")
+"""A minted value on the box: ``-`` first included -- one minted before
+DM-429 is read as it is and never minted again."""
 MINT_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"
-"""The alphabet of ``token_urlsafe``, of a minted value of a given length too."""
+"""The alphabet of a minted value, ``token_urlsafe``'s."""
+MINT_FIRST = MINT_ALPHABET.replace("-", "")
+"""The alphabet of its first character: a value that starts with ``-`` is
+read as an option by a command it is an argument of (DM-429: ``-S``)."""
 _LINE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)='([^'\n\r]*)'")
 _UNSAFE = ("'", "\n", "\r")
 _PLACEHOLDER = re.compile(r"<.*>")
@@ -116,11 +122,12 @@ def env_file(root: Path, name: str, *, staged: bool) -> Path:
 
 
 def mint(length: int | None = None) -> str:
-    """A new secret: ``token_urlsafe(32)``, or ``length`` characters of
-    ``MINT_ALPHABET`` -- each drawn by ``secrets``, 6 bits apiece."""
-    if length is None:
-        return token.token_urlsafe(MINT_BYTES)
-    return "".join(token.choice(MINT_ALPHABET) for _ in range(length))
+    """A new secret of ``length`` characters, ``MINT_LENGTH`` with none, each
+    drawn by ``secrets``: the first of ``MINT_FIRST``, never ``-`` (DM-429),
+    the rest of ``MINT_ALPHABET``, 6 bits apiece -- 43 make about 258 bits."""
+    size = MINT_LENGTH if length is None else length
+    first = token.choice(MINT_FIRST)
+    return first + "".join(token.choice(MINT_ALPHABET) for _ in range(size - 1))
 
 
 def mode_of(path: Path) -> str:
