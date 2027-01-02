@@ -3688,6 +3688,9 @@ OUTSIDE, OUTSIDE_6 = "198.51.100.9", "2001:db8:5::9"
 BOX_SIDE, BOX_SIDE_6 = "198.51.100.1", "2001:db8:5::1"
 PERSON, PERSON_6 = "203.0.113.7", "2001:db8::7"
 EDGE_HOME = Path("/opt/pridem/edge")
+OTHER_MACHINE = "0.0.1"
+"""Not the version of this run's machine: tier 3 installs it as ``0.0.0``
+(DM-250, ``tier3.yml``)."""
 
 SEEN_ROUTE = """
     @app.get("/v1/seen")
@@ -3805,7 +3808,8 @@ def test_probe_DM_435_the_product_gets_the_person_s_address(
 
     Changed by the FIX of 02.01: the probe came by the runner's address from a
     network namespace, and nginx of the runner is on ``SITE`` alone -- no
-    connection at all."""
+    connection at all. And by the second one: the state was given ``0.0.0`` for
+    an older machine, the very version of this one -- nothing was new."""
     assert (OPT / "current").is_symlink(), "the whole install runs first"
     built = "\n".join(_run(["docker", "run", "--rm", "--", NGINX_IMAGE, "nginx", "-V"]))
     assert "--with-http_realip_module" in built, (
@@ -3828,7 +3832,8 @@ def test_probe_DM_435_the_product_gets_the_person_s_address(
     config.write_text("".join(x for x in lines if "real_ip" not in x), encoding="utf-8")
     listed.unlink()
     state = json.loads(Path("/opt/pridem/state.json").read_text())
-    state["composition"]["pridem"] = "0.0.0"
+    assert state["composition"]["pridem"] != OTHER_MACHINE, state
+    state["composition"]["pridem"] = OTHER_MACHINE
     Path("/opt/pridem/state.json").write_text(json.dumps(state), encoding="utf-8")
     nginx = _container("pridem-edge", "nginx")
     _run(["docker", "exec", nginx, "nginx", "-s", "reload"])
