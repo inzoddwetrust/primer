@@ -153,6 +153,8 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("test_tier3_a_skin_built_into_a_frontend_built_from_the_root", "d"),
     ("test_probe_DM_144_a_planted_defect_reddens_the_agent_s_checks", "d"),
     ("test_probe_DM_144_the_panel_away_in_the_middle_of_a_run", "d"),
+    # the storage of the backups away, an update from the queue (DM-440)
+    ("test_probe_DM_440_update_goes_with_the_storage_away", "d"),
     ("test_probe_DM_291_a_package_out_of_step_warns_and_the_run_is_green", "d"),
     # meet's pack 3: the clock of the runner said as it is; the provider's half;
     # the client's half, under its option, through the proxy

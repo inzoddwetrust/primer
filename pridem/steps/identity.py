@@ -191,6 +191,74 @@ class Requests(Protocol):
         ...
 
 
+class _FileFailed(Exception):
+    """The file of a stream failed, not the connection: ``error`` is its."""
+
+    def __init__(self, error: OSError) -> None:
+        super().__init__(error.errno)
+        self.error = error
+
+
+class _Blocks:
+    """The file at ``path`` as ``http.client`` reads a body: a block at a
+    time; an error of the file is ``_FileFailed`` -- beside the connection's
+    ``OSError`` it would be taken for it (DM-440)."""
+
+    def __init__(self, path: Path) -> None:
+        try:
+            self._file = path.open("rb")
+        except OSError as error:
+            raise _FileFailed(error) from None
+        self.size = os.fstat(self._file.fileno()).st_size
+
+    def __enter__(self) -> "_Blocks":
+        return self
+
+    def __exit__(self, *failed: object) -> None:
+        self._file.close()
+
+    def read(self, size: int = -1) -> bytes:
+        try:
+            return self._file.read(size)
+        except OSError as error:
+            raise _FileFailed(error) from None
+
+
+EARLY_ANSWER_S = 5.0
+"""How long an answer is waited for on a connection that broke under the
+sending: it is there already or it never comes -- not the time of the request,
+which for a file is minutes (DM-440)."""
+
+
+def _asked(
+    connection: http.client.HTTPConnection,
+    method: str,
+    path: str,
+    body: "bytes | _Blocks",
+    headers: Mapping[str, str],
+) -> http.client.HTTPResponse:
+    """The request sent, its answer's head read. A Panel that answers before
+    it has read the body -- a ``503`` to a file its storage does not take, a
+    ``413`` -- closes the connection under the sending: what it said is there
+    to read all the same (DM-440, measured). Nothing to read in
+    ``EARLY_ANSWER_S`` -- the failure of the sending."""
+    try:
+        connection.request(method, path, body=body, headers=dict(headers))
+    except (ConnectionError, ssl.SSLEOFError):
+        if connection.sock is None:  # never connected
+            raise
+        shaken = isinstance(connection.sock, ssl.SSLSocket)
+        try:
+            connection.sock.settimeout(EARLY_ANSWER_S)
+            return connection.getresponse()
+        except (OSError, http.client.HTTPException):
+            pass  # it said nothing: the failure of the sending, below
+        if shaken:  # the handshake was done: closed on us, no fault of TLS
+            raise ConnectionResetError from None
+        raise
+    return connection.getresponse()
+
+
 class HttpTransport:
     """``http.client`` of the standard library: TLS with the system's trust
     for ``https``, plain for the loopback's ``http``."""
@@ -225,8 +293,7 @@ class HttpTransport:
             else http.client.HTTPConnection(host, parts.port, timeout=timeout)
         )
         try:
-            connection.request(method, parts.path, body=body, headers=dict(headers))
-            response = connection.getresponse()
+            response = _asked(connection, method, parts.path, body, headers)
             return Answer(response.status, response.read(self.limit + 1))
         except socket.gaierror:
             raise PanelUnreachable("dns") from None
@@ -312,12 +379,15 @@ class HttpTransport:
             if parts.scheme == "https"
             else http.client.HTTPConnection(host, parts.port, timeout=timeout)
         )
-        sent = {**headers, "Content-Length": str(path.stat().st_size)}
         try:
-            with path.open("rb") as body:
-                connection.request("PUT", parts.path, body=body, headers=sent)
-            response = connection.getresponse()
-            return Answer(response.status, response.read(self.limit + 1))
+            # what fails of the file itself is its own ``OSError``, never "no
+            # answer" of the Panel (DM-440)
+            with _Blocks(path) as body:
+                sent = {**headers, "Content-Length": str(body.size)}
+                response = _asked(connection, "PUT", parts.path, body, sent)
+                return Answer(response.status, response.read(self.limit + 1))
+        except _FileFailed as failed:
+            raise failed.error from None
         except socket.gaierror:
             raise PanelUnreachable("dns") from None
         except ssl.SSLError:

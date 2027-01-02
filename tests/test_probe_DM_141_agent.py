@@ -128,7 +128,12 @@ def test_probe_DM_141_the_console_works_and_no_verdict_is_lost_while_the_panel_i
     verdict lands in ``history/``; the agent pauses longer each time. The
     Panel back: the verdict of the console's run reaches it -- its lines by
     ``seq`` with no gap, its signature holding. A new agent on the box sends
-    none of it again: the cursor is on the box."""
+    none of it again: the cursor is on the box.
+
+    Changed by DM-440, on the dispatcher's word 02.01: what of ``history/``
+    does not go no longer keeps the request for a command from going, so a turn
+    of a Panel away meets it twice -- two answers of ``outages`` a turn, not
+    one. What is asserted is as it was."""
     agent, panel, machine, said = _agent(tmp_path, monkeypatch)
     paused: list[float] = []
 
@@ -137,7 +142,7 @@ def test_probe_DM_141_the_console_works_and_no_verdict_is_lost_while_the_panel_i
         return True
 
     agent.pause = pause
-    panel.outages = ["refused", "refused", Answer(503, b"")]
+    panel.outages = [*["refused"] * 4, *[Answer(503, b"")] * 2]
     console = PridemInProcess(tmp_path)
     console.run(
         ["pridem", "--json", "status"], expect=(0,), timeout=60,

@@ -5,7 +5,7 @@ One process per box: it holds ``agent/agent.lock`` of the box's agent
 directory by ``flock`` for its whole life; a second agent is refused, the
 holder named. It never takes the box's lock: the verbs it runs take it.
 
-Three loops, three threads:
+Four loops, four threads:
 
 - **The heartbeat** -- every ``heartbeat_s`` of the registration a light one
   (``light_beat``: the moment, the machine's version, the processes that hold
@@ -15,7 +15,8 @@ Three loops, three threads:
 - **The queue** -- while the box's lock is held (a run of the console or a
   timer) the agent does not ask for a command: it looks again in
   ``BUSY_PAUSE_S``. Free: first what of ``history/`` the Panel does not hold
-  (``sync``, below), then the long-poll ``commands/next``; a 204 faster than
+  (``sync``, below), then -- whatever came of it -- the long-poll
+  ``commands/next``; a 204 faster than
   ``QUIET_POLL_S`` is followed by a pause to it. A command is
   checked (``pridem.agent.command``) and refused by its code before any run,
   or run as the console would run it: ``pridem --json --command <id> <verb>
@@ -42,6 +43,13 @@ Three loops, three threads:
   run of the agent has no
   limit of the agent's own: ``policies.limits.run`` of the passport's copy,
   none without it (a run that hangs is stopped by ``stop-run``).
+- **The backups** (DM-440) -- every backup of ``backup`` the Panel has not been
+  given goes, the oldest first (``pridem/agent/backups.py``), beside whatever
+  the other loops do, a run included: a backup is files that are ready. A file
+  takes minutes, its storage may be silent for days (a test server, 02.01: the
+  queue's loop sent them, and no command of the server was taken): no other
+  loop knows of it. What does not go is a line of the log -- which backup, at
+  what, why -- said again only when the reason is another.
 
 The run's journal is the one whose header names the command, written since
 the run began. Every ``STREAM_TICK_S`` the agent reads it whole and sends the
@@ -84,13 +92,17 @@ CEILING: ``_take_left``.
 long-poll -- so when the agent starts and when the Panel is back -- every
 pending run goes, oldest first: its lines while its journal lives, then its
 envelope; envelopes in batches of ``HISTORY_BATCH`` by ``history``, a
-batch the Panel cannot read (422) one by one. A run of the console, of a
+batch the Panel does not take one by one. A run is held when the Panel has
+both. None of it keeps the queue (DM-440): for ``PORTION_S`` of a turn, a run
+that fails goes behind the others, and the command is asked for after
+(``Agent.sync``). A run of the console, of a
 timer, of a command whose verdict did not go, of a command whose run died
 with the agent (its verdict written by ``recover`` of the next run under the
 lock) -- all go the same way. The cursor's hour before ``through`` and its
 KNOWN CEILING (a clock set back by more than it): ``pridem.agent.history``.
 
-The Panel away: the queue's turn and the heartbeat are repeated after a
+The Panel away: the queue's turn, the heartbeat and the round of the backups
+-- each by its own -- are repeated after a
 pause of 1, 2, 4 ... up to 300 s, with no end (``Backoff``); so are the codes
 of the transport (``signature-bad``, ``box-unknown``, ``protocol-too-old``,
 ``protocol-too-new``, ``clock-skew``) -- the Panel mends them on its side. A
@@ -102,6 +114,7 @@ The log of the agent says codes, verbs, command ids and run ids -- never a
 body, never a value.
 """
 
+import errno
 import io
 import json
 import os
@@ -109,7 +122,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from typing import TextIO
@@ -117,7 +130,7 @@ from typing import TextIO
 from pydantic import TypeAdapter, ValidationError
 
 from pridem import __version__
-from pridem.agent.backups import Giver, give, waiting
+from pridem.agent.backups import Giver, give, record_given, waiting
 from pridem.agent.client import (
     END_S,
     BaseMismatch,
@@ -209,6 +222,25 @@ TRANSPORT: frozenset[RefusalCode] = frozenset(
     }
 )
 """Refusals of any request by who sends it: repeated, never given up."""
+TERM_S = 600.0
+"""The term of a command on the Panel (``queue.EXPIRE_AFTER``): the limit of
+what is said of one whose own cannot be read (``_refuse_unread``)."""
+PORTION_S = 30.0
+"""How long a turn sends ``history/`` before it asks for a command (DM-440):
+the rest goes on the next turns, from where it stopped."""
+FAILED_IN_A_ROW = 5
+"""So many runs failed one after another -- it is the Panel, not a run: the
+turn asks for its command, the rest waits for the next one."""
+CURSOR = "cursor"
+"""The cursor among the things ``_tell`` speaks of: no run has this id."""
+MORE = "more"
+"""Of a run's lines: the portion is over, the rest goes on the next turn."""
+OFFER, DONE = "the offer", "done"
+"""What of a backup's giving failed, in the agent's log; a file by its name."""
+PUT_OFF = frozenset({413, 422})
+"""Answers to a backup that say the backup itself cannot be taken -- a file
+that is not what its manifest says: tried again when the agent starts and once
+a day (``RETRY_UNREAD_S``), not its gigabytes every five minutes."""
 STAMP = "%Y-%m-%dT%H:%M:%SZ"
 
 _LINE: TypeAdapter[JournalLine] = TypeAdapter(JournalLine)
@@ -321,6 +353,31 @@ class Agent:
     """A command the stop's loop took while the box was busy and that is not
     ``stop-run``: the queue's loop runs it next."""
     _lock: threading.Lock = field(default_factory=threading.Lock)
+    _told: dict[str, str] = field(default_factory=dict)
+    """The last line said of a run whose history did not go."""
+    _at: dict[str, int] = field(default_factory=dict)
+    """The last line of a run's journal the Panel said it holds: a portion
+    goes on from it, never from the first line (DM-440)."""
+    _verdict_held: set[str] = field(default_factory=set)
+    """Runs whose verdict the Panel holds and whose lines it does not yet:
+    pending still (``held`` is both), the verdict not sent again. In memory
+    alone -- a new agent sends such a run whole, the Panel keeps the first."""
+    _failed: dict[str, int] = field(default_factory=dict)
+    """Runs that failed, by the number of the try: they go after the runs that
+    did not, one by one, the longest waiting first."""
+    _tries: int = 0
+    _unread_due: set[str] = field(default_factory=set)
+    """Runs given up as ``unread`` whose daily try is due and not made."""
+    _of_command: dict[str, bool] = field(default_factory=dict)
+    """Whether a pending run is a command's, by its verdict, read once."""
+    _given_told: dict[str, str] = field(default_factory=dict)
+    """The last line said of a backup, by the loop of the backups alone."""
+    _put_off: dict[str, float] = field(default_factory=dict)
+    """Backups the Panel cannot take as they are (``PUT_OFF``), by the moment
+    of their next try."""
+    _given_lock: threading.Lock = field(default_factory=threading.Lock)
+    _ended: bool = False
+    """The agent is over: the list of the backups given is the next one's."""
 
     # --- the heartbeat ----------------------------------------------------------
 
@@ -355,7 +412,9 @@ class Agent:
     def turn(self) -> None:
         """One turn of the queue: a command the stop's loop handed over
         first; nothing while the box's lock is held, else one long-poll and
-        the command it gives. A failed request raises to ``serve``."""
+        the command it gives. What of ``history/`` does not go never keeps
+        the request from going (DM-440); only the request's own failure raises
+        to ``serve``."""
         handed = self._take_handed()
         if handed is not None:
             self._taken(handed)
@@ -363,9 +422,26 @@ class Agent:
         if holders(self.root / LOCK):
             self.pause(BUSY_PAUSE_S)
             return
-        self.sync()
-        self.give_backups()
+        self._synced()
         self._poll(self._taken)
+
+    def _synced(self) -> None:
+        """``sync``, its failure said -- once -- and never raised."""
+        try:
+            self.sync()
+        except (PanelUnreachable, PanelDown, Refused, Unread) as failed:
+            self._tell("", f"history: {_waits(failed)}")
+        except (OSError, ValueError) as error:
+            self._tell("", f"history: {_broken(error)}")
+        else:
+            self._told.pop("", None)
+
+    def _tell(self, run_id: str, text: str) -> None:
+        """A line of the log about ``run_id``, said when it is another than
+        the last about it."""
+        if self._told.get(run_id) != text:
+            self._told[run_id] = text
+            self.say(text)
 
     def _taken(self, command: Command) -> None:
         """A command of the queue's loop: run -- or, the agent ending, left to
@@ -430,6 +506,7 @@ class Agent:
         self._deliver(
             partial(self.client.refuse, command.id, "refused-before-run", refused),
             "refusal",
+            _term(command),
         )
         return True
 
@@ -481,14 +558,18 @@ class Agent:
         if isinstance(reached, Stopped):
             self.say(f"command {command.id}: run {reached.stopped} is stopping")
             self._deliver(
-                partial(self.client.stopped, command.id, reached.stopped), "stopped"
+                partial(self.client.stopped, command.id, reached.stopped),
+                "stopped",
+                _term(command),
             )
             return
         if isinstance(reached, KeyAsked):
             run_id = reached.key_asked
             self.say(f"command {command.id}: run {run_id} looks at its key")
             self._deliver(
-                partial(self.client.key_asked, command.id, run_id), "key-asked"
+                partial(self.client.key_asked, command.id, run_id),
+                "key-asked",
+                _term(command),
             )
             return
         refused = _refusal(printed)
@@ -496,6 +577,7 @@ class Agent:
         self._deliver(
             partial(self.client.refuse, command.id, "refused-before-run", refused),
             "refusal",
+            _term(command),
         )
 
     def handle(self, command: Command) -> None:
@@ -504,7 +586,11 @@ class Agent:
         if isinstance(found, str):
             code = found
             self.say(f"command {command.id} refused: {code}")
-            self._deliver(lambda: self.client.refuse(command.id, code), "refusal")
+            self._deliver(
+                partial(self.client.refuse, command.id, code),
+                "refusal",
+                _term(command),
+            )
             return
         verb, argv = found
         if verb.name in TO_A_RUN:
@@ -517,10 +603,12 @@ class Agent:
             ran = self._run(command, line)
             if ran != "busy":
                 return
-            if self.now() > datetime.fromisoformat(command.expires_at):
+            if self.now() > _term(command):
                 self.say(f"command {command.id}: the box stayed busy: expired")
                 self._deliver(
-                    partial(self.client.refuse, command.id, "expired"), "refusal"
+                    partial(self.client.refuse, command.id, "expired"),
+                    "refusal",
+                    _term(command),
                 )
                 return
             if not self.pause(BUSY_PAUSE_S):  # the agent ends: not begun
@@ -585,6 +673,7 @@ class Agent:
             self._deliver(
                 partial(self.client.refuse, command.id, "refused-before-run", refused),
                 "refusal",
+                _term(command),
             )
             return "refused"
         self.finish(path, last)
@@ -608,41 +697,291 @@ class Agent:
             lines = journal_lines(path)
             if lines and held < lines[-1].seq:
                 raise NotHeld(held)
-            self._send_verdicts([run_id])
+            sealed = self._sealed(run_id)
+            if sealed is not None:
+                self._verdict(sealed, whole=True)
         except (PanelUnreachable, PanelDown, Refused, Unread, NotHeld) as failed:
-            self.say(f"run {run_id}: waits for the Panel ({_said(failed)})")
+            self.say(f"run {run_id}: {_waits(failed)}")
+        except (OSError, ValueError) as error:
+            self.say(f"run {run_id}: {_broken(error)}")
 
     # --- history/ ------------------------------------------------------------------
 
     def sync(self) -> None:
-        """Every pending run of ``history/`` to the Panel, oldest first: its
-        lines while its journal lives, then its envelope, in batches. A
-        failed request raises to the queue's loop: what did not go stays
-        pending."""
+        """What of ``history/`` the Panel does not hold, for ``PORTION_S`` at
+        most: the verdict it waits for first, on every turn (``_awaited``; when
+        it fails a batch of the others goes all the same), then the runs that
+        never failed, oldest first, in batches, then those that did, one by
+        one. A run is held when its verdict and its lines both are.
+
+        One run's failure is its own (DM-440): said, the run left pending, the
+        next one goes. No answer at all, or a refusal of the transport, ends
+        the turn's sending and raises; so do ``FAILED_IN_A_ROW`` failures end
+        it, with no raise.
+
+        KNOWN CEILING -- (1) a run of a command whose verdict never goes -- the
+        Panel answers it ``5xx`` for ever, the file of ``history/`` cannot be
+        read or is refused as damaged: the agent asks for the next command, and
+        the Panel gives none, the one before still ``taken`` there
+        (``primer-panel``, ``queue.take_next``; ``expire_taken`` lets go of a
+        run that died, and this one has its verdict on the disk). ``stop-run``
+        and ``key-look`` are given all the same. (2) Status: acknowledged by
+        design. (3) Task: none yet -- the rule is the Panel's, found by DM-440.
+        (4) Trigger: a command ``taken`` on the Panel past its term, and the
+        agent's line ``run <id>: waits for the Panel`` or ``no envelope`` of
+        its run. (5) Fix then: the Panel expires a ``taken`` command whose run
+        is no longer open on the box after a term, whatever its verdict. (6)
+        Rejected: a verdict made up by the agent -- it signs what the run
+        wrote, nothing else; the run dropped by the agent -- the Panel would
+        not know of it."""
         cursor = self.cursor()
         now = self.monotonic()
-        retry = self._retried is None or now - self._retried >= RETRY_UNREAD_S
-        runs = pending(self.root, cursor, retry)
-        if retry:
+        if self._retried is None or now - self._retried >= RETRY_UNREAD_S:
             self._retried = now
-        for start in range(0, len(runs), HISTORY_BATCH):
-            self._send_verdicts(runs[start : start + HISTORY_BATCH], lines=True)
+            self._unread_due = set(pending(self.root, cursor, True))
+        self._unread_due -= set(cursor.held)
+        runs = [
+            run_id
+            for run_id in pending(self.root, cursor, True)
+            if run_id not in cursor.refused or run_id in self._unread_due
+        ]
+        self._forget(runs)
+        until = now + PORTION_S
+        awaited = self._awaited(runs)
+        if awaited is not None:
+            again = awaited in self._failed
+            try:
+                failed = self._send_runs([awaited], until, 0)
+            except PanelUnreachable:
+                if not again:
+                    raise
+                failed = 1  # its own, it may be: the others have their try
+            # failed, it does not keep the others out, whatever time it took:
+            # a batch of theirs goes on every turn
+            if not failed and self.monotonic() >= until:
+                return
+        fresh = [r for r in runs if r not in self._failed and r != awaited]
+        order = [
+            fresh[start : start + HISTORY_BATCH]
+            for start in range(0, len(fresh), HISTORY_BATCH)
+        ]
+        behind = [r for r in runs if r in self._failed and r != awaited]
+        order += [[r] for r in sorted(behind, key=self._failed.__getitem__)]
+        in_a_row = 0
+        for batch in order:
+            in_a_row = self._send_runs(batch, until, in_a_row)
+            if in_a_row >= FAILED_IN_A_ROW or self.monotonic() >= until:
+                return
 
-    def give_backups(self) -> None:
+    def _forget(self, runs: list[str]) -> None:
+        """The memory of runs no longer pending."""
+        left = {*runs, "", CURSOR}
+        self._told = {r: text for r, text in self._told.items() if r in left}
+        self._at = {r: seq for r, seq in self._at.items() if r in left}
+        self._failed = {r: n for r, n in self._failed.items() if r in left}
+        self._of_command = {r: c for r, c in self._of_command.items() if r in left}
+        self._verdict_held &= left
+
+    def _awaited(self, runs: list[str]) -> str | None:
+        """The newest pending run of a command, its verdict not with the
+        Panel: the Panel gives no other command until it has it, so that one is
+        the first of every turn -- before the past of the box, and however
+        often it failed."""
+        for run_id in reversed(runs):
+            if run_id not in self._of_command:
+                path = self.root / HISTORY / f"{run_id}.json"
+                try:
+                    verdict = json.loads(path.read_bytes())
+                except (OSError, ValueError):
+                    continue  # said where it is sent
+                self._of_command[run_id] = (
+                    isinstance(verdict, dict) and verdict.get("command") is not None
+                )
+            if self._of_command[run_id]:
+                return None if run_id in self._verdict_held else run_id
+        return None
+
+    def _mark(self, run_id: str, text: str | None) -> None:
+        """A failure of ``run_id``: behind the others from now on."""
+        self._tries += 1
+        self._failed[run_id] = self._tries
+        if text is not None:
+            self._tell(run_id, f"run {run_id}: {text}")
+
+    def _send_runs(self, runs: list[str], until: float, in_a_row: int) -> int:
+        """The lines of ``runs``, then their envelopes; the failures in a row
+        so far. A run whose lines do not go, or are more than the portion, does
+        not keep its verdict: it goes, the lines stay owed."""
+        sealed: list[VerdictEnvelope] = []
+        whole: dict[str, bool] = {}
+        for run_id in runs:
+            if whole and self.monotonic() >= until:
+                break
+            whole[run_id] = False
+            needed = run_id not in self._verdict_held
+            try:
+                one = self._sealed(run_id) if needed else None
+                if needed and one is None:
+                    continue
+                if one is not None and run_id in self._failed:
+                    # what failed before may be its lines: the verdict first
+                    self._verdict(one, whole=False)
+                    one = None
+                    if run_id not in self._verdict_held:
+                        continue  # given up, its code kept
+                owed = self._lines(run_id, until)
+            except (PanelUnreachable, PanelDown, Refused, Unread) as failed:
+                self._mark(run_id, None if _transport(failed) else _waits(failed))
+                if _transport(failed):
+                    raise
+                in_a_row += 1
+            except (OSError, ValueError) as error:
+                self._mark(run_id, _broken(error))
+            else:
+                if owed is None:
+                    continue  # refused: given up, its code kept
+                whole[run_id] = owed == ""
+                if owed in ("", MORE):
+                    in_a_row = 0
+                else:
+                    self._mark(run_id, owed)
+                    in_a_row += 1
+                if one is not None:
+                    sealed.append(one)
+                elif whole[run_id]:
+                    self._keep([run_id], {})
+            if in_a_row >= FAILED_IN_A_ROW:
+                break
+        return self._send_sealed(sealed, whole, until, in_a_row)
+
+    def _send_sealed(
+        self,
+        sealed: list[VerdictEnvelope],
+        whole: dict[str, bool],
+        until: float,
+        in_a_row: int,
+    ) -> int:
+        """The envelopes of a batch: together by ``history``; one answered by
+        anything but its contract, one by one, to find whose -- within the
+        portion, one at least."""
+        if len(sealed) > 1:
+            try:
+                held = self.client.history(HistoryBatch(envelopes=sealed))
+            except (PanelUnreachable, PanelDown, Refused, Unread) as failed:
+                if _transport(failed):
+                    for one in sealed:  # next time one by one
+                        self._mark(one.verdict.run_id, None)
+                    raise
+            else:
+                self._verdict_held |= set(held)
+                if done := [run_id for run_id in held if whole.get(run_id)]:
+                    self._keep(done, {})
+                return 0
+        for number, one in enumerate(sealed):
+            if number and self.monotonic() >= until:
+                break
+            run_id = one.verdict.run_id
+            try:
+                self._verdict(one, whole[run_id])
+            except (PanelUnreachable, PanelDown, Refused, Unread) as failed:
+                self._mark(run_id, None if _transport(failed) else _waits(failed))
+                if _transport(failed):
+                    raise
+                in_a_row += 1
+                if in_a_row >= FAILED_IN_A_ROW:
+                    break
+            else:
+                in_a_row = 0
+        return in_a_row
+
+    # --- the backups -----------------------------------------------------------------
+
+    def givings(self, stopping: Callable[[], bool]) -> None:
+        """The loop of the backups (DM-440): a round, then a look again in
+        ``BUSY_PAUSE_S`` -- or, when something did not go and nothing did, a
+        pause longer each time. Nothing of a round ends the loop: a thread that
+        is gone gives no backup, and nobody hears of it."""
+        backoff = Backoff()
+        while not stopping():
+            try:
+                went, failed = self.give_round(stopping)
+            except Exception as error:  # a defect too: said, the loop goes on
+                self._tell_given("", f"backups: {_broken(error)}")
+                went, failed = False, True
+            else:
+                self._given_told.pop("", None)
+            if went or not failed:
+                backoff.reset()
+            if failed:
+                goes_on = backoff.wait(self.pause)
+            else:
+                goes_on = self.pause(BUSY_PAUSE_S)
+            if not goes_on:
+                return
+
+    def give_round(self, stopping: Callable[[], bool]) -> tuple[bool, bool]:
         """Every backup of ``backup`` not given yet, to the Panel, oldest
-        first (``pridem/agent/backups.py``, DM-228). A failed request raises
-        to the queue's loop: what did not go stays waiting."""
-        if self.client.uploads is None:
-            return
+        first (``pridem/agent/backups.py``, DM-228): whether one went, whether
+        one failed. A backup that does not go is said -- which, at what, why --
+        and the next one is tried; no answer to an offer or a ``done`` ends the
+        round: it is the Panel that is away. A file the connection broke under
+        is one backup's failure."""
         client = self.client
+        at = [""]
 
         def offer(made: BackupOffer) -> tuple[str, list[str]]:
+            at[0] = OFFER
             accepted = client.offer(made)
             return accepted.backup_id, list(accepted.have)
 
-        giver = Giver(offer, client.upload, client.done)
-        for run_id in waiting(self.root):
-            give(self.root, run_id, giver, self.say)
+        def upload(backup_id: str, name: str, path: Path, sha256: str) -> None:
+            at[0] = f"file {name}"
+            client.upload(backup_id, name, path, sha256)
+
+        def done(backup_id: str) -> None:
+            at[0] = DONE
+            client.done(backup_id)
+
+        giver = Giver(offer, upload, done)
+        went = failed = False
+        runs = waiting(self.root)
+        self._given_told = {
+            r: text for r, text in self._given_told.items() if r in {*runs, ""}
+        }
+        for run_id in runs:
+            if stopping():
+                break
+            if self.monotonic() < self._put_off.get(run_id, 0.0):
+                continue
+            at[0] = "its manifest"
+            say = partial(self._tell_given, run_id)
+            not_given = f"backup {run_id}: not given: "
+            try:
+                went = give(self.root, run_id, giver, say, self._record) or went
+            except (PanelUnreachable, PanelDown, Refused, Unread) as no:
+                say(f"{not_given}{at[0]}: {_said(no)}")
+                failed = True
+                if isinstance(no, Unread) and no.status in PUT_OFF:
+                    self._put_off[run_id] = self.monotonic() + RETRY_UNREAD_S
+                if isinstance(no, PanelUnreachable) and at[0] in (OFFER, DONE):
+                    break
+            except (OSError, ValueError) as error:
+                say(f"{not_given}{at[0]}: {_broken(error)}")
+                failed = True
+        return went, failed
+
+    def _tell_given(self, run_id: str, text: str) -> None:
+        """``_tell`` of the loop of the backups, its memory its own."""
+        if self._given_told.get(run_id) != text:
+            self._given_told[run_id] = text
+            self.say(text)
+
+    def _record(self, root: Path, run_id: str) -> None:
+        """A backup given, into ``agent/backups.json`` -- never after the
+        agent is over: the next one writes it then."""
+        with self._given_lock:
+            if not self._ended:
+                record_given(root, run_id)
 
     def cursor(self) -> Cursor:
         """The cursor, read once; a damaged file said and taken as none."""
@@ -667,65 +1006,82 @@ class Agent:
             }
         )
         self._cursor = advanced(self.root, merged)
-        write_cursor(self.root, self._cursor)
+        try:
+            write_cursor(self.root, self._cursor)
+        except OSError as error:  # right in memory; a new agent sends them again
+            self._tell(CURSOR, f"history: the cursor not written: {_broken(error)}")
+        else:
+            self._told.pop(CURSOR, None)
 
-    def _send_verdicts(self, runs: list[str], lines: bool = False) -> None:
-        """The envelopes of ``runs`` -- one by ``runs/<id>/verdict``, more by
-        ``history``; a batch refused whole -- 422, ``run-foreign`` -- sends its
-        envelopes one by one, to find whose."""
-        sealed: list[VerdictEnvelope] = []
-        refused: dict[str, str] = {}
-        for run_id in runs:
+    def _sealed(self, run_id: str) -> VerdictEnvelope | None:
+        """The envelope of ``run_id``; ``None`` -- it cannot be built, its code
+        kept in the cursor."""
+        try:
+            return envelope(self.root, run_id, owner=self.owner)
+        except EnvelopeRefused as no:
+            self.say(f"run {run_id}: no envelope: {no.code}")
+            self._keep([], {run_id: no.code})
+            return None
+
+    def _verdict(self, one: VerdictEnvelope, whole: bool) -> None:
+        """One envelope by ``runs/<id>/verdict``; ``whole`` -- its lines are
+        all with the Panel, the run is held. A refusal of the run and an answer
+        not of contract 4 are kept by their code; the rest raises."""
+        run_id = one.verdict.run_id
+        try:
+            self.client.verdict(run_id, one)
+        except Refused as no:
+            if no.code in TRANSPORT:
+                raise
+            self.say(f"run {run_id}: refused: {no.code}")
+            self._keep([], {run_id: no.code})
+        except Unread as unread:
+            self.say(f"run {run_id}: an answer not of contract 4 ({unread.status})")
+            self._unread_due.discard(run_id)
+            self._keep([], {run_id: f"{UNREAD}{unread.status}"})
+        else:
+            self._verdict_held.add(run_id)
+            if whole:
+                self._keep([run_id], {})
+
+    # --- a run's lines and its verdict -------------------------------------------
+
+    def _lines(self, run_id: str, until: float) -> str | None:
+        """The lines of a run that is over, from the last the Panel said it
+        holds: ``""`` -- it holds all it takes of them, ``MORE`` -- the portion
+        is over and the rest goes on the next turn, a reason -- they did not
+        go; ``None`` -- the run is refused for good. At least one batch goes,
+        whatever the portion: a run begun always goes on."""
+        path = self.root / JOURNAL / f"{run_id}.jsonl"
+        try:
+            lines = journal_lines(path)
+        except FileNotFoundError:  # evicted: a verdict outlives its journal
+            return ""
+        except OSError as error:
+            return _broken(error)
+        at = self._at.get(run_id, 0)
+        while left := [line for line in lines if line.seq > at]:
+            batch = EventBatch(from_seq=left[0].seq, events=left[:BATCH])
             try:
-                sealed.append(envelope(self.root, run_id, owner=self.owner))
-            except EnvelopeRefused as no:
-                self.say(f"run {run_id}: no envelope: {no.code}")
-                refused[run_id] = no.code
-                continue
-            path = self.root / JOURNAL / f"{run_id}.jsonl"
-            if lines and path.is_file():
-                try:
-                    self._send_lines(path, 0)
-                except Refused as no:
-                    if no.code in TRANSPORT:
-                        raise
-                    self.say(f"run {run_id}: refused: {no.code}")
-                    refused[run_id] = no.code
-                    sealed.pop()
-                except Unread as unread:  # the lines are the Panel's to lose
-                    self.say(f"run {run_id}: lines unread ({unread.status})")
-        if refused:
-            self._keep([], refused)
-        if not sealed:
-            return
-        if len(sealed) > 1:
-            try:
-                held = self.client.history(HistoryBatch(envelopes=sealed))
-            except Unread as unread:
-                if unread.status != 422:
-                    raise
-            except Refused as no:  # one run of the batch refused: whose?
-                if no.code in TRANSPORT:
-                    raise
-            else:
-                self._keep(held, {})
-                return
-        for one in sealed:
-            run_id = one.verdict.run_id
-            try:
-                self.client.verdict(run_id, one)
+                held = self.client.events(run_id, batch)
+            except PanelDown as down:
+                return _waits(down)
             except Refused as no:
                 if no.code in TRANSPORT:
                     raise
                 self.say(f"run {run_id}: refused: {no.code}")
                 self._keep([], {run_id: no.code})
-            except Unread as unread:
-                self.say(f"run {run_id}: an answer not of contract 4 ({unread.status})")
-                self._keep([], {run_id: f"{UNREAD}{unread.status}"})
-            else:
-                self._keep([run_id], {})
-
-    # --- a run's lines and its verdict -------------------------------------------
+                return None
+            except Unread as unread:  # the lines are the Panel's to lose
+                self.say(f"run {run_id}: lines unread ({unread.status})")
+                return ""
+            self._at[run_id] = held
+            if held <= at:  # the next try goes from what it holds
+                return _waits(NotHeld(held))
+            at = held
+            if self.monotonic() >= until and lines[-1].seq > at:
+                return MORE
+        return ""
 
     def _send_lines(self, path: Path, last: int) -> int:
         """The lines after ``last`` to the Panel; the last ``seq`` it holds."""
@@ -745,7 +1101,7 @@ class Agent:
         there to get it."""
         try:
             return self._send_lines(path, last)
-        except (PanelUnreachable, PanelDown, Refused, Unread):
+        except (PanelUnreachable, PanelDown, Refused, Unread, OSError):
             return last  # the rest goes when the run is over
 
     # --- delivery ---------------------------------------------------------------
@@ -768,9 +1124,13 @@ class Agent:
             return False
         return True
 
-    def _deliver(self, action: Callable[[], None], what: str) -> bool:
-        """``action`` until it goes, a pause after each failure; a refusal of
-        the message itself gives it up. ``False`` -- not delivered."""
+    def _deliver(self, action: Callable[[], None], what: str, until: datetime) -> bool:
+        """``action`` -- what the Panel hears of a command taken -- until it
+        goes, a pause after each failure; a refusal of the message itself gives
+        it up, and so does ``until``, the command's term (DM-440): past it the
+        Panel has the command expired and the message changes nothing, while
+        the loop that repeats it takes no other command. ``False`` -- not
+        delivered."""
         backoff = Backoff()
         while True:
             try:
@@ -789,8 +1149,16 @@ class Agent:
                 self.say(f"{what}: the Panel answered {down.status}")
             except NotHeld as behind:
                 self.say(f"{what}: the Panel holds up to seq {behind.seq}")
-            if not backoff.wait(self.pause):
+            left = (until - self.now()).total_seconds()
+            if left <= 0:
+                self.say(f"{what}: the command's term is over: given up")
                 return False
+            # not past the term: the loop is free by then
+            if not backoff.wait(partial(self._pause_within, left)):
+                return False
+
+    def _pause_within(self, left: float, seconds: float) -> bool:
+        return self.pause(min(seconds, left))
 
     # --- the whole ----------------------------------------------------------------
 
@@ -816,6 +1184,12 @@ class Agent:
             target=self.stops, args=(over,), name="pridem-stop", daemon=True
         )
         watcher.start()
+        if self.client.uploads is not None:
+            # not joined: a file takes minutes, the end does not wait for it --
+            # it dies with the process, the next agent gives the backup
+            threading.Thread(
+                target=self.givings, args=(over,), name="pridem-backups", daemon=True
+            ).start()
         self.queue(over)
         deadline = self._end_began() + END_S
         # the stop's loop ends with its open request answered: closed before,
@@ -824,6 +1198,8 @@ class Agent:
         self._leave()
         ended.set()
         self._join(heart, min(deadline, self.monotonic() + self.heartbeat_s + 1))
+        with self._given_lock:  # ``agent.lock`` goes next
+            self._ended = True
 
     def _join(self, thread: threading.Thread, until: float) -> None:
         """Wait for ``thread`` until ``until`` of the agent's ``monotonic``."""
@@ -865,6 +1241,8 @@ class Agent:
             self.say(f"{handed_path(self.root).name}: no command in it, removed")
             return
         self.say(f"command {number}: left in a form this machine cannot read")
+        # the longest its term may still be: the Panel's own (queue.py)
+        until = self.now() + timedelta(seconds=TERM_S)
         reason = Coded(refused="handed-unread", params={})
 
         def with_reason() -> None:
@@ -876,9 +1254,9 @@ class Agent:
         try:
             with_reason()
         except Unread:  # a Panel that knows no handed-unread
-            self._deliver(without, "refusal")
+            self._deliver(without, "refusal", until)
         except (PanelUnreachable, PanelDown, Refused):
-            self._deliver(with_reason, "refusal")
+            self._deliver(with_reason, "refusal", until)
 
     def _take_left(self) -> None:
         """The command the agent before this one left: off the disk before
@@ -924,6 +1302,27 @@ class Agent:
                 backoff.reset()
             elif not backoff.wait(self.pause):
                 return
+
+
+def _term(command: Command) -> datetime:
+    return datetime.fromisoformat(command.expires_at)
+
+
+def _broken(error: Exception) -> str:
+    """What failed on the box itself, in the agent's words: no value."""
+    name = errno.errorcode.get(getattr(error, "errno", None) or 0, "")
+    return f"{type(error).__name__} {name}".strip()
+
+
+def _waits(failed: Exception) -> str:
+    return f"waits for the Panel ({_said(failed)})"
+
+
+def _transport(failed: Exception) -> bool:
+    """The Panel does not answer this box at all: no request will do better."""
+    return isinstance(failed, PanelUnreachable) or (
+        isinstance(failed, Refused) and failed.code in TRANSPORT
+    )
 
 
 def _said(failed: Exception) -> str:

@@ -83,7 +83,7 @@ from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import ClassVar
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import pytest
 import yaml
@@ -100,6 +100,7 @@ from pridem.conformance.stack import check_health, check_logs
 from pridem.events import strings
 from pridem.protocol import (
     PROTOCOL_HEADER,
+    BackupOffer,
     EventBatch,
     Heartbeat,
     PassportDelivery,
@@ -8293,6 +8294,148 @@ def test_probe_DM_144_the_panel_away_in_the_middle_of_a_run(
     )
     assert any("/runs/" in path for path in panel.unanswered), panel.unanswered
     assert _agent_round(panel, "cmd-144-away") == []
+
+
+class _StoragePanel(_AgentPanel):
+    """The Panel with its storage of backups (DM-440), as ``app/backups/
+    agent.py`` of ``primer-panel`` answers: ``away`` -- a file is answered
+    ``503`` after a silence, its body not read; then it is taken, its sha256
+    checked. An offer names the files held; a ``done`` needs every one."""
+
+    away: ClassVar[bool] = True
+    kept: ClassVar[dict[str, str]] = {}
+    wanted: ClassVar[dict[str, str]] = {}
+    """``file -> sha256``: of the one backup of the probe."""
+    done: ClassVar[list[str]] = []
+
+    def _told(self, status: int, answer: bytes = b"") -> None:
+        self.seen.append((self.command, self.path, status))
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(answer)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(answer)
+        self.close_connection = True
+
+    def do_PUT(self) -> None:  # noqa: N802
+        if self.away:
+            time.sleep(2)
+            self._told(503, b"{}")
+            return
+        name = unquote(self.path).partition("/files/")[2]
+        left, digest = int(self.headers["Content-Length"]), hashlib.sha256()
+        while left:
+            block = self.rfile.read(min(left, 1 << 20))
+            assert block, "the file was cut"
+            digest.update(block)
+            left -= len(block)
+        if digest.hexdigest() != self.wanted[name]:
+            self._told(422, b"{}")
+            return
+        self.kept[name] = digest.hexdigest()
+        self._told(204)
+
+    def _answer(self, body: bytes) -> tuple[int, bytes]:
+        where = self.path.removeprefix("/agent/v1/")
+        if where == "backups":
+            offer = BackupOffer.model_validate_json(body)
+            self.wanted.update({d.file: d.sha256 for d in offer.manifest.databases})
+            self.wanted.update({v.file: v.sha256 for v in offer.manifest.volumes})
+            have = {"backup_id": offer.run_id, "have": sorted(self.kept)}
+            return 200, json.dumps(have).encode()
+        if where.startswith("backups/") and where.endswith("/done"):
+            if set(self.kept) != set(self.wanted):
+                return 409, b"{}"
+            self.done.append(where.split("/")[1])
+            return 204, b""
+        return super()._answer(body)
+
+
+def test_probe_DM_440_update_goes_with_the_storage_away(registered_port: int) -> None:
+    """DM-440, the case of 02.01, on the box of DM-144: a real ``backup`` -- the
+    policy on in the box's copy of the passport, put back after -- and a real
+    agent whose Panel has a silent storage, ``503`` to every file. ``update``
+    put in the queue then is taken, run and green, its verdict with the Panel,
+    while the backup is still on the box, not given. The storage back -- the
+    backup goes by itself, each file whole, once. Measured into the run's
+    journal (par0 14.3): the tries of the file, the times, what the agent
+    said."""
+    copy = Path("/opt/pridem/passport.yaml")
+    was = copy.read_bytes()
+    passport = yaml.safe_load(was)
+    passport["policies"]["backup"] = {"enabled": True}
+    given = Path("/opt/pridem/agent/backups.json")
+    seed = Path("/opt/pridem/agent/box.key").read_bytes()
+    public = Ed25519PrivateKey.from_private_bytes(seed).public_key()
+    handler: type[_StoragePanel] = type(
+        "Panel",
+        (_StoragePanel,),
+        {"public": public.public_bytes(Encoding.Raw, PublicFormat.Raw),
+         "queue": [], "seen": [], "lines": {}, "verdicts": {}, "beats": [],
+         "away": True, "kept": {}, "wanted": {}, "done": []},
+    )  # fmt: skip
+
+    def tries() -> int:
+        return sum(1 for verb, _, _ in handler.seen if verb == "PUT")
+
+    def verdict() -> bool:
+        return any(kept[1] == "cmd-440" for kept in handler.verdicts.values())
+
+    def recorded() -> list[str]:
+        return json.loads(given.read_text())["given"] if given.is_file() else []
+
+    server = None
+    try:
+        copy.write_text(yaml.safe_dump(passport, sort_keys=False), encoding="utf-8")
+        made, printed = _verdict_of("backup")
+        assert made.result == "green", printed
+        backup = Path("/opt/pridem/backups") / made.run_id
+        files = json.loads((backup / "manifest.json").read_text())
+        names = [item["file"] for item in [*files["databases"], *files["volumes"]]]
+        assert names, files
+        server = ThreadingHTTPServer(("127.0.0.1", registered_port), handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        with _an_agent() as said:
+            refused = _waited(lambda: tries() >= 2, "no file was tried", said)
+            expires = (datetime.now(UTC) + timedelta(minutes=10)).strftime(
+                "%Y-%m-%dT%H:%M:%SZ"
+            )
+            handler.queue.append(
+                {"id": "cmd-440", "verb": "update", "args": {}, "expires_at": expires}
+            )
+            taken = _waited(lambda: not handler.queue, "update was not taken", said)
+            updated = _waited(verdict, "no verdict of the update", said)
+            held = (tries(), recorded(), sorted(handler.kept), backup.is_dir())
+            handler.away = False
+            gone = _waited(
+                lambda: made.run_id in recorded(), "the backup did not go", said
+            )
+    finally:
+        copy.write_bytes(was)
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+    about = [line for line in said if "backup " in line]
+    warnings.warn(
+        f"DM-440 measure: two tries in {refused} s; update taken in {taken} s, its "
+        f"verdict in {updated} s, the file tried {held[0]} times by then; the "
+        f"storage back, the backup given in {gone} s; the agent: {about}",
+        stacklevel=1,
+    )
+    [run] = [r for r, kept in handler.verdicts.items() if kept[1] == "cmd-440"]
+    verified, _, via = handler.verdicts[run]
+    assert verified and via == "panel"
+    history = Path(f"/opt/pridem/history/{run}.json").read_text()
+    update = Verdict.model_validate_json(history)
+    assert update.verb == "update" and update.result == "green", update.steps
+    assert made.run_id not in held[1] and held[2:] == ([], True), held
+    assert handler.done == [made.run_id]
+    assert handler.kept == handler.wanted and sorted(handler.kept) == sorted(names)
+    sent = [path for verb, path, code in handler.seen if (verb, code) == ("PUT", 204)]
+    assert len(sent) == len(names), sent
+    assert any("answer 503" in line for line in about), said
+    same = [a for a, b in zip(about, about[1:], strict=False) if a == b]
+    assert same == [], about  # why, not each try
 
 
 # --- DM-163: self-update -- the machine of this run to a release the probe makes --

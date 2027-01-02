@@ -8,8 +8,11 @@ then each other file as a stream, ``PUT backups/<id>/files/<file>`` signed by
 its sha256, then ``POST backups/<id>/done``. Only then is the backup given:
 its run goes into ``agent/backups.json`` (0600, written whole by a rename, by
 the agent alone). A Panel away, a cut, a refusal -- the backup stays not given
-and goes again on a later turn, the oldest first; the files the Panel has
-whole are not sent twice.
+and goes again on a later round of the agent's loop of the backups
+(``pridem/agent/service.py``, DM-440), the oldest first; the files the Panel
+has whole are not sent twice. A ``done`` whose answer was lost: the Panel has
+every file and answers ``409`` to the next one -- the backup is complete there,
+and is recorded.
 
 What is given is not removed here: the run of ``backup`` removes, under the
 box's lock, every backup given but the newest (``backup_prune``). The box keeps
@@ -22,6 +25,7 @@ box's own and are not given.
 from collections.abc import Callable
 from pathlib import Path
 
+from pridem.agent.client import Unread
 from pridem.backup import (
     MANIFEST,
     BackupDamaged,
@@ -80,10 +84,23 @@ class Giver:
         self.done = done
 
 
-def give(root: Path, run_id: str, giver: Giver, say: Callable[[str], None]) -> bool:
+def record_given(root: Path, run_id: str) -> None:
+    """``run_id`` among the backups given."""
+    before = read_given(root)
+    write_given(root, Given(given=sorted({*before.given, run_id})))
+
+
+def give(
+    root: Path,
+    run_id: str,
+    giver: Giver,
+    say: Callable[[str], None],
+    record: Callable[[Path, str], None] = record_given,
+) -> bool:
     """One backup to the Panel: offered, every file it has not sent, done --
-    then recorded. ``False`` -- its manifest does not read: it is not given
-    (and said); a failed request raises to the agent's loop."""
+    then recorded by ``record``. ``False`` -- its manifest does not read: it is
+    not given (and said); a failed request, a file that is gone raise to the
+    agent's loop."""
     directory = root / BACKUPS / run_id
     try:
         manifest = read_manifest(directory)
@@ -96,9 +113,13 @@ def give(root: Path, run_id: str, giver: Giver, say: Callable[[str], None]) -> b
         if item.file in have:
             continue
         giver.upload(backup_id, item.file, directory / item.file, item.sha256)
-    giver.done(backup_id)
-    before = read_given(root)
-    write_given(root, Given(given=sorted({*before.given, run_id})))
+    try:
+        giver.done(backup_id)
+    except Unread as answer:
+        # the Panel held every file before this offer: its 409 is "complete"
+        if answer.status != 409 or any(item.file not in have for item in files):
+            raise
+    record(root, run_id)
     sent = sum(item.bytes for item in files if item.file not in have)
     say(f"backup {run_id}: given to the Panel as {backup_id} ({sent} bytes sent)")
     return True
