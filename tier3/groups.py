@@ -124,9 +124,9 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("test_tier3_only_the_declared_consumer_reaches_a_point", "c"),
     # a service with no route and the address of the dependency (DM-432)
     ("test_probe_DM_432_a_background_service_reaches_its_dependency", "c"),
+    ("test_tier3_state_of_the_box_with_its_lock_held", "c"),
     # whose address the product gets behind Cloudflare and past it (DM-435)
     ("test_probe_DM_435_the_product_gets_the_person_s_address", "c"),
-    ("test_tier3_state_of_the_box_with_its_lock_held", "c"),
     ("test_tier3_services_stopped_for_migrate_come_back", "c"),
     ("test_tier3_a_dump_of_the_blank_restores_what_was_in_it", "c"),
     ("test_tier3_a_restore_that_fails_half_way_leaves_the_database_as_it_was", "c"),
@@ -317,6 +317,10 @@ CHAINS: tuple[tuple[str, ...], ...] = (
     ("test_probe_DM_147_sse_arrives_in_parts_through_the_path",
      "test_probe_DM_267_a_body_over_the_route_s_limit_streams_through_the_path",
      "test_probe_DM_271_only_the_paths_of_the_route_reach_the_app"),
+    # the state is read off a self-signed box; the other leaves it on
+    # letsencrypt (DM-435)
+    ("test_tier3_state_of_the_box_with_its_lock_held",
+     "test_probe_DM_435_the_product_gets_the_person_s_address"),
 )  # fmt: skip
 """The tests that stand on each other (DM-208): the tests of a chain are in
 one group and run there one after another, in the order written -- no other

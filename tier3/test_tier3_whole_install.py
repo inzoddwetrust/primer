@@ -3783,116 +3783,6 @@ def _nginx_logged() -> str:
     return found[-1] if found else "nobody"
 
 
-def test_probe_DM_435_the_product_gets_the_person_s_address(
-    tmp_path: Path, mirror: Path
-) -> None:
-    """DM-435: connections to the box's own nginx from an address of
-    Cloudflare's and from a stranger's. The product -- the blank with a route
-    that answers what it was told -- gets the person's address from the first,
-    IPv4 and IPv6, and the stranger's own from the second, whatever either
-    sent; nginx's log says the same.
-
-    First the image: nginx without the module ``realip`` is red by name. Then
-    a box of the machine before it: the commit, the passport the same, the
-    state of an older machine, nginx's config without a word of Cloudflare --
-    the product gets Cloudflare's node, the defect of the card. The next
-    ``update`` goes on for the machine's version alone and mends it; one more
-    has nothing new; ``doctor`` is empty.
-
-    Then a domain behind Cloudflare by DNS, the check ``dns`` on and
-    ``letsencrypt``: certbot is asked -- and refuses a name of ``.test``, a
-    warning. That Let's Encrypt issues behind Cloudflare is for a live server.
-
-    Measured into the log: the list as Cloudflare gave it, and whose address a
-    container sees through a port docker publishes, by IPv4 and by IPv6.
-
-    Changed by the FIX of 02.01: the probe came by the runner's address from a
-    network namespace, and nginx of the runner is on ``SITE`` alone -- no
-    connection at all. And by the second one: the state was given ``0.0.0`` for
-    an older machine, the very version of this one -- nothing was new."""
-    assert (OPT / "current").is_symlink(), "the whole install runs first"
-    built = "\n".join(_run(["docker", "run", "--rm", "--", NGINX_IMAGE, "nginx", "-V"]))
-    assert "--with-http_realip_module" in built, (
-        f"nginx of the machine is built without the module realip: {built}"
-    )
-    copy = _copy_of_blank(tmp_path, mirror, "seen")
-    _replace_once(
-        copy / "backend" / "app" / "main.py", "\n    return wrapped\n", SEEN_ROUTE
-    )
-    _push(copy, mirror, "DM-435: the API answers whose address it is given")
-    passport = _passport(tmp_path, version=64)
-    verdict, printed = _install(passport, "update")
-    assert verdict.result == "green", printed
-    [taken] = [s.verify for s in verdict.steps if s.name == "cloudflare"]
-    print("DM-435 measure: the list", json.dumps(taken))
-
-    config, listed = EDGE_HOME / "nginx" / "pridem.conf", EDGE_HOME / "cloudflare.txt"
-    whole = config.read_text(encoding="utf-8")
-    lines = whole.splitlines(keepends=True)
-    config.write_text("".join(x for x in lines if "real_ip" not in x), encoding="utf-8")
-    listed.unlink()
-    state = json.loads(Path("/opt/pridem/state.json").read_text())
-    assert state["composition"]["pridem"] != OTHER_MACHINE, state
-    state["composition"]["pridem"] = OTHER_MACHINE
-    Path("/opt/pridem/state.json").write_text(json.dumps(state), encoding="utf-8")
-    nginx = _container("pridem-edge", "nginx")
-    _run(["docker", "exec", nginx, "nginx", "-s", "reload"])
-    time.sleep(2)  # the old workers gone
-    said = f"CF-Connecting-IP: {PERSON}"
-    with _other_addresses():
-        assert _seen_from(CLOUDFLARE_NODE, said) == _given(CLOUDFLARE_NODE)
-
-        verdict, printed = _install(passport, "update")
-        assert verdict.result == "green", printed
-        [same] = [s.verify for s in verdict.steps if s.name == "nothing_new"]
-        assert same is not None and same["new"] == ["pridem"], same
-        assert config.read_text(encoding="utf-8") == whole
-        assert listed.is_file()
-        assert _container("pridem-edge", "nginx") == nginx  # a reload, no new one
-        time.sleep(2)
-
-        lied = (
-            "X-Real-IP: 9.9.9.9",
-            "X-Forwarded-For: 8.8.8.8",
-            "True-Client-IP: 7.7.7.7",
-        )
-        for source, headers, address in (
-            (CLOUDFLARE_NODE, (said,), PERSON),
-            (CLOUDFLARE_NODE, (f"CF-Connecting-IP: {PERSON_6}",), PERSON_6),
-            (CLOUDFLARE_NODE, (said, *lied), PERSON),
-            (CLOUDFLARE_NODE, lied, CLOUDFLARE_NODE),
-            (CLOUDFLARE_NODE, ("CF-Connecting-IP: nobody",), CLOUDFLARE_NODE),
-            (OUTSIDE, (said,), OUTSIDE),
-            (OUTSIDE, (said, *lied), OUTSIDE),
-            (OUTSIDE, (), OUTSIDE),
-        ):
-            got = _seen_from(source, *headers)
-            assert got == _given(address), (source, headers, got)
-            assert _nginx_logged() == address, (source, headers)
-        seen = _published_sees()
-        print("DM-435 measure: through a published port", json.dumps(seen))
-
-    verdict, printed = _install(passport, "update")
-    _nothing_new(verdict, printed)
-    diff, failed, doctor = _doctor(passport)
-    assert (diff, failed) == ([], []), doctor.model_dump_json()
-
-    hosts = Path("/etc/hosts")
-    before = hosts.read_text(encoding="utf-8")
-    try:
-        hosts.write_text(f"{CLOUDFLARE_NODE} {FRONTEND} {API}\n{before}", "utf-8")
-        behind = _passport(tmp_path, version=65, ssl="letsencrypt")
-        verdict, printed = _install(behind, "update")
-    finally:
-        hosts.write_text(before, encoding="utf-8")
-    [ssl] = [s for s in verdict.steps if s.name == "ssl"]
-    print("DM-435 measure: ssl", ssl.model_dump_json())
-    assert ssl.status == "ok" and ssl.verify is not None, printed
-    assert set(strings(ssl.verify["behind_cloudflare"])) == {FRONTEND, API}
-    codes = [w.code for w in verdict.report.warnings or []]
-    assert "ssl:certbot-refused" in codes, codes
-
-
 READER_TAG = "v1.2.0"
 """The tag of the copy of the service with a second reader of its data
 (DM-100): pushed to the service's mirror beside ``v1.0.0``, which stays."""
@@ -4046,6 +3936,121 @@ def test_tier3_state_of_the_box_with_its_lock_held() -> None:
     assert [d["domain"] for d in state["ssl"]["domains"]] == domains
     assert ssl[0] == 0, ssl
     assert all(any(domain in line for line in ssl[1]) for domain in domains), ssl
+
+
+def test_probe_DM_435_the_product_gets_the_person_s_address(
+    tmp_path: Path, mirror: Path
+) -> None:
+    """DM-435: connections to the box's own nginx from an address of
+    Cloudflare's and from a stranger's. The product -- the blank with a route
+    that answers what it was told -- gets the person's address from the first,
+    IPv4 and IPv6, and the stranger's own from the second, whatever either
+    sent; nginx's log says the same.
+
+    First the image: nginx without the module ``realip`` is red by name. Then
+    a box of the machine before it: the commit, the passport the same, the
+    state of an older machine, nginx's config without a word of Cloudflare --
+    the product gets Cloudflare's node, the defect of the card. The next
+    ``update`` goes on for the machine's version alone and mends it; one more
+    has nothing new; ``doctor`` is empty.
+
+    Then a domain behind Cloudflare by DNS, the check ``dns`` on and
+    ``letsencrypt``: certbot is asked -- and refuses a name of ``.test``, a
+    warning. That Let's Encrypt issues behind Cloudflare is for a live server.
+
+    It leaves the box on ``letsencrypt``, and so stands after the test that
+    reads ``self-signed`` off it (``CHAINS`` of ``groups.py``); every test
+    after this one in the group deploys a passport of its own.
+
+    Measured into the log: the list as Cloudflare gave it, and whose address a
+    container sees through a port docker publishes, by IPv4 and by IPv6.
+
+    Changed by the FIX of 02.01: the probe came by the runner's address from a
+    network namespace, and nginx of the runner is on ``SITE`` alone -- no
+    connection at all. And by the second one: the state was given ``0.0.0`` for
+    an older machine, the very version of this one -- nothing was new."""
+    assert (OPT / "current").is_symlink(), "the whole install runs first"
+    built = "\n".join(_run(["docker", "run", "--rm", "--", NGINX_IMAGE, "nginx", "-V"]))
+    assert "--with-http_realip_module" in built, (
+        f"nginx of the machine is built without the module realip: {built}"
+    )
+    copy = _copy_of_blank(tmp_path, mirror, "seen")
+    _replace_once(
+        copy / "backend" / "app" / "main.py", "\n    return wrapped\n", SEEN_ROUTE
+    )
+    _push(copy, mirror, "DM-435: the API answers whose address it is given")
+    passport = _passport(tmp_path, version=64)
+    verdict, printed = _install(passport, "update")
+    assert verdict.result == "green", printed
+    [taken] = [s.verify for s in verdict.steps if s.name == "cloudflare"]
+    warnings.warn(f"DM-435 measure: the list {json.dumps(taken)}", stacklevel=1)
+
+    config, listed = EDGE_HOME / "nginx" / "pridem.conf", EDGE_HOME / "cloudflare.txt"
+    whole = config.read_text(encoding="utf-8")
+    lines = whole.splitlines(keepends=True)
+    config.write_text("".join(x for x in lines if "real_ip" not in x), encoding="utf-8")
+    listed.unlink()
+    state = json.loads(Path("/opt/pridem/state.json").read_text())
+    assert state["composition"]["pridem"] != OTHER_MACHINE, state
+    state["composition"]["pridem"] = OTHER_MACHINE
+    Path("/opt/pridem/state.json").write_text(json.dumps(state), encoding="utf-8")
+    nginx = _container("pridem-edge", "nginx")
+    _run(["docker", "exec", nginx, "nginx", "-s", "reload"])
+    time.sleep(2)  # the old workers gone
+    said = f"CF-Connecting-IP: {PERSON}"
+    with _other_addresses():
+        assert _seen_from(CLOUDFLARE_NODE, said) == _given(CLOUDFLARE_NODE)
+
+        verdict, printed = _install(passport, "update")
+        assert verdict.result == "green", printed
+        [same] = [s.verify for s in verdict.steps if s.name == "nothing_new"]
+        assert same is not None and same["new"] == ["pridem"], same
+        assert config.read_text(encoding="utf-8") == whole
+        assert listed.is_file()
+        assert _container("pridem-edge", "nginx") == nginx  # a reload, no new one
+        time.sleep(2)
+
+        lied = (
+            "X-Real-IP: 9.9.9.9",
+            "X-Forwarded-For: 8.8.8.8",
+            "True-Client-IP: 7.7.7.7",
+        )
+        for source, headers, address in (
+            (CLOUDFLARE_NODE, (said,), PERSON),
+            (CLOUDFLARE_NODE, (f"CF-Connecting-IP: {PERSON_6}",), PERSON_6),
+            (CLOUDFLARE_NODE, (said, *lied), PERSON),
+            (CLOUDFLARE_NODE, lied, CLOUDFLARE_NODE),
+            (CLOUDFLARE_NODE, ("CF-Connecting-IP: nobody",), CLOUDFLARE_NODE),
+            (OUTSIDE, (said,), OUTSIDE),
+            (OUTSIDE, (said, *lied), OUTSIDE),
+            (OUTSIDE, (), OUTSIDE),
+        ):
+            got = _seen_from(source, *headers)
+            assert got == _given(address), (source, headers, got)
+            assert _nginx_logged() == address, (source, headers)
+        seen = _published_sees()
+        told = json.dumps(seen)
+        warnings.warn(f"DM-435 measure: a published port {told}", stacklevel=1)
+
+    verdict, printed = _install(passport, "update")
+    _nothing_new(verdict, printed)
+    diff, failed, doctor = _doctor(passport)
+    assert (diff, failed) == ([], []), doctor.model_dump_json()
+
+    hosts = Path("/etc/hosts")
+    before = hosts.read_text(encoding="utf-8")
+    try:
+        hosts.write_text(f"{CLOUDFLARE_NODE} {FRONTEND} {API}\n{before}", "utf-8")
+        behind = _passport(tmp_path, version=65, ssl="letsencrypt")
+        verdict, printed = _install(behind, "update")
+    finally:
+        hosts.write_text(before, encoding="utf-8")
+    [ssl] = [s for s in verdict.steps if s.name == "ssl"]
+    warnings.warn(f"DM-435 measure: ssl {ssl.model_dump_json()}", stacklevel=1)
+    assert ssl.status == "ok" and ssl.verify is not None, printed
+    assert set(strings(ssl.verify["behind_cloudflare"])) == {FRONTEND, API}
+    codes = [w.code for w in verdict.report.warnings or []]
+    assert "ssl:certbot-refused" in codes, codes
 
 
 def test_tier3_every_listed_service_reads_the_data(
