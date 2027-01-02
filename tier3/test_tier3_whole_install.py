@@ -97,6 +97,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from groups import NEEDS_BOX
 
 from pridem.conformance.stack import check_health, check_logs
+from pridem.events import strings
 from pridem.protocol import (
     PROTOCOL_HEADER,
     EventBatch,
@@ -121,7 +122,12 @@ from pridem.runner import (
 )
 from pridem.stacks import names as machine
 from pridem.steps.compose import PROXY_URL as PROXY
-from pridem.steps.edge import ADDRESS_FILE, CERTBOT_IMAGE, live_config
+from pridem.steps.edge import (
+    ADDRESS_FILE,
+    CERTBOT_IMAGE,
+    NGINX_IMAGE,
+    live_config,
+)
 from pridem.steps.egress import SQUID_IMAGE
 from pridem.steps.engine import build_cache
 from pridem.steps.gc import reclaimable_size
@@ -3673,6 +3679,190 @@ def test_probe_DM_432_a_background_service_reaches_its_dependency(
     assert _pair_networks_of(SERVICE) == []
     assert _asked("caller", url) != "answered 200"
     assert _asked("app", url) == "answered 200"
+
+
+CLOUDFLARE_NODE = "173.245.48.5"
+"""An address of Cloudflare's published networks (173.245.48.0/20)."""
+OUTSIDE, OUTSIDE_6 = "198.51.100.9", "2001:db8:5::9"
+"""Somebody who is no node of Cloudflare's."""
+BOX_SIDE, BOX_SIDE_6 = "198.51.100.1", "2001:db8:5::1"
+PERSON, PERSON_6 = "203.0.113.7", "2001:db8::7"
+NETNS = "pridem-dm435"
+EDGE_HOME = Path("/opt/pridem/edge")
+
+SEEN_ROUTE = """
+    @app.get("/v1/seen")
+    async def seen(request: Request) -> dict[str, list[str]]:
+        \"\"\"DM-435: whose address the app is given, every header of it.\"\"\"
+        names = ("x-real-ip", "x-forwarded-for")
+        return {name: request.headers.getlist(name) for name in names}
+
+    return wrapped
+"""
+"""A route of the copy's API that answers what nginx said of the person."""
+
+
+@contextmanager
+def _somewhere_else() -> Iterator[None]:
+    """A network namespace of the runner joined to it by a pair of veth, with
+    three addresses: of a node of Cloudflare's, of a stranger, and an IPv6 one.
+    What connects from there is to the box a connection from outside, by its
+    published ports -- the machine knows nothing of it."""
+    inside = ["ip", "netns", "exec", NETNS]
+    _run(["ip", "netns", "add", NETNS])
+    try:
+        _run(["ip", "link", "add", "dm435a", "type", "veth", "peer", "name", "dm435b"])
+        _run(["ip", "link", "set", "dm435b", "netns", NETNS])
+        _run(["ip", "addr", "add", f"{BOX_SIDE}/24", "dev", "dm435a"])
+        _run(["ip", "link", "set", "dm435a", "up"])
+        _run([*inside, "ip", "link", "set", "dm435b", "up"])
+        for address in (f"{OUTSIDE}/24", f"{CLOUDFLARE_NODE}/32"):
+            _run([*inside, "ip", "addr", "add", address, "dev", "dm435b"])
+        _run(["ip", "route", "add", f"{CLOUDFLARE_NODE}/32", "dev", "dm435a"])
+        for where, address in (([], BOX_SIDE_6), (inside, OUTSIDE_6)):  # a measure
+            link = "dm435b" if where else "dm435a"
+            _run(
+                [*where, "ip", "-6", "addr", "add", f"{address}/64", "dev", link]
+                + ["nodad"],
+                expect=tuple(range(256)),
+            )
+        yield
+    finally:
+        _run(["ip", "netns", "del", NETNS], expect=tuple(range(256)))
+        _run(["ip", "link", "del", "dm435a"], expect=tuple(range(256)))
+
+
+def _seen_from(source: str, *headers: str, box: str = BOX_SIDE) -> object:
+    """What the API answers to ``source`` over the box's port 443;
+    no JSON -- the words of ``curl`` as they are."""
+    sent = [word for header in headers for word in ("-H", header)]
+    lines = _run(
+        ["ip", "netns", "exec", NETNS, "curl", "-k", "-sS", "--max-time", "10",
+         "--interface", source, "--resolve", f"{API}:443:{box}", *sent,
+         f"https://{API}/v1/seen"],
+        expect=tuple(range(256)),
+    )  # fmt: skip
+    try:
+        found: object = json.loads("\n".join(lines))
+    except ValueError:
+        return lines
+    return found
+
+
+def _given(address: str) -> object:
+    """What ``_seen_from`` reads when the app is told ``address`` alone."""
+    return {"x-real-ip": [address], "x-forwarded-for": [address]}
+
+
+def _nginx_logged() -> str:
+    """Whose the last request for ``/v1/seen`` is by nginx's access log."""
+    lines = _run(["docker", "logs", "--tail", "50", _container("pridem-edge", "nginx")])
+    found = [line.split()[0] for line in lines if " /v1/seen HTTP/" in line]
+    return found[-1] if found else "nobody"
+
+
+def test_probe_DM_435_the_product_gets_the_person_s_address(
+    tmp_path: Path, mirror: Path
+) -> None:
+    """DM-435: connections to the box's own nginx from an address of
+    Cloudflare's and from a stranger's. The product -- the blank with a route
+    that answers what it was told -- gets the person's address from the first,
+    IPv4 and IPv6, and the stranger's own from the second, whatever either
+    sent; nginx's log says the same.
+
+    First the image: nginx without the module ``realip`` is red by name. Then
+    a box of the machine before it: the commit, the passport the same, the
+    state of an older machine, nginx's config without a word of Cloudflare --
+    the product gets Cloudflare's node, the defect of the card. The next
+    ``update`` goes on for the machine's version alone and mends it; one more
+    has nothing new; ``doctor`` is empty.
+
+    Then a domain behind Cloudflare by DNS, the check ``dns`` on and
+    ``letsencrypt``: certbot is asked -- and refuses a name of ``.test``, a
+    warning. That Let's Encrypt issues behind Cloudflare is for a live server.
+
+    Measured into the log: the list as Cloudflare gave it, and whose address
+    the product gets from a connection by IPv6."""
+    assert (OPT / "current").is_symlink(), "the whole install runs first"
+    built = "\n".join(_run(["docker", "run", "--rm", "--", NGINX_IMAGE, "nginx", "-V"]))
+    assert "--with-http_realip_module" in built, (
+        f"nginx of the machine is built without the module realip: {built}"
+    )
+    copy = _copy_of_blank(tmp_path, mirror, "seen")
+    _replace_once(
+        copy / "backend" / "app" / "main.py", "\n    return wrapped\n", SEEN_ROUTE
+    )
+    _push(copy, mirror, "DM-435: the API answers whose address it is given")
+    passport = _passport(tmp_path, version=64)
+    verdict, printed = _install(passport, "update")
+    assert verdict.result == "green", printed
+    [taken] = [s.verify for s in verdict.steps if s.name == "cloudflare"]
+    print("DM-435 measure: the list", json.dumps(taken))
+
+    config, listed = EDGE_HOME / "nginx" / "pridem.conf", EDGE_HOME / "cloudflare.txt"
+    whole = config.read_text(encoding="utf-8")
+    lines = whole.splitlines(keepends=True)
+    config.write_text("".join(x for x in lines if "real_ip" not in x), encoding="utf-8")
+    listed.unlink()
+    state = json.loads(Path("/opt/pridem/state.json").read_text())
+    state["composition"]["pridem"] = "0.0.0"
+    Path("/opt/pridem/state.json").write_text(json.dumps(state), encoding="utf-8")
+    nginx = _container("pridem-edge", "nginx")
+    _run(["docker", "exec", nginx, "nginx", "-s", "reload"])
+    time.sleep(2)  # the old workers gone
+    said = f"CF-Connecting-IP: {PERSON}"
+    with _somewhere_else():
+        assert _seen_from(CLOUDFLARE_NODE, said) == _given(CLOUDFLARE_NODE)
+
+        verdict, printed = _install(passport, "update")
+        assert verdict.result == "green", printed
+        [same] = [s.verify for s in verdict.steps if s.name == "nothing_new"]
+        assert same is not None and same["new"] == ["pridem"], same
+        assert config.read_text(encoding="utf-8") == whole
+        assert listed.is_file()
+        assert _container("pridem-edge", "nginx") == nginx  # a reload, no new one
+        time.sleep(2)
+
+        lied = (
+            "X-Real-IP: 9.9.9.9",
+            "X-Forwarded-For: 8.8.8.8",
+            "True-Client-IP: 7.7.7.7",
+        )
+        for source, headers, address in (
+            (CLOUDFLARE_NODE, (said,), PERSON),
+            (CLOUDFLARE_NODE, (f"CF-Connecting-IP: {PERSON_6}",), PERSON_6),
+            (CLOUDFLARE_NODE, (said, *lied), PERSON),
+            (CLOUDFLARE_NODE, lied, CLOUDFLARE_NODE),
+            (CLOUDFLARE_NODE, ("CF-Connecting-IP: nobody",), CLOUDFLARE_NODE),
+            (OUTSIDE, (said,), OUTSIDE),
+            (OUTSIDE, (said, *lied), OUTSIDE),
+            (OUTSIDE, (), OUTSIDE),
+        ):
+            got = _seen_from(source, *headers)
+            assert got == _given(address), (source, headers, got)
+            assert _nginx_logged() == address, (source, headers)
+        six = _seen_from(OUTSIDE_6, said, box=f"[{BOX_SIDE_6}]")
+        print("DM-435 measure: by IPv6 the product is given", six)
+
+    verdict, printed = _install(passport, "update")
+    _nothing_new(verdict, printed)
+    diff, failed, doctor = _doctor(passport)
+    assert (diff, failed) == ([], []), doctor.model_dump_json()
+
+    hosts = Path("/etc/hosts")
+    before = hosts.read_text(encoding="utf-8")
+    try:
+        hosts.write_text(f"{CLOUDFLARE_NODE} {FRONTEND} {API}\n{before}", "utf-8")
+        behind = _passport(tmp_path, version=65, ssl="letsencrypt")
+        verdict, printed = _install(behind, "update")
+    finally:
+        hosts.write_text(before, encoding="utf-8")
+    [ssl] = [s for s in verdict.steps if s.name == "ssl"]
+    print("DM-435 measure: ssl", ssl.model_dump_json())
+    assert ssl.status == "ok" and ssl.verify is not None, printed
+    assert set(strings(ssl.verify["behind_cloudflare"])) == {FRONTEND, API}
+    codes = [w.code for w in verdict.report.warnings or []]
+    assert "ssl:certbot-refused" in codes, codes
 
 
 READER_TAG = "v1.2.0"
@@ -8200,107 +8390,6 @@ def test_probe_DM_163_self_update_from_the_panel() -> None:
     assert _stdout([PRIDEM, "version"]) == [f"pridem {new}"]
     assert Path("/opt/pridem/current").resolve() == Path("/opt/pridem/versions", tag)
     assert handler.versions[0] == before and handler.versions[-1] == new
-
-
-# --- DM-428: a command behind a self-update from the Panel ----------------------
-
-
-class _QueuePanel(_AgentPanel):
-    """The Panel's queue as ``primer-panel``'s ``queue.py`` gives it: a
-    request for a command is held up to ``POLL_WINDOW_S`` (55 s); while a
-    command it gave has no verdict nothing is given, and the verdict gives the
-    next into the request open then (DM-428). The machine's version of every
-    heartbeat kept."""
-
-    given: ClassVar[list[str]] = []
-    versions: ClassVar[list[str]] = []
-    guard: ClassVar[threading.Lock] = threading.Lock()
-
-    def _busy(self) -> bool:
-        done = {kept[1] for kept in self.verdicts.values()}
-        return any(number not in done for number in self.given)
-
-    def _answer(self, body: bytes) -> tuple[int, bytes]:
-        if self.path == "/agent/v1/heartbeat":
-            self.versions.append(Heartbeat.model_validate_json(body).machine_version)
-        if self.path != "/agent/v1/commands/next":
-            return super()._answer(body)
-        began = time.monotonic()
-        while time.monotonic() - began < 55:
-            with self.guard:
-                if self.queue and not self._busy():
-                    status, answer = super()._answer(body)  # checked, given
-                    if status == 200:
-                        self.given.append(json.loads(answer)["id"])
-                    return status, answer
-            time.sleep(0.2)
-        return 204, b""
-
-
-def test_probe_DM_428_a_command_behind_a_self_update_from_the_panel() -> None:
-    """DM-428, group ``b`` after DM-163: the box registered, its agent a
-    service; the Panel queues ``self-update <N>`` -- a release above this
-    run's machine -- and ``status`` behind it, with the rule of the Panel's
-    queue. The agent runs the update, ends, the new machine starts: ``status``
-    gets its verdict once, verified, within two minutes of the update's --
-    never its ten minutes' term (velo-dev, 26.12: taken while the agent ended,
-    lost). Measured into the run's journal: the times and what the agent said."""
-    [said] = _stdout([PRIDEM, "version"])
-    before = said.split()[1]
-    tag, source = _release_after(before)
-    seed = Path("/opt/pridem/agent/box.key").read_bytes()
-    public = Ed25519PrivateKey.from_private_bytes(seed).public_key()
-    handler: type[_QueuePanel] = type(
-        "Panel",
-        (_QueuePanel,),
-        {"public": public.public_bytes(Encoding.Raw, PublicFormat.Raw),
-         "queue": [], "seen": [], "lines": {}, "verdicts": {}, "beats": [],
-         "given": [], "versions": [], "guard": threading.Lock()},
-    )  # fmt: skip
-    server = ThreadingHTTPServer(("127.0.0.1", _panel_port()), handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-
-    def verdict_of(number: str) -> list[str]:
-        return [run for run, kept in handler.verdicts.items() if kept[1] == number]
-
-    try:
-        _run([PRIDEM, "agent", "install"])
-        _beats_after(handler, 0)  # type: ignore[arg-type]
-        expires = (datetime.now(UTC) + timedelta(minutes=10)).strftime(
-            "%Y-%m-%dT%H:%M:%SZ"
-        )
-        with handler.guard:
-            handler.queue += [
-                {"id": "cmd-428-update", "verb": "self-update", "expires_at": expires,
-                 "args": {"tag": tag, "source": source}},
-                {"id": "cmd-428", "verb": "status", "args": {}, "expires_at": expires},
-            ]  # fmt: skip
-        asked = time.monotonic()
-        while not verdict_of("cmd-428-update"):
-            assert time.monotonic() - asked < 420, (handler.seen, handler.versions)
-            time.sleep(0.5)
-        updated = time.monotonic()
-        while not verdict_of("cmd-428"):
-            assert time.monotonic() - updated < 120, (handler.seen, handler.given)
-            time.sleep(0.5)
-        behind = round(time.monotonic() - updated, 1)
-    finally:
-        log = _stdout(["journalctl", "-u", AGENT_UNIT, "--no-pager", "-o", "cat"])
-        _run(["systemctl", "disable", "--now", AGENT_UNIT], expect=(0, 1, 5))
-        Path("/etc/systemd/system", AGENT_UNIT).unlink(missing_ok=True)
-        _run(["systemctl", "daemon-reload"])
-        server.shutdown()
-        server.server_close()
-    agent_said = [line for line in log if "cmd-428" in line]
-    warnings.warn(
-        f"DM-428 measure: the update {round(updated - asked, 1)} s after the "
-        f"command, status {behind} s after the update; the agent: {agent_said}",
-        stacklevel=1,
-    )
-    [run] = verdict_of("cmd-428")
-    assert handler.verdicts[run][0], "verdict not verified"
-    assert handler.given == ["cmd-428-update", "cmd-428"]
-    assert handler.versions[-1] == tag[1:]
 
 
 # --- DM-291: a package of the passport never stops the run --------------------

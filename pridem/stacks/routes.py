@@ -57,11 +57,15 @@ the secret in its query, so it is never in the access log: its location has
 ``access_log off`` on 443 and, for a link opened over http, on port 80, where
 it is redirected to https.
 
-nginx of the machine is the outermost proxy: contract 1 rule 6 sets every
-domain of the passport to the box's own public IP, and a box behind a load
-balancer would stop ``install`` there. So the client's address is
-``$remote_addr``, and ``X-Forwarded-For`` is that address alone -- whatever a
-client sent in its own ``X-Forwarded-For`` never reaches the app.
+In front of nginx stands Cloudflare's proxy, on every domain (the owner's word
+30.12), or nobody. The person's address is ``$remote_addr`` either way
+(DM-435): nginx's module ``realip`` puts there what ``CF-Connecting-IP`` says
+when the connection is out of Cloudflare's networks (``real_ip``; the list is
+the box's, ``steps/cloudflare.py``) and leaves the address of the connection
+when it is not -- a header anybody can send is believed from nobody else. So
+``X-Real-IP`` and ``X-Forwarded-For`` are that address alone, and so is the
+access log: whatever a client sent in its own never reaches the app. A header
+of Cloudflare's that is absent or no address leaves the node's address.
 
 ``/health`` and ``/ready`` are not seen from outside (protocol 9.3): a route
 to an ``app`` answers 404 itself on that app's ``health`` and ``ready`` paths,
@@ -79,6 +83,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 
 from pridem.events import Json
+from pridem.stacks.cloudflare import HEADER, INITIAL
 from pridem.stacks.options import switched_on
 from pridem.stacks.passport import Passport
 from pridem.stacks.schema import (
@@ -380,13 +385,21 @@ def _server(
     return [*lines, "}"]
 
 
+def real_ip(networks: Sequence[str]) -> list[str]:
+    """Whose word on the person's address nginx takes (DM-435): of the whole
+    ``http``, so of every server on 443 and on 80."""
+    return [*(f"set_real_ip_from {n};" for n in networks), f"real_ip_header {HEADER};"]
+
+
 def render(
     product: Product,
     passport: Passport,
     secret: str | None,
     dependencies: Mapping[str, Sequence[DependencyEntry]] | None = None,
+    cloudflare: Sequence[str] = INITIAL,
 ) -> str:
-    """The nginx config of the box. ``secret`` -- the preview link's, on a
+    """The nginx config of the box. ``cloudflare`` -- Cloudflare's networks as
+    the box knows them (DM-435). ``secret`` -- the preview link's, on a
     ``preview`` box; ``None`` elsewhere. ``dependencies`` -- the entries of the
     dependencies on the box, for a route into one (DM-264)."""
     preview = passport.server.role == "preview"
@@ -398,6 +411,7 @@ def render(
     headers = _headers(product, preview)
     lines = [
         "# rendered by pridem from host.routes of primer.yaml; an edit here is drift",
+        *real_ip(cloudflare),
         "server {",
         "  listen 80 default_server;",
         "  server_name _;",

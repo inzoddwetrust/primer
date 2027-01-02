@@ -30,8 +30,8 @@ from pathlib import Path
 from pridem.events import Json
 from pridem.files import atomic_write, private_dir
 from pridem.stacks import names as machine
-from pridem.steps.base import StepFailed
-from pridem.steps.compose import NETWORK
+from pridem.steps.base import StepContext, StepFailed
+from pridem.steps.compose import NETWORK, out
 
 PROJECT = "pridem-edge"
 STACK_LABEL = {"pridem.stack": machine.EDGE_LABEL}
@@ -182,6 +182,37 @@ def write_file(path: Path, data: bytes, mode: int) -> None:
     0700."""
     private_dir(path.parent)
     atomic_write(path, data, mode)
+
+
+def candidate_green(ctx: StepContext, root: Path, text: str) -> bool:
+    """``nginx -t`` of ``text`` as the box's config, aside: a throwaway
+    container of the same image, the candidate where the live config would be.
+    Nothing of it is left."""
+    candidate = candidate_dir(root) / live_config(root).name
+    try:
+        write_file(candidate, text.encode("utf-8"), 0o600)
+        labels = [w for k, v in STACK_LABEL.items() for w in ("--label", f"{k}={v}")]
+        code, _ = out(
+            ctx,
+            [
+                "docker",
+                "run",
+                "--rm",
+                *labels,
+                "-v",
+                f"{candidate_dir(root)}:/etc/nginx/conf.d:ro",
+                "-v",
+                f"{certs_dir(root)}:/etc/pridem/certs:ro",
+                "--",  # the image is an operand, never an option (DM-93)
+                NGINX_IMAGE,
+                "nginx",
+                "-t",
+            ],
+            expect=(0, 1),
+        )
+    finally:
+        candidate.unlink(missing_ok=True)
+    return code == 0
 
 
 def mode_of(path: Path) -> str:

@@ -99,6 +99,7 @@ from pridem.stacks.seams import Pair, SeamMemory, installed, pairs
 from pridem.steps.backups import FetchBackup, incoming
 from pridem.steps.base import Step, StepContext
 from pridem.steps.build import Build
+from pridem.steps.cloudflare import Cloudflare
 from pridem.steps.code_access import CodeAccess, CodeAhead, DropReadKeys
 from pridem.steps.compose import ComposeStack
 from pridem.steps.data import (
@@ -1016,6 +1017,7 @@ def deploy_plan(
             StackSteps(
                 machine.EDGE,
                 [
+                    Cloudflare(root=root),
                     TlsFiles(product, fetched=fetched, root=root),
                     Nginx(
                         product,

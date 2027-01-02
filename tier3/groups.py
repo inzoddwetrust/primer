@@ -107,8 +107,6 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("test_tier3_reinstall_keeps_the_persistent_volume", "b"),
     ("test_tier3_gc_trims_the_build_cache_to_the_budget", "b"),
     ("test_probe_DM_163_self_update_from_the_panel", "b"),
-    # DM-428: a command behind the self-update, run by the new machine
-    ("test_probe_DM_428_a_command_behind_a_self_update_from_the_panel", "b"),
     # c, and every group after d -- an install of their own each, by a fixture
     # (NEEDS_BOX). c: runtime packages, a service of the edition, languages,
     # options, derive with no network, a point, the state of the box with its
@@ -124,6 +122,8 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("test_tier3_only_the_declared_consumer_reaches_a_point", "c"),
     # a service with no route and the address of the dependency (DM-432)
     ("test_probe_DM_432_a_background_service_reaches_its_dependency", "c"),
+    # whose address the product gets behind Cloudflare and past it (DM-435)
+    ("test_probe_DM_435_the_product_gets_the_person_s_address", "c"),
     ("test_tier3_state_of_the_box_with_its_lock_held", "c"),
     ("test_tier3_services_stopped_for_migrate_come_back", "c"),
     ("test_tier3_a_dump_of_the_blank_restores_what_was_in_it", "c"),

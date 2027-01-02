@@ -15,9 +15,10 @@ nginx always reads ``/opt/pridem/edge/certs/{fullchain,privkey}.pem`` (the key
   cannot start without one), then ``ssl`` runs certbot by HTTP-01 through the
   shared webroot, and copies what certbot made into the certs directory;
   ``nginx -t`` and reload follow. Before certbot DNS is read, by the run's
-  passport -- the check ``dns``: on, a domain that resolves elsewhere is
-  ``dns-not-ready``; off (``policies.checks.dns: off``), DNS is not looked
-  at and certbot runs (FIX2 DM-309). certbot issuing nothing stops nothing:
+  passport -- the check ``dns``: on, a domain that resolves neither to the
+  box nor into Cloudflare's networks (DM-435) is ``dns-not-ready``;
+  off (``policies.checks.dns: off``), DNS is not looked at and certbot runs
+  (FIX2 DM-309). certbot issuing nothing stops nothing:
   behind Cloudflare's proxy (on every domain, always) HTTP-01 reaches the
   box on 80, and its SSL mode is not seen -- so the pair in place stays (a
   CA's is never replaced, even when it lacks a new name: in Cloudflare's
@@ -98,6 +99,7 @@ from pydantic import SecretStr
 from pridem.events import Code, Json, Secrets, strings
 from pridem.files import commit_set, private_dir, temp_of, write_set
 from pridem.runner import CommandTimedOut, Stream
+from pridem.stacks.cloudflare import holds
 from pridem.stacks.passport import Passport
 from pridem.stacks.routes import domains
 from pridem.stacks.schema import Product
@@ -111,6 +113,7 @@ from pridem.steps.base import (
     local_code,
     refuse,
 )
+from pridem.steps.cloudflare import networks
 from pridem.steps.compose import out
 from pridem.steps.edge import (
     argv,
@@ -745,6 +748,10 @@ class Ssl(Step):
         self.dns: list[Json] | None = None
         """The table ``{domain, resolves_to, expected}`` of the check ``dns``:
         the ``dns`` key of the fact, ``report.dns``."""
+        self.proxied: list[str] = []
+        """The domains behind Cloudflare, by DNS (DM-435): where Cloudflare
+        sends them the machine does not see -- certbot judges. The key
+        ``behind_cloudflare`` of the fact."""
         self.refused: Code | None = None
         """certbot issued nothing: ``certbot-refused`` with its words, a
         warning of ``verify`` (16.12)."""
@@ -767,7 +774,14 @@ class Ssl(Step):
         if "dns" in ctx.off:  # no look at DNS at all: certbot is asked
             self.precheck = "off"
         else:
-            ip, self.dns, wrong = dns_table(ctx, names)
+            known = networks(self.root)
+            ip, self.dns, wrong = dns_table(ctx, names, known)
+            self.proxied = [
+                str(entry["domain"])
+                for entry in self.dns
+                if isinstance(entry, dict)
+                and holds(known, strings(entry["resolves_to"]))
+            ]
             # no public IP known: no precheck -- Let's Encrypt checks it (DM-92)
             self.precheck = "skipped" if ip is None else "ok"
             if wrong:
@@ -804,6 +818,8 @@ class Ssl(Step):
             fact["precheck"] = self.precheck
         if self.dns is not None:
             fact["dns"] = self.dns
+        if self.proxied:
+            fact["behind_cloudflare"] = list[Json](self.proxied)
         # nginx is up after its step: it serves the file, steadily
         fact["served"] = served_fact(ctx, self.root, names[0], self.port, required=True)
         if mode == "defer":

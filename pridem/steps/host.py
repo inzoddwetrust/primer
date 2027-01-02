@@ -55,6 +55,7 @@ from pridem.events import Json, strings
 from pridem.files import atomic_write, private_dir
 from pridem.runner import CommandNotStarted, Stream
 from pridem.stacks import names as machine
+from pridem.stacks.cloudflare import holds
 from pridem.steps.base import (
     COMMAND,
     CheckResult,
@@ -270,13 +271,15 @@ def public_ip(ctx: StepContext) -> str | None:
 
 
 def dns_table(
-    ctx: StepContext, domains: Sequence[str]
+    ctx: StepContext, domains: Sequence[str], proxies: Sequence[str] = ()
 ) -> tuple[str | None, list[Json], list[str]]:
     """The box's public IP, ``domain -> resolves_to -> expected`` for each
     domain, and the domains that do not resolve to the box (contract 1 rule
     6). ``ssl`` reads DNS by this function, before certbot (DM-17; FIX2
-    DM-309: ``preflight`` no longer). With no public IP known no domain is
-    judged: ``expected`` is ``unknown``."""
+    DM-309: ``preflight`` no longer). A domain whose every address is in
+    ``proxies`` -- Cloudflare's networks -- resolves to the box as far as it
+    can be seen (DM-435); some there and some elsewhere does not. With no
+    public IP known no domain is judged: ``expected`` is ``unknown``."""
     ip = public_ip(ctx)
     table: list[Json] = []
     wrong: list[str] = []
@@ -287,7 +290,8 @@ def dns_table(
         table.append(
             {"domain": domain, "resolves_to": _j(resolved), "expected": expected}
         )
-        if ip is not None and resolved != [ip]:  # every address is the box's
+        # every address is the box's, or every one is the proxy's
+        if ip is not None and resolved != [ip] and not holds(proxies, resolved):
             wrong.append(domain)
     return ip, table, wrong
 

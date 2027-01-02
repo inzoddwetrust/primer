@@ -87,6 +87,7 @@ LAYERS: Layers = (
             "pridem.stacks.options",
             "pridem.stacks.package",
             "pridem.stacks.passport",
+            "pridem.stacks.cloudflare",
             "pridem.stacks.routes",
             "pridem.stacks.schema",
             "pridem.stacks.seams",
@@ -118,6 +119,7 @@ LAYERS: Layers = (
             "pridem.steps.logs",  # DM-309
             "pridem.steps.migrate",
             "pridem.steps.nothing_new",  # package 21.12
+            "pridem.steps.cloudflare",
             "pridem.steps.nginx",
             "pridem.steps.packages",
             "pridem.steps.passport",

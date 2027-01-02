@@ -388,7 +388,19 @@ def test_the_rendering_refuses_a_path_that_reads_as_more_than_a_path(
 
 def test_a_route_without_paths_renders_as_before_them(tmp_path: Path) -> None:
     """Byte for byte the rendering of ``primer@7e69082`` (no paths yet): a box
-    updated to this machine has no drift on routes without paths."""
+    updated to this machine has no drift on routes without paths.
+
+    Changed by DM-435 (the dispatcher's word of 01.01): the config opens with
+    Cloudflare's networks and the header of the person's address -- one block
+    before the first server, the same on every role. All the rest is the
+    rendering of then, byte for byte."""
     made = product(routes=routes(), csp=CSP)
-    text = rendered(tmp_path / "t", made) + rendered(tmp_path / "p", made, "preview")
+    text = ""
+    for role in ("test", "preview"):
+        head, *rest = rendered(tmp_path / role, made, role).splitlines(keepends=True)
+        networks = [line for line in rest if line.startswith("set_real_ip_from ")]
+        assert len(networks) == 22
+        block = [*networks, "real_ip_header CF-Connecting-IP;\n"]
+        assert rest[: len(block)] == block
+        text += "".join([head, *rest[len(block) :]])
     assert text == GOLDEN.read_text(encoding="utf-8")

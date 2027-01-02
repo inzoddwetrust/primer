@@ -49,15 +49,14 @@ from pridem.steps.base import (
     local_code,
     refuse,
 )
+from pridem.steps.cloudflare import networks
 from pridem.steps.compose import NETWORK, out
 from pridem.steps.edge import (
     ADDRESS_CODES,
     NGINX_IMAGE,
     PROJECT,
-    STACK_LABEL,
     argv,
-    candidate_dir,
-    certs_dir,
+    candidate_green,
     compose_file,
     compose_text,
     live_config,
@@ -157,7 +156,8 @@ class Nginx(Step):
         if passport is None:
             raise StepFailed("no-passport")
         found = self.dependencies() if self.dependencies is not None else {}
-        return render(self.product, passport, secret, found)
+        known = networks(self.root)  # the box's list (DM-435)
+        return render(self.product, passport, secret, found, known)
 
     def _live(self) -> str | None:
         path = live_config(self.root)
@@ -234,33 +234,7 @@ class Nginx(Step):
         text = self._rendered(self._secret(mint_if_absent=True))
         same_compose = self._same_compose()
         write_file(compose_file(self.root), compose_text(self.root).encode(), 0o644)
-        candidate = candidate_dir(self.root) / live_config(self.root).name
-        try:
-            write_file(candidate, text.encode("utf-8"), 0o600)
-            labels = [
-                w for k, v in STACK_LABEL.items() for w in ("--label", f"{k}={v}")
-            ]
-            code, _ = out(
-                ctx,
-                [
-                    "docker",
-                    "run",
-                    "--rm",
-                    *labels,
-                    "-v",
-                    f"{candidate_dir(self.root)}:/etc/nginx/conf.d:ro",
-                    "-v",
-                    f"{certs_dir(self.root)}:/etc/pridem/certs:ro",
-                    "--",  # the image is an operand, never an option (DM-93)
-                    NGINX_IMAGE,
-                    "nginx",
-                    "-t",
-                ],
-                expect=(0, 1),
-            )
-        finally:
-            candidate.unlink(missing_ok=True)
-        if code != 0:
+        if not candidate_green(ctx, self.root, text):
             raise StepFailed("config-invalid", {"where": "the candidate"})
         container = self._running(ctx)
         reload = (
