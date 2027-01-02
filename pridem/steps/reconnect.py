@@ -23,7 +23,10 @@ Panel has said 201 to the new token (``forget``), in this order:
 - ``agent/cursor.json``: ``through`` the newest run of ``history/`` -- the
   runs of the old server are not the new one's to send; this run's own
   verdict, written after, goes to the new Panel. Written under ``agent.lock``
-  with the agent stopped: the agent is the cursor's other writer.
+  with the agent stopped: the agent is the cursor's other writer;
+- ``agent/handed.json`` (DM-428): a command of the old Panel the agent took
+  and left to the next one -- the new Panel knows no such command; removed
+  under the same lock. The old Panel ends it by its ``expires_at``.
 
 The registration itself is replaced last, by ``register``.
 
@@ -45,6 +48,7 @@ from pridem.identity import (
     Cursor,
     agent_lock,
     cursor_path,
+    handed_path,
     write_cursor,
 )
 from pridem.state import HISTORY, STATE
@@ -84,7 +88,9 @@ def forget(ctx: StepContext, fs_root: Path) -> dict[str, Json]:
     home = fs_root / BOX_HOME
     agent = unit_state(ctx, "is-active")
     if agent in ("active", "activating", "reloading"):
-        out(ctx, ["systemctl", "stop", UNIT])
+        # the agent's end waits for its open request, up to its END_S (DM-428):
+        # systemd holds the stop by its own 90 s, no limit of the passport
+        out(ctx, ["systemctl", "stop", UNIT], timeout=None)
     try:
         with agent_lock(home):
             runs = sorted(p.stem for p in (home / HISTORY).glob("*.json"))
@@ -92,6 +98,7 @@ def forget(ctx: StepContext, fs_root: Path) -> dict[str, Json]:
                 write_cursor(home, Cursor(through=runs[-1]))
             else:
                 cursor_path(home).unlink(missing_ok=True)
+            handed_path(home).unlink(missing_ok=True)  # the old Panel's (DM-428)
     except AgentRunning:
         raise StepFailed("agent-running") from None
     keys = fs_root / KEYS

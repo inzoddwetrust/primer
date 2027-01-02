@@ -56,6 +56,28 @@ UPLOAD_TIMEOUT_S = 600.0
 """Every request but the long-poll."""
 POLL_MARGIN_S = 10.0
 """The long-poll waits ``poll_s`` and this more for the Panel's answer."""
+END_S = 75.0
+"""The longest the agent's end takes from its start (DM-428, the dispatcher's
+word 01.01): its open requests answered, its loops over, the command taken and
+not begun left to the next agent -- 15 s inside systemd's 90 before SIGKILL.
+A long-poll is held no longer either (``poll_time``): one opened before the
+end is answered by then.
+
+KNOWN CEILING -- (1) a Panel whose registration says ``poll_s`` above 65 and
+that holds a long-poll longer than 75 s has it closed by the agent first: a
+command it gives into it then is lost until its ``expires_at``, the case of
+DM-428 itself. (2) Status: acknowledged by design. (3) DM-428. (4) Trigger: a
+Panel registering ``poll_s`` above 65 -- ``app.agent.router.POLL_S`` is 60,
+its window 55 s. (5) Fix then: the agent's unit holds ``TimeoutStopSec``
+above the Panel's window plus 15, and this limit follows it. (6) Rejected:
+closing the request at the end -- the Panel does not see a client gone and
+gives the command into it (the loss itself)."""
+
+
+def poll_time(poll_s: float) -> float:
+    """The long-poll's time to wait for the Panel's answer: ``poll_s`` and
+    ``POLL_MARGIN_S``, no longer than ``END_S`` (DM-428)."""
+    return min(poll_s + POLL_MARGIN_S, END_S)
 
 
 class Refused(Exception):
@@ -178,7 +200,7 @@ class PanelClient:
 
     def next_command(self) -> Command | None:
         """``GET commands/next``: the command taken, or ``None`` (204)."""
-        answer = self._send("GET", "commands/next", None, self.poll_s + POLL_MARGIN_S)
+        answer = self._send("GET", "commands/next", None, poll_time(self.poll_s))
         if answer.status == 204:
             return None
         if answer.status != 200:

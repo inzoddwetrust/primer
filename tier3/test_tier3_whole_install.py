@@ -8202,6 +8202,107 @@ def test_probe_DM_163_self_update_from_the_panel() -> None:
     assert handler.versions[0] == before and handler.versions[-1] == new
 
 
+# --- DM-428: a command behind a self-update from the Panel ----------------------
+
+
+class _QueuePanel(_AgentPanel):
+    """The Panel's queue as ``primer-panel``'s ``queue.py`` gives it: a
+    request for a command is held up to ``POLL_WINDOW_S`` (55 s); while a
+    command it gave has no verdict nothing is given, and the verdict gives the
+    next into the request open then (DM-428). The machine's version of every
+    heartbeat kept."""
+
+    given: ClassVar[list[str]] = []
+    versions: ClassVar[list[str]] = []
+    guard: ClassVar[threading.Lock] = threading.Lock()
+
+    def _busy(self) -> bool:
+        done = {kept[1] for kept in self.verdicts.values()}
+        return any(number not in done for number in self.given)
+
+    def _answer(self, body: bytes) -> tuple[int, bytes]:
+        if self.path == "/agent/v1/heartbeat":
+            self.versions.append(Heartbeat.model_validate_json(body).machine_version)
+        if self.path != "/agent/v1/commands/next":
+            return super()._answer(body)
+        began = time.monotonic()
+        while time.monotonic() - began < 55:
+            with self.guard:
+                if self.queue and not self._busy():
+                    status, answer = super()._answer(body)  # checked, given
+                    if status == 200:
+                        self.given.append(json.loads(answer)["id"])
+                    return status, answer
+            time.sleep(0.2)
+        return 204, b""
+
+
+def test_probe_DM_428_a_command_behind_a_self_update_from_the_panel() -> None:
+    """DM-428, group ``b`` after DM-163: the box registered, its agent a
+    service; the Panel queues ``self-update <N>`` -- a release above this
+    run's machine -- and ``status`` behind it, with the rule of the Panel's
+    queue. The agent runs the update, ends, the new machine starts: ``status``
+    gets its verdict once, verified, within two minutes of the update's --
+    never its ten minutes' term (velo-dev, 26.12: taken while the agent ended,
+    lost). Measured into the run's journal: the times and what the agent said."""
+    [said] = _stdout([PRIDEM, "version"])
+    before = said.split()[1]
+    tag, source = _release_after(before)
+    seed = Path("/opt/pridem/agent/box.key").read_bytes()
+    public = Ed25519PrivateKey.from_private_bytes(seed).public_key()
+    handler: type[_QueuePanel] = type(
+        "Panel",
+        (_QueuePanel,),
+        {"public": public.public_bytes(Encoding.Raw, PublicFormat.Raw),
+         "queue": [], "seen": [], "lines": {}, "verdicts": {}, "beats": [],
+         "given": [], "versions": [], "guard": threading.Lock()},
+    )  # fmt: skip
+    server = ThreadingHTTPServer(("127.0.0.1", _panel_port()), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def verdict_of(number: str) -> list[str]:
+        return [run for run, kept in handler.verdicts.items() if kept[1] == number]
+
+    try:
+        _run([PRIDEM, "agent", "install"])
+        _beats_after(handler, 0)  # type: ignore[arg-type]
+        expires = (datetime.now(UTC) + timedelta(minutes=10)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
+        with handler.guard:
+            handler.queue += [
+                {"id": "cmd-428-update", "verb": "self-update", "expires_at": expires,
+                 "args": {"tag": tag, "source": source}},
+                {"id": "cmd-428", "verb": "status", "args": {}, "expires_at": expires},
+            ]  # fmt: skip
+        asked = time.monotonic()
+        while not verdict_of("cmd-428-update"):
+            assert time.monotonic() - asked < 420, (handler.seen, handler.versions)
+            time.sleep(0.5)
+        updated = time.monotonic()
+        while not verdict_of("cmd-428"):
+            assert time.monotonic() - updated < 120, (handler.seen, handler.given)
+            time.sleep(0.5)
+        behind = round(time.monotonic() - updated, 1)
+    finally:
+        log = _stdout(["journalctl", "-u", AGENT_UNIT, "--no-pager", "-o", "cat"])
+        _run(["systemctl", "disable", "--now", AGENT_UNIT], expect=(0, 1, 5))
+        Path("/etc/systemd/system", AGENT_UNIT).unlink(missing_ok=True)
+        _run(["systemctl", "daemon-reload"])
+        server.shutdown()
+        server.server_close()
+    agent_said = [line for line in log if "cmd-428" in line]
+    warnings.warn(
+        f"DM-428 measure: the update {round(updated - asked, 1)} s after the "
+        f"command, status {behind} s after the update; the agent: {agent_said}",
+        stacklevel=1,
+    )
+    [run] = verdict_of("cmd-428")
+    assert handler.verdicts[run][0], "verdict not verified"
+    assert handler.given == ["cmd-428-update", "cmd-428"]
+    assert handler.versions[-1] == tag[1:]
+
+
 # --- DM-291: a package of the passport never stops the run --------------------
 
 DM291_TEXTS = "      - { service: frontend, path: /srv/texts }\n"

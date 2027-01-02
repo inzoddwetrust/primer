@@ -57,6 +57,10 @@ class Interrupt:
     def __init__(self) -> None:
         self.received: list[int] = []
         """Signal numbers, in the order they came."""
+        self.since: float | None = None
+        """``time.monotonic`` of the first signal, taken by the handler itself
+        -- at once, whatever the main thread waits in (DM-428: the agent's end
+        is measured from it)."""
         self._watched = 0
         self._shielded = False
 
@@ -66,7 +70,9 @@ class Interrupt:
         return len(self.received)
 
     def receive(self, signum: int) -> None:
-        """Count one signal; the handler's whole work."""
+        """Count one signal and stamp the first; the handler's whole work."""
+        if self.since is None:
+            self.since = time.monotonic()
         self.received.append(signum)
 
     def watch(self) -> None:

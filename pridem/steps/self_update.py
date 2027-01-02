@@ -611,7 +611,13 @@ class Switch(Step):
 
 class AgentRestart(Step):
     """The agent's service runs the new machine: restarted when the console
-    ran the update; the agent restarts itself when it did."""
+    ran the update; the agent restarts itself when it did.
+
+    The restart waits for the old agent's end -- up to its ``END_S``, 75 s,
+    its open request answered (DM-428): under ``limits.self_update``, the
+    verb's own limit, none without it; ``limits.command`` holds it no more --
+    a shorter one would cut the restart systemd goes on with, the step red
+    over a machine replaced."""
 
     name = "agent_restart"
     title = "The agent runs the new machine"
@@ -643,7 +649,7 @@ class AgentRestart(Step):
         return CheckResult(True, local_code("restart", {"unit": UNIT}))
 
     def act(self, ctx: StepContext, check: CheckResult) -> None:
-        out(ctx, ["systemctl", "restart", UNIT])
+        out(ctx, ["systemctl", "restart", UNIT], timeout=ctx.limits.self_update)
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         if not check.needed:

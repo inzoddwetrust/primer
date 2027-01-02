@@ -203,6 +203,10 @@ REFUSALS: Mapping[str, str] = {
     "connect-database-unknown": ("db connect: the database cannot be found ({error})"),
     # --- the agent ------------------------------------------------------------
     "unread": "the machine refused the command and its refusal could not be read",
+    "handed-unread": (
+        "the agent before this one took the command and left it in a form "
+        "this machine cannot read"
+    ),
     "agent-registration-damaged": "agent: the box's registration cannot be read",
     "agent-not-registered": "agent: the box is not registered -- pridem register first",
     "agent-key-damaged": "agent: the box's key cannot be read",

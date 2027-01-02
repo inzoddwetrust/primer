@@ -304,6 +304,16 @@ def cursor_path(root: Path) -> Path:
     return agent_dir(root) / CURSOR
 
 
+HANDED = "handed.json"
+
+
+def handed_path(root: Path) -> Path:
+    """``agent/handed.json`` (0600, DM-428): the command an agent that ended
+    had taken and not begun, left to the next agent of the box
+    (``pridem.agent.service``); written and taken under ``agent.lock``."""
+    return agent_dir(root) / HANDED
+
+
 class CursorDamaged(Exception):
     """``agent/cursor.json`` cannot be read as a cursor."""
 

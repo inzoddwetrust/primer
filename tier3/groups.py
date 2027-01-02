@@ -107,6 +107,8 @@ GROUPS: tuple[tuple[str, str], ...] = (
     ("test_tier3_reinstall_keeps_the_persistent_volume", "b"),
     ("test_tier3_gc_trims_the_build_cache_to_the_budget", "b"),
     ("test_probe_DM_163_self_update_from_the_panel", "b"),
+    # DM-428: a command behind the self-update, run by the new machine
+    ("test_probe_DM_428_a_command_behind_a_self_update_from_the_panel", "b"),
     # c, and every group after d -- an install of their own each, by a fixture
     # (NEEDS_BOX). c: runtime packages, a service of the edition, languages,
     # options, derive with no network, a point, the state of the box with its

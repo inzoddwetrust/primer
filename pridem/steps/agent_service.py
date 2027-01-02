@@ -150,7 +150,9 @@ class AgentService(Step):
         if written or _stale(ctx):
             out(ctx, ["systemctl", "daemon-reload"])
         out(ctx, ["systemctl", "enable", UNIT])
-        out(ctx, ["systemctl", "restart", UNIT])
+        # the agent's end waits for its open request, up to its END_S (DM-428):
+        # systemd holds the restart by its own 90 s, no limit of the passport
+        out(ctx, ["systemctl", "restart", UNIT], timeout=None)
 
     def verify(self, ctx: StepContext, check: CheckResult) -> Verified:
         if self._differs() or _stale(ctx):

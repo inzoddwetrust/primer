@@ -190,6 +190,7 @@ def run(
                 lambda: interrupt.count > 0,
                 fs_root=fs_root,
                 runner=runner,
+                stopped_at=lambda: interrupt.since,  # DM-428
             )
         verb = VERBS.get(name)
         if verb is None:

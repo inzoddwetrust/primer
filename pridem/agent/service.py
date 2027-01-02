@@ -58,6 +58,27 @@ the new machine -- and its first heartbeat says the new version. It does not
 restart its service itself: that would take the running command down with
 it.
 
+**The agent's end** (DM-428) -- a ``self-update`` it ran, or a signal:
+``systemctl restart`` of a ``self-update`` of the console, ``stop``, the
+server going down. A request for a command open then is answered before the
+agent ends: closed, the Panel would not see it gone and would give a command
+into it, taken and lost until its ``expires_at`` -- ten minutes of a queue
+that stands (velo-dev, 26.12). So the stop's loop ends with its request
+answered, the queue's with its own, and the heartbeat goes on meanwhile; all
+of it within ``END_S`` of the end's start -- the signal, stamped by its
+handler, or the ``self-update`` -- 75 s, inside systemd's 90. A command taken
+then and not begun -- in the stop's loop's hand, given into the queue's last
+request, or waiting for a busy box -- is left to the next agent whole:
+``agent/handed.json`` (0600, written by a rename, under ``agent.lock``). The
+next agent takes it off the disk before anything else and runs it first, as a
+command handed over -- checked, refused ``expired`` past its term,
+``verb-unknown`` when its machine has no such verb -- then asks the queue: run
+once or refused with a reason, and the queue does not wait for its term. One
+that does not read as a command is refused by its ``id``
+(``refused-before-run``, ``handed-unread``). A ``self-update`` that went red
+replaces nothing: the agent goes on and runs the command itself. Its KNOWN
+CEILING: ``_take_left``.
+
 **No verdict lost** (part B): the cursor of ``history/``
 (``pridem.agent.history``) says which runs the Panel holds. Before every
 long-poll -- so when the agent starts and when the Panel is back -- every
@@ -82,6 +103,7 @@ body, never a value.
 """
 
 import io
+import json
 import os
 import threading
 import time
@@ -97,6 +119,7 @@ from pydantic import TypeAdapter, ValidationError
 from pridem import __version__
 from pridem.agent.backups import Giver, give, waiting
 from pridem.agent.client import (
+    END_S,
     BaseMismatch,
     PanelClient,
     PanelDown,
@@ -115,14 +138,18 @@ from pridem.agent.history import (
     read_cursor,
     write_cursor,
 )
+from pridem.files import atomic_write, fsync_dir, private_dir
 from pridem.identity import AGENT_LOCK as AGENT_LOCK
-from pridem.identity import AgentRunning as AgentRunning
 from pridem.identity import (
+    MODE,
     KeyDamaged,
     RegistrationDamaged,
+    agent_dir,
+    handed_path,
     load_seed,
     read_registration,
 )
+from pridem.identity import AgentRunning as AgentRunning
 from pridem.identity import agent_lock as agent_lock
 from pridem.protocol import (
     BackupOffer,
@@ -162,6 +189,8 @@ QUIET_POLL_S = 1.0
 """A long-poll the Panel answers 204 faster than this is followed by a pause
 to it: a Panel that holds no long-poll is not asked in a loop."""
 HISTORY_BATCH = 20
+JOIN_SLICE_S = 0.01
+"""How often the end looks at a thread it waits for against its limit."""
 SELF_UPDATE = "self-update"
 """The verb that replaces the machine under the agent (DM-163)."""
 UPDATE = "update"
@@ -280,6 +309,12 @@ class Agent:
     replaced: threading.Event = field(default_factory=threading.Event)
     """A ``self-update`` the agent ran went green: the machine on disk is
     another; the agent ends and systemd starts it (DM-163)."""
+    stopped_at: Callable[[], float | None] = lambda: None
+    """``monotonic`` of the signal that stops the agent, stamped by its
+    handler (``Interrupt.since``); ``None`` -- none came (DM-428)."""
+    _replaced_at: float | None = None
+    _over: Callable[[], bool] = lambda: False
+    """Whether the agent ends: ``serve``'s ``over``."""
     _cursor: Cursor | None = None
     _retried: float | None = None
     _handed: Command | None = None
@@ -323,14 +358,22 @@ class Agent:
         the command it gives. A failed request raises to ``serve``."""
         handed = self._take_handed()
         if handed is not None:
-            self.handle(handed)
+            self._taken(handed)
             return
         if holders(self.root / LOCK):
             self.pause(BUSY_PAUSE_S)
             return
         self.sync()
         self.give_backups()
-        self._poll(self.handle)
+        self._poll(self._taken)
+
+    def _taken(self, command: Command) -> None:
+        """A command of the queue's loop: run -- or, the agent ending, left to
+        the next agent untouched (DM-428): taken and not begun."""
+        if self._over():
+            self._hand(command)
+            return
+        self.handle(command)
 
     def _poll(self, taken: Callable[[Command], None]) -> None:
         """One long-poll; the command it gives to ``taken``."""
@@ -363,8 +406,7 @@ class Agent:
             return
         if command.verb == UPDATE and self._refused_busy(command):
             return
-        with self._lock:
-            self._handed = command
+        self._hand(command)
 
     def _refused_busy(self, command: Command) -> bool:
         """``update`` taken while a run holds the box (DM-325): refused at once
@@ -390,6 +432,13 @@ class Agent:
             "refusal",
         )
         return True
+
+    def _hand(self, command: Command) -> None:
+        """``command`` to the queue's loop -- or, the agent ending, to the next
+        agent (``_leave``). One at a time: the Panel gives one command of a
+        server taken at once, but ``TO_A_RUN`` (part 1, 4)."""
+        with self._lock:
+            self._handed = command
 
     def _has_handed(self) -> bool:
         with self._lock:
@@ -474,7 +523,8 @@ class Agent:
                     partial(self.client.refuse, command.id, "expired"), "refusal"
                 )
                 return
-            if not self.pause(BUSY_PAUSE_S):
+            if not self.pause(BUSY_PAUSE_S):  # the agent ends: not begun
+                self._hand(command)
                 return
 
     def run_limit(self) -> float | None:
@@ -543,6 +593,7 @@ class Agent:
                 f"command {command.id}: the machine is the release now -- the "
                 "agent ends, its service starts the new one"
             )
+            self._replaced_at = self.monotonic()
             self.replaced.set()
         return "ran"
 
@@ -744,14 +795,21 @@ class Agent:
     # --- the whole ----------------------------------------------------------------
 
     def serve(self, stopping: Callable[[], bool]) -> None:
-        """Both loops until ``stopping`` -- or until the machine is replaced
-        under the agent (``replaced``)."""
+        """The loops until ``stopping`` -- or until the machine is replaced
+        under the agent (``replaced``); first the command the agent before
+        left, last the end (module docstring, DM-428)."""
 
         def over() -> bool:
             return stopping() or self.replaced.is_set()
 
+        self._over = over
+        self._take_left()
+        ended = threading.Event()
         heart = threading.Thread(
-            target=self.beats, args=(over,), name="pridem-heartbeat", daemon=True
+            target=self.beats,
+            args=(lambda: stopping() or ended.is_set(),),  # on until the end
+            name="pridem-heartbeat",
+            daemon=True,
         )
         heart.start()
         watcher = threading.Thread(
@@ -759,7 +817,104 @@ class Agent:
         )
         watcher.start()
         self.queue(over)
-        heart.join(self.heartbeat_s + 1)
+        deadline = self._end_began() + END_S
+        # the stop's loop ends with its open request answered: closed before,
+        # the Panel would give a command into it all the same (DM-428)
+        self._join(watcher, deadline)
+        self._leave()
+        ended.set()
+        self._join(heart, min(deadline, self.monotonic() + self.heartbeat_s + 1))
+
+    def _join(self, thread: threading.Thread, until: float) -> None:
+        """Wait for ``thread`` until ``until`` of the agent's ``monotonic``."""
+        while thread.is_alive() and self.monotonic() < until:
+            thread.join(JOIN_SLICE_S)
+
+    def _end_began(self) -> float:
+        """When the agent's end began: the signal that stops it, the
+        ``self-update`` that replaced it -- the first; now, without either."""
+        moments = [m for m in (self.stopped_at(), self._replaced_at) if m is not None]
+        return min(moments) if moments else self.monotonic()
+
+    def _leave(self) -> None:
+        """The command taken and not begun, to the next agent: ``agent/
+        handed.json`` under ``agent.lock``, written whole (DM-428)."""
+        handed = self._take_handed()
+        if handed is None:
+            return
+        try:
+            private_dir(agent_dir(self.root))
+            atomic_write(handed_path(self.root), handed.model_dump_json() + "\n", MODE)
+        except OSError as error:  # its expires_at ends it on the Panel
+            self.say(f"command {handed.id}: not left to the next agent ({error.errno})")
+            return
+        self.say(f"command {handed.id}: taken, not begun -- left to the next agent")
+
+    def _refuse_unread(self, raw: bytes) -> None:
+        """A command left that does not read as one: refused by its ``id`` --
+        ``refused-before-run``, ``handed-unread`` -- so the queue goes on at
+        once; no ``id`` -- a line of the log (``_take_left``). A Panel whose
+        machine knows no ``handed-unread`` (422) hears the refusal with no
+        reason."""
+        try:
+            found = json.loads(raw)
+        except ValueError:
+            found = None
+        number = found.get("id") if isinstance(found, dict) else None
+        if not isinstance(number, str) or not number:
+            self.say(f"{handed_path(self.root).name}: no command in it, removed")
+            return
+        self.say(f"command {number}: left in a form this machine cannot read")
+        reason = Coded(refused="handed-unread", params={})
+
+        def with_reason() -> None:
+            self.client.refuse(number, "refused-before-run", reason)
+
+        def without() -> None:
+            self.client.refuse(number, "refused-before-run")
+
+        try:
+            with_reason()
+        except Unread:  # a Panel that knows no handed-unread
+            self._deliver(without, "refusal")
+        except (PanelUnreachable, PanelDown, Refused):
+            self._deliver(with_reason, "refusal")
+
+    def _take_left(self) -> None:
+        """The command the agent before this one left: off the disk before
+        anything -- never run twice -- then the first of the queue's loop, as
+        one the stop's loop hands over: checked, its ``expires_at`` too, and
+        run or refused, before any command is asked for (DM-428).
+
+        KNOWN CEILING -- (1) the file goes before the run: an agent killed
+        between the two loses the command until its ``expires_at`` on the
+        Panel (``PRIMER-PANEL-TZ-2`` 6: a command taken and gone before its
+        run). A file that does not read as a command and names no ``id`` --
+        a line of the log alone. A machine older than DM-428 after it (a
+        ``self-update`` back) does not know the file: it lies until a machine
+        that does, which refuses it ``expired``. (2) Acknowledged by design.
+        (3) DM-428. (4) Trigger: a command the Panel shows expired that the
+        log says was left or taken by the next agent. (5) Fix then: the file
+        kept until the run's journal names the command. (6) Rejected: the
+        file removed after the run -- a command run twice, worse than one
+        expired."""
+        path = handed_path(self.root)
+        try:
+            raw = path.read_bytes()
+        except FileNotFoundError:
+            return
+        except OSError as error:
+            self.say(f"{path.name}: cannot be read ({error.errno})")
+            return
+        path.unlink()
+        fsync_dir(path.parent)
+        try:
+            command = Command.model_validate_json(raw)
+        except ValidationError:
+            self._refuse_unread(raw)
+            return
+        self.say(f"command {command.id}: left by the agent before -- first")
+        self._hand(command)
 
     def queue(self, stopping: Callable[[], bool]) -> None:
         """The queue's loop: turns, a pause after each failed request."""
@@ -839,8 +994,10 @@ def run_agent(
     requests: Requests | None = None,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
     owner: int | None = None,
+    stopped_at: Callable[[], float | None] = lambda: None,
 ) -> int:
-    """``pridem agent``: the agent of the box until ``stopping``."""
+    """``pridem agent``: the agent of the box until ``stopping``;
+    ``stopped_at`` -- when the signal that stops it came (DM-428)."""
     uid = os.geteuid() if owner is None else owner
     try:
         registration = read_registration(root)
@@ -884,6 +1041,7 @@ def run_agent(
                 heartbeat_s=registration.heartbeat_s,
                 full_state_s=registration.full_state_s,
                 fs_root=fs_root,
+                stopped_at=stopped_at,
             ).serve(stopping)
     except AgentRunning as running:
         held = f" ({running})" if str(running) else ""

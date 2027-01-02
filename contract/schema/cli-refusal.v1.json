@@ -116,6 +116,7 @@
             "entry-alone",
             "entry-and-confirm-alone",
             "given-twice",
+            "handed-unread",
             "interrupted",
             "invalid-arguments",
             "journal-damaged",
